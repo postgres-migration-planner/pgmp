@@ -137,7 +137,8 @@ Prohibited hazards in the following statements:
 - Indexes are built and dropped `CONCURRENTLY`.
 - A changed index is replaced online: the new one is built before the old one
   is dropped, so queries always have an index behind them. New indexes are
-  always built before old ones are dropped.
+  built before old ones are dropped. A unique index that reads a column whose
+  values the plan changes is dropped first.
 - Primary keys and unique constraints are attached to an index built
   concurrently.
 - Check constraints and foreign keys are added `NOT VALID` and validated

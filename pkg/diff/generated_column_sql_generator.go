@@ -37,13 +37,6 @@ func expressionChangedVirtualColumns(diff tableDiff) []schema.Column {
 	})
 }
 
-// rewritesStoredColumn reports whether the plan changes the expression of a stored column of the table.
-func rewritesStoredColumn(diff tableDiff) bool {
-	return slices.ContainsFunc(expressionChangedColumns(diff), func(c schema.Column) bool {
-		return c.GeneratedColumnType == schema.GeneratedColumnTypeStored
-	})
-}
-
 // setExpressionStatements change the expression of a generated column in place. PostgreSQL rebuilds
 // the column's indexes and rechecks its constraints itself, and views, policies, routines and grants
 // stay as they are. It removes the column's statistics, so those of a stored column are collected again.

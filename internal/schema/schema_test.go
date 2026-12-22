@@ -281,7 +281,7 @@ var (
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
 			GRANT UPDATE (content) ON schema_2.foo TO some_role_2 WITH GRANT OPTION;
 		`},
-			expectedHash:           "b131eafda7550569",
+			expectedHash:           "74f7e663db63c747",
 			expectedHashBeforePG15: "fad3e500e2c4ef12",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
@@ -512,7 +512,7 @@ var (
 						OwningRelName:   SchemaQualifiedName{SchemaName: "schema_2", EscapedName: "\"foo\""},
 						OwningRelKind:   RelKindOrdinaryTable,
 						Name:            "some_idx",
-						Columns:         []string{"created_at", "author"},
+						Columns:         []string{"author", "created_at"},
 						GetIndexDefStmt: "CREATE INDEX some_idx ON schema_2.foo USING btree (created_at DESC, author)",
 					},
 					{

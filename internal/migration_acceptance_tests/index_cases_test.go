@@ -1007,6 +1007,67 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeIndexBuild,
 		},
 	},
+	{
+		// The table is never without a unique index: this one does not read the column that changes.
+		name: "Replace a unique index beside a column whose type changes",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, kind INT, amount INT);
+            CREATE UNIQUE INDEX foobar_key ON foobar (id) WHERE kind > 0;
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, kind INT, amount BIGINT);
+            CREATE UNIQUE INDEX foobar_key ON foobar (id, kind) WHERE kind > 0;
+		`},
+		expectedPlanDDL: []string{
+			"ALTER INDEX \"public\".\"foobar_key\" RENAME TO \"pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw\"",
+			"ALTER TABLE \"public\".\"foobar\" ALTER COLUMN \"amount\" SET DATA TYPE bigint using \"amount\"::bigint",
+			"ANALYZE \"public\".\"foobar\" (\"amount\")",
+			"CREATE UNIQUE INDEX CONCURRENTLY foobar_key ON public.foobar USING btree (id, kind) WHERE (kind > 0)",
+			"DROP INDEX CONCURRENTLY \"public\".\"pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw\"",
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeIndexBuild,
+			diff.MigrationHazardTypeIndexDropped,
+		},
+	},
+	{
+		// PostgreSQL drops an index together with a column that only its predicate or an expression reads.
+		name: "Drop columns that only the predicate and the expression of dropped indexes read",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, is_open BOOLEAN, amount INT);
+            CREATE INDEX foobar_open_idx ON foobar (id) WHERE is_open;
+            CREATE INDEX foobar_amount_idx ON foobar ((amount * 10));
+		`},
+		newSchemaDDL: []string{`CREATE TABLE foobar(id INT);`},
+		expectedPlanDDL: []string{
+			"DROP INDEX CONCURRENTLY \"public\".\"foobar_amount_idx\"",
+			"DROP INDEX CONCURRENTLY \"public\".\"foobar_open_idx\"",
+			"ALTER TABLE \"public\".\"foobar\" DROP COLUMN \"amount\"",
+			"ALTER TABLE \"public\".\"foobar\" DROP COLUMN \"is_open\"",
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeIndexDropped,
+			diff.MigrationHazardTypeDeletesData,
+		},
+	},
+	{
+		name: "Add a column to a table with an index whose expression reads the whole row",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT);
+            CREATE FUNCTION id_of(f foobar) RETURNS INT LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN f.id; END $$;
+            CREATE UNIQUE INDEX foobar_key ON foobar (id_of(foobar));
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, kind INT);
+            CREATE FUNCTION id_of(f foobar) RETURNS INT LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN f.id; END $$;
+            CREATE UNIQUE INDEX foobar_key ON foobar (id_of(foobar));
+		`},
+		expectedPlanDDL: []string{
+			"ALTER TABLE \"public\".\"foobar\" ADD COLUMN \"kind\" integer",
+		},
+	},
 }
 
 func TestIndexTestCases(t *testing.T) {

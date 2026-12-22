@@ -31,7 +31,7 @@ type checkConstraintReplacement struct {
 //
 // A changed constraint is changed whole, its DROP immediately followed by its ADD, so the table is
 // not left without it while other statements run. Exception: a constraint whose old expression calls
-// a function the plan drops, or reads a column whose type or generation expression the plan changes,
+// a function the plan drops, or reads a column whose values the plan changes (valueChangedColumnNames),
 // is dropped before that, and its ADD follows on its own.
 type tableCheckConstraintChanges struct {
 	// own are changed among the table's own statements.
@@ -45,13 +45,9 @@ type tableCheckConstraintChanges struct {
 }
 
 func buildTableCheckConstraintChanges(diff tableDiff, droppedFunctions map[string]bool) tableCheckConstraintChanges {
-	typeChangedColumns := typeChangedColumnNames(diff)
-	expressionChangedColumns := buildSchemaObjByNameMap(expressionChangedColumns(diff))
-	readsChangedColumn := func(con schema.CheckConstraint) bool {
-		return slices.ContainsFunc(con.KeyColumns, func(column string) bool {
-			_, expressionChanged := expressionChangedColumns[column]
-			return typeChangedColumns[column] || expressionChanged
-		})
+	valueChangedColumns := valueChangedColumnNames(diff)
+	readsValueChangedColumn := func(con schema.CheckConstraint) bool {
+		return slices.ContainsFunc(con.KeyColumns, func(column string) bool { return valueChangedColumns[column] })
 	}
 	addedByName := buildSchemaObjByNameMap(diff.checkConstraintDiff.adds)
 
@@ -62,7 +58,7 @@ func buildTableCheckConstraintChanges(diff tableDiff, droppedFunctions map[strin
 			changes.droppedBeforeFunctions = append(changes.droppedBeforeFunctions, old)
 			continue
 		}
-		if con, changed := addedByName[old.GetName()]; changed && callsFunction(con) && !readsChangedColumn(old) {
+		if con, changed := addedByName[old.GetName()]; changed && callsFunction(con) && !readsValueChangedColumn(old) {
 			changes.replaced = append(changes.replaced, checkConstraintReplacement{old: old, new: con})
 			replacedByName[old.GetName()] = true
 			continue

@@ -1421,16 +1421,33 @@ SELECT
     i.indisunique AS index_is_unique,
     COALESCE(parent_c.relname, '')::TEXT AS parent_index_name,
     COALESCE(parent_namespace.nspname, '')::TEXT AS parent_index_schema_name,
-    (
-        SELECT
-            ARRAY_AGG(
-                att.attname
-                ORDER BY indkey_ord.ord
+    -- The columns the index reads: its key and included columns, and those only
+    -- its expressions or its predicate name. PostgreSQL records the latter in
+    -- pg_depend, except for a reference to the whole row, which it stores as
+    -- column number 0 and which reads every column.
+    ARRAY(
+        SELECT att.attname
+        FROM pg_catalog.pg_attribute AS att
+        WHERE
+            att.attrelid = i.indrelid
+            AND att.attnum > 0
+            AND NOT att.attisdropped
+            AND (
+                att.attnum IN (
+                    SELECT indkey.attnum
+                    FROM UNNEST(i.indkey) AS indkey (attnum)
+                    UNION ALL
+                    SELECT depend.refobjsubid
+                    FROM pg_catalog.pg_depend AS depend
+                    WHERE
+                        depend.classid = 'pg_class'::REGCLASS
+                        AND depend.objid = c.oid
+                        AND depend.refclassid = 'pg_class'::REGCLASS
+                        AND depend.refobjid = i.indrelid
+                )
+                OR CONCAT(i.indexprs, i.indpred) ~ ':varattno 0 '
             )
-        FROM UNNEST(i.indkey) WITH ORDINALITY AS indkey_ord (attnum, ord)
-        INNER JOIN
-            pg_catalog.pg_attribute AS att
-            ON att.attrelid = table_c.oid AND indkey_ord.attnum = att.attnum
+        ORDER BY att.attname
     )::TEXT [] AS column_names,
     COALESCE(
         pg_catalog.obj_description(c.oid, 'pg_class'), ''

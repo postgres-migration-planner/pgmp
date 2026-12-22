@@ -778,6 +778,8 @@ func buildIndexDiff(deps indexDiffConfig, old, new schema.Index) (diff indexDiff
 	// Description-only diffs are emitted as a COMMENT ON ... statement by the index Alter
 	// generator, so they must not force recreation here.
 	updatedOld.Description = new.Description
+	// The columns follow from the definition, and from the table's when an expression reads the whole row.
+	updatedOld.Columns = new.Columns
 	if updatedOld.Constraint != nil && new.Constraint != nil {
 		updatedConstraint := *updatedOld.Constraint
 		updatedConstraint.Description = new.Constraint.Description
@@ -1509,7 +1511,7 @@ func (t *tableSQLVertexGenerator) alterBaseTable(diff tableDiff) ([]Statement, e
 		tableName:                       diff.new.SchemaQualifiedName,
 		newSchemaColumnsByName:          buildSchemaObjByNameMap(diff.new.Columns),
 		oldSchemaColumnsByName:          buildSchemaObjByNameMap(diff.old.Columns),
-		revaluedColumnsByName:           buildSchemaObjByNameMap(append(expressionChangedColumns(diff), diff.columnsDiff.adds...)),
+		nullnessChangedColumnsByName:    buildSchemaObjByNameMap(append(expressionChangedColumns(diff), diff.columnsDiff.adds...)),
 		expressionChangedVirtualColumns: expressionChangedVirtualColumns(diff),
 		deletedColumnsByName:            buildSchemaObjByNameMap(diff.columnsDiff.deletes),
 		isNewTable:                      false,
@@ -2233,6 +2235,18 @@ func typeChangedColumnNames(diff tableDiff) map[string]bool {
 	return names
 }
 
+// valueChangedColumnNames returns the names of the columns whose values the plan changes in the rows
+// that exist: the ones that get another type or collation, or another generation expression. What reads
+// such a column and does not outlive the plan is dropped before the change, because PostgreSQL rebuilds
+// or rechecks it with the new values, and they might not satisfy it.
+func valueChangedColumnNames(diff tableDiff) map[string]bool {
+	names := typeChangedColumnNames(diff)
+	for _, c := range expressionChangedColumns(diff) {
+		names[c.Name] = true
+	}
+	return names
+}
+
 // changesColumnType reports whether altering old into new runs ALTER COLUMN ... TYPE: its type or
 // its collation changes.
 func changesColumnType(old, new schema.Column) bool {
@@ -2767,6 +2781,7 @@ func (isg *indexSQLVertexGenerator) Alter(diff indexDiff) ([]Statement, error) {
 	// Mask Description fields: handled by explicit COMMENT statements emitted at the end.
 	indexDescChanged := diff.old.Description != diff.new.Description
 	diff.old.Description = diff.new.Description
+	diff.old.Columns = diff.new.Columns // See buildIndexDiff.
 	var oldConstraintDescChanged bool
 	if diff.old.Constraint != nil && diff.new.Constraint != nil {
 		oldConstraintDescChanged = diff.old.Constraint.Description != diff.new.Constraint.Description
@@ -2944,18 +2959,16 @@ func (isg *indexSQLVertexGenerator) addDepsOnRelationAddAlterIfNecessary(index s
 		return addAlterColumnDeps
 	}
 
-	// PostgreSQL rebuilds the indexes of a stored column when its expression changes, and the new values
-	// might not satisfy a unique index the plan drops. Any unique index of the table goes first, because
-	// index.Columns does not name the columns that only its predicate or its expressions read.
-	if index.IsUnique && rewritesStoredColumn(isg.tableDiffsByName[index.OwningRelName.GetName()]) {
-		return addAlterColumnDeps
-	}
-
+	// PostgreSQL rebuilds the indexes of a column when it changes the column's values.
+	valueChangedColumns := valueChangedColumnNames(isg.tableDiffsByName[index.OwningRelName.GetName()])
 	parentTableColumnsByName := buildSchemaObjByNameMap(parentTable.Columns)
 	for _, idxColumn := range index.Columns {
 		// We need to force the index drop to come before the statements to drop columns. Otherwise, the columns
 		// drops will force the index to drop non-concurrently
 		if _, columnStillPresent := parentTableColumnsByName[idxColumn]; !columnStillPresent {
+			return addAlterColumnDeps
+		}
+		if index.IsUnique && valueChangedColumns[idxColumn] {
 			return addAlterColumnDeps
 		}
 	}
@@ -2968,10 +2981,10 @@ type checkConstraintSQLVertexGenerator struct {
 	tableName              schema.SchemaQualifiedName
 	newSchemaColumnsByName map[string]schema.Column
 	oldSchemaColumnsByName map[string]schema.Column
-	// revaluedColumnsByName holds the columns whose values come from this plan: the added ones and the
-	// generated ones whose expression changes. A constraint on one is written for the values it has after
-	// the column's vertex.
-	revaluedColumnsByName map[string]schema.Column
+	// nullnessChangedColumnsByName holds the columns whose NULLs come from this plan: the added ones and
+	// the generated ones whose expression changes. A NOT NULL check on one is written for the values it has
+	// after the column's vertex. A change of type is not here: it keeps every NULL and adds none.
+	nullnessChangedColumnsByName map[string]schema.Column
 	// expressionChangedVirtualColumns are the virtual columns whose expression the plan changes. PostgreSQL
 	// refuses that while the table has a check constraint, so every constraint is added after them.
 	expressionChangedVirtualColumns []schema.Column
@@ -3080,7 +3093,7 @@ func (csg *checkConstraintSQLVertexGenerator) GetAddAlterDependencies(con, _ sch
 	isOnValidNotNullPreExistingColumn := false
 	if len(targetColumns) == 1 {
 		targetColumn := targetColumns[0]
-		if _, ok := csg.revaluedColumnsByName[targetColumn.Name]; !ok && isValidNotNullCC(con) {
+		if _, ok := csg.nullnessChangedColumnsByName[targetColumn.Name]; !ok && isValidNotNullCC(con) {
 			isOnValidNotNullPreExistingColumn = true
 		}
 	}
@@ -3114,11 +3127,11 @@ func (csg *checkConstraintSQLVertexGenerator) GetDeleteDependencies(con schema.C
 	// check constraint before any columns are altered because the new type might not be compatible with the old
 	// check constraint. The same goes for every check constraint on a column that gets a new generation
 	// expression: the new values might not satisfy it.
-	isOnRevaluedColumn := slices.ContainsFunc(targetColumns, func(c schema.Column) bool {
-		_, ok := csg.revaluedColumnsByName[c.Name]
+	isOnNullnessChangedColumn := slices.ContainsFunc(targetColumns, func(c schema.Column) bool {
+		_, ok := csg.nullnessChangedColumnsByName[c.Name]
 		return ok
 	})
-	if isValidNotNullCC(con) && !isOnRevaluedColumn {
+	if isValidNotNullCC(con) && !isOnNullnessChangedColumn {
 		tc := targetColumns[0]
 		if _, ok := csg.deletedColumnsByName[tc.Name]; ok {
 			// If the column is being deleted, we should drop the not null check constraint before the column is deleted.

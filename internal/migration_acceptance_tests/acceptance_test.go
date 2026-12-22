@@ -241,6 +241,36 @@ func runTest(t *testing.T, tc acceptanceTestCase) {
 	assert.Empty(t, plan.Statements, prettySprintPlan(plan))
 }
 
+// migrateRows plans the change from a database that the statements of old built and filled to the
+// target schema and applies the plan to those rows. Validation runs a plan on empty tables, so only
+// rows show a statement that the values of a table refuse. It returns the migrated database.
+func migrateRows(t *testing.T, old, target []string) *sql.DB {
+	ctx := context.Background()
+	db, err := pgEngine.CreateDatabase()
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.DropDB()) })
+	pool, err := sql.Open("pgx", db.GetDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, pool.Close()) })
+	require.NoError(t, applyDDL(db, old))
+
+	tempDbFactory, err := tempdb.NewOnInstanceFactory(ctx, func(ctx context.Context, dbName string) (*sql.DB, error) {
+		return sql.Open("pgx", pgEngine.GetPostgresDatabaseConnOpts().With("dbname", dbName).ToDSN())
+	})
+	require.NoError(t, err)
+	defer tempDbFactory.Close()
+	generate := func() diff.Plan {
+		plan, err := diff.Generate(ctx, diff.DBSchemaSource(pool), diff.DDLSchemaSource(target),
+			diff.WithTempDbFactory(tempDbFactory), diff.WithLogger(log.SimpleLogger()), diff.WithRandReader(&deterministicRandReader{}))
+		require.NoError(t, err)
+		return plan
+	}
+	plan := generate()
+	require.NoError(t, applyPlan(db, plan), prettySprintPlan(plan))
+	assert.Empty(t, generate().Statements)
+	return pool
+}
+
 func assertValidPlan(t *testing.T, plan diff.Plan) {
 	for _, stmt := range plan.Statements {
 		assert.Greater(t, stmt.Timeout.Nanoseconds(), int64(0), "timeout should be greater than 0. stmt=%+v", stmt)

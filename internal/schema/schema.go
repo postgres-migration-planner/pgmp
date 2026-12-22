@@ -658,9 +658,11 @@ type (
 		OwningRelName SchemaQualifiedName
 		// OwningRelKind is the relkind of the owning relation.
 		OwningRelKind RelKind
-		Columns       []string
-		IsInvalid     bool
-		IsUnique      bool
+		// Columns are the columns the index reads, sorted by name: its key and included columns and the ones
+		// only its expressions or its predicate name. An expression of the whole row reads every column.
+		Columns   []string
+		IsInvalid bool
+		IsUnique  bool
 
 		Constraint *IndexConstraint
 

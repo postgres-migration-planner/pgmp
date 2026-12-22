@@ -18,8 +18,18 @@ temporary name, the new one is built concurrently under the old name, and only
 then is the old one dropped. Queries that use the index always have an index
 behind them, even while the new one is being built.
 
-**Prioritized index builds.** Building new indexes always comes before dropping
-old ones.
+The exception is a unique index or constraint that reads a column whose values
+the plan changes, by a new type, a new collation or a new generation
+expression. It is dropped before the change, and a replaced one is missing until
+the new one is built: queries do without it, and nothing enforces uniqueness in
+between. PostgreSQL rebuilds the indexes of such a column in the statement that
+changes it, and two rows whose new values are equal would fail the old index.
+An index reads its key and included columns and every column its predicate or
+its expressions name.
+
+**Prioritized index builds.** Building new indexes comes before dropping old
+ones, with the exception above and that of an index that reads a column the plan
+drops: it is dropped before the column.
 
 **Primary keys and unique constraints.** The unique index is built
 concurrently first. The constraint is then attached to it
