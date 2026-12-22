@@ -2729,6 +2729,19 @@ WITH extension_member AS (
     WHERE depend.deptype = 'e'
 ),
 
+user_namespace AS (
+    SELECT
+        n.oid,
+        n.nspname,
+        n.nspowner,
+        n.nspacl
+    FROM pg_catalog.pg_namespace AS n
+    WHERE
+        n.nspname NOT IN ('pg_catalog', 'information_schema')
+        AND n.nspname !~ '^pg_toast'
+        AND n.nspname !~ '^pg_temp'
+),
+
 user_relation AS (
     SELECT
         c.oid,
@@ -2759,7 +2772,7 @@ user_relation AS (
             'kind', 'relation', 'schema', n.nspname, 'name', c.relname
         ) AS reference
     FROM pg_catalog.pg_class AS c
-    INNER JOIN pg_catalog.pg_namespace AS n ON c.relnamespace = n.oid
+    INNER JOIN user_namespace AS n ON c.relnamespace = n.oid
     LEFT JOIN pg_catalog.pg_index AS i ON c.oid = i.indexrelid
     WHERE
         c.relkind IN ('r', 'p', 'v', 'm', 'f', 'i', 'I', 'S')
@@ -2832,7 +2845,7 @@ user_routine AS (
             pg_catalog.pg_get_function_identity_arguments(p.oid)
         ) AS reference
     FROM pg_catalog.pg_proc AS p
-    INNER JOIN pg_catalog.pg_namespace AS n ON p.pronamespace = n.oid
+    INNER JOIN user_namespace AS n ON p.pronamespace = n.oid
     WHERE NOT EXISTS (
         SELECT 1
         FROM pg_catalog.pg_depend AS depend
@@ -2867,7 +2880,7 @@ user_type AS (
             'kind', 'type', 'schema', n.nspname, 'name', t.typname
         ) AS reference
     FROM pg_catalog.pg_type AS t
-    INNER JOIN pg_catalog.pg_namespace AS n ON t.typnamespace = n.oid
+    INNER JOIN user_namespace AS n ON t.typnamespace = n.oid
     LEFT JOIN pg_catalog.pg_class AS row_type_of ON t.typrelid = row_type_of.oid
     WHERE
         -- A multirange comes with its range type, an array type with its
@@ -2967,7 +2980,7 @@ owned_object AS (
         nspowner AS owner_oid,
         nspacl AS acl,
         ACLDEFAULT('n', nspowner) AS initial_acl
-    FROM pg_catalog.pg_namespace
+    FROM user_namespace
 ),
 
 unmodelled AS (
@@ -3456,7 +3469,7 @@ unmodelled AS (
         opr.oprowner AS owner_oid,
         null AS acl
     FROM pg_catalog.pg_operator AS opr
-    INNER JOIN pg_catalog.pg_namespace AS n ON opr.oprnamespace = n.oid
+    INNER JOIN user_namespace AS n ON opr.oprnamespace = n.oid
     UNION ALL
     SELECT
         n.nspname AS schema_name,
@@ -3507,7 +3520,7 @@ unmodelled AS (
         opfam.opfowner AS owner_oid,
         null AS acl
     FROM pg_catalog.pg_opfamily AS opfam
-    INNER JOIN pg_catalog.pg_namespace AS n ON opfam.opfnamespace = n.oid
+    INNER JOIN user_namespace AS n ON opfam.opfnamespace = n.oid
     INNER JOIN pg_catalog.pg_am AS am ON opfam.opfmethod = am.oid
     UNION ALL
     SELECT
@@ -3528,7 +3541,7 @@ unmodelled AS (
         opclass.opcowner AS owner_oid,
         null AS acl
     FROM pg_catalog.pg_opclass AS opclass
-    INNER JOIN pg_catalog.pg_namespace AS n ON opclass.opcnamespace = n.oid
+    INNER JOIN user_namespace AS n ON opclass.opcnamespace = n.oid
     INNER JOIN pg_catalog.pg_am AS am ON opclass.opcmethod = am.oid
     INNER JOIN pg_catalog.pg_opfamily AS opfam
         ON opclass.opcfamily = opfam.oid
@@ -3555,7 +3568,7 @@ unmodelled AS (
         coll.collowner AS owner_oid,
         null AS acl
     FROM pg_catalog.pg_collation AS coll
-    INNER JOIN pg_catalog.pg_namespace AS n ON coll.collnamespace = n.oid
+    INNER JOIN user_namespace AS n ON coll.collnamespace = n.oid
     UNION ALL
     SELECT
         n.nspname AS schema_name,
@@ -3568,7 +3581,7 @@ unmodelled AS (
         conv.conowner AS owner_oid,
         null AS acl
     FROM pg_catalog.pg_conversion AS conv
-    INNER JOIN pg_catalog.pg_namespace AS n ON conv.connamespace = n.oid
+    INNER JOIN user_namespace AS n ON conv.connamespace = n.oid
     UNION ALL
     SELECT
         n.nspname AS schema_name,
@@ -3598,7 +3611,7 @@ unmodelled AS (
         cfg.cfgowner AS owner_oid,
         null AS acl
     FROM pg_catalog.pg_ts_config AS cfg
-    INNER JOIN pg_catalog.pg_namespace AS n ON cfg.cfgnamespace = n.oid
+    INNER JOIN user_namespace AS n ON cfg.cfgnamespace = n.oid
     INNER JOIN pg_catalog.pg_ts_parser AS prs ON cfg.cfgparser = prs.oid
     UNION ALL
     SELECT
@@ -3615,7 +3628,7 @@ unmodelled AS (
         dict.dictowner AS owner_oid,
         null AS acl
     FROM pg_catalog.pg_ts_dict AS dict
-    INNER JOIN pg_catalog.pg_namespace AS n ON dict.dictnamespace = n.oid
+    INNER JOIN user_namespace AS n ON dict.dictnamespace = n.oid
     INNER JOIN pg_catalog.pg_ts_template AS tmpl
         ON dict.dicttemplate = tmpl.oid
     UNION ALL
@@ -3632,7 +3645,7 @@ unmodelled AS (
         null AS owner_oid,
         null AS acl
     FROM pg_catalog.pg_ts_parser AS prs
-    INNER JOIN pg_catalog.pg_namespace AS n ON prs.prsnamespace = n.oid
+    INNER JOIN user_namespace AS n ON prs.prsnamespace = n.oid
     UNION ALL
     SELECT
         n.nspname AS schema_name,
@@ -3647,7 +3660,7 @@ unmodelled AS (
         null AS owner_oid,
         null AS acl
     FROM pg_catalog.pg_ts_template AS tmpl
-    INNER JOIN pg_catalog.pg_namespace AS n ON tmpl.tmplnamespace = n.oid
+    INNER JOIN user_namespace AS n ON tmpl.tmplnamespace = n.oid
     UNION ALL
     -- What follows belongs to the database and to no schema.
     SELECT
@@ -3722,7 +3735,7 @@ unmodelled AS (
         ON
             depend.classid = membership_catalog.oid
             AND membership_catalog.relname = 'pg_publication_namespace'
-    INNER JOIN pg_catalog.pg_namespace AS n
+    INNER JOIN user_namespace AS n
         ON
             depend.refclassid = 'pg_namespace'::REGCLASS
             AND depend.refobjid = n.oid
