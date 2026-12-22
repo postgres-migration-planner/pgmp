@@ -539,9 +539,9 @@ func (g *tablePoliciesSQLVertexGenerator) vertex(table schema.Table, written []s
 // drop of every relation the plan drops that the old expression reads and the new one (nil when
 // the policy is dropped) does not. PostgreSQL records the relations a policy expression reads as
 // dependencies of the policy and refuses to drop one while the old expression still reads it. A
-// relation the policy keeps reading is left out: the policy still needs it afterwards. That
-// includes a relation the plan drops and re-creates, which this does not order against the
-// policy (a known limit, stated in the README).
+// relation the policy keeps reading is left out: the policy still needs it afterwards. A policy
+// that keeps reading a relation the plan drops and creates again never reaches here: it is
+// released before the drop and created again after the create (see detachFunctionDependents).
 func (g *tablePoliciesSQLVertexGenerator) stoppedReadingDependencies(vertexId sqlVertexId, oldPolicy schema.Policy, newPolicy *schema.Policy) []dependency {
 	stillRead := make(map[string]bool)
 	if newPolicy != nil {

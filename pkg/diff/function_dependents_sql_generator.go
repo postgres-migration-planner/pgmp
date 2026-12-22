@@ -10,7 +10,9 @@ import (
 // A function the plan drops — because it is re-created (a changed result type, a parameter that
 // lost its default, a re-created type in its signature, a SQL-standard body over an altered
 // column) or because its signature changes — cannot be dropped while anything still depends on it:
-// PostgreSQL refuses the DROP FUNCTION (SQLSTATE 2BP01). Views, materialized views and
+// PostgreSQL refuses the DROP FUNCTION (SQLSTATE 2BP01). A relation the plan drops and creates
+// again is the same: a policy that reads it before and after the plan can be neither altered ahead
+// of the drop nor after the create, so it is released like a policy that calls a dropped function. Views, materialized views and
 // SQL-standard function bodies that call it are re-created around it as whole objects (see
 // cascadeRecreatedFunctions and cascadeRecreatedRelationViews). The objects below live inside a
 // table, so the table's own statements cannot carry them: those run either before the drop or
@@ -38,10 +40,14 @@ type functionDependentsRebind struct {
 	oldTable schema.Table
 	newTable schema.Table
 
-	// policies are the table's policies, in the old schema, that call a dropped function. The ones
-	// the new schema still declares under the same name are created again by the table's policy
-	// vertex: detachFunctionDependents leaves them in the table's diff as new policies.
+	// policies are the table's policies, in the old schema, that call a dropped function or keep
+	// reading a relation the plan drops and creates again. The ones the new schema still declares
+	// under the same name are created again by the table's policy vertex: detachFunctionDependents
+	// leaves them in the table's diff as new policies.
 	policies []schema.Policy
+	// droppedRelations are the relations the plan drops (see droppedRelationNames): the release of
+	// a policy runs before the drop of each one the policy reads.
+	droppedRelations map[string]bool
 	// columns are the table's columns, in the old schema, whose default calls a dropped function.
 	// The ones the new schema still declares with a default get it set again by the restore vertex.
 	columns []schema.Column
@@ -241,19 +247,23 @@ func refuseUnrebindableFunctionDependents(
 	return nil
 }
 
-// detachFunctionDependents takes the policies and column defaults that call a dropped function
-// out of their tables' diffs and returns them as rebinds, one per table.
+// detachFunctionDependents takes the policies that call a dropped function or keep reading a
+// relation the plan drops, and the column defaults that call a dropped function, out of their
+// tables' diffs and returns them as rebinds, one per table.
 func detachFunctionDependents(
 	tableDiffs listDiff[schema.Table, tableDiff],
 	dropped map[string]bool,
+	droppedRelations map[string]bool,
 ) (listDiff[schema.Table, tableDiff], []functionDependentsRebind) {
 	var rebinds []functionDependentsRebind
 	for i, td := range tableDiffs.alters {
-		rebind := functionDependentsRebind{oldTable: td.old, newTable: td.new}
+		rebind := functionDependentsRebind{oldTable: td.old, newTable: td.new, droppedRelations: droppedRelations}
 
+		newPoliciesByName := buildSchemaObjByNameMap(td.new.Policies)
 		detachedPolicies := make(map[string]bool)
 		for _, p := range td.old.Policies {
-			if callsAnyFunction(p.DependsOnFunctions, dropped) {
+			if callsAnyFunction(p.DependsOnFunctions, dropped) ||
+				keepsReadingDroppedRelation(p, newPoliciesByName[p.GetName()], droppedRelations) {
 				rebind.policies = append(rebind.policies, p)
 				detachedPolicies[p.GetName()] = true
 			}
@@ -293,6 +303,22 @@ func detachFunctionDependents(
 		}
 	}
 	return tableDiffs, rebinds
+}
+
+// keepsReadingDroppedRelation reports whether a policy reads, before and after the plan, a relation
+// the plan drops: the relation is dropped to be created again. A policy the new schema does not
+// declare (newPolicy is the zero value) reads nothing after the plan.
+func keepsReadingDroppedRelation(oldPolicy, newPolicy schema.Policy, droppedRelations map[string]bool) bool {
+	readAfter := make(map[string]bool)
+	for _, relation := range newPolicy.DependsOnRelations {
+		readAfter[relation.GetName()] = true
+	}
+	for _, relation := range oldPolicy.DependsOnRelations {
+		if droppedRelations[relation.GetName()] && readAfter[relation.GetName()] {
+			return true
+		}
+	}
+	return false
 }
 
 // withoutPolicies removes the named policies from every part of a policy diff.
@@ -355,6 +381,11 @@ func (r functionDependentsRebind) partialGraph() (partialSQLGraph, error) {
 		releaseStmts = append(releaseStmts, policies.drop(p))
 		for _, f := range p.DependsOnFunctions {
 			deps = append(deps, mustRun(releaseId).before(buildFunctionVertexId(f, diffTypeDelete)))
+		}
+		for _, relation := range p.DependsOnRelations {
+			if r.droppedRelations[relation.GetName()] {
+				deps = append(deps, mustRun(releaseId).before(buildRelationVertexId(relation, diffTypeDelete)))
+			}
 		}
 	}
 

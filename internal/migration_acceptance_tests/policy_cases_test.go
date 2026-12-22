@@ -1139,6 +1139,58 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeAuthzUpdate,
 		},
 	},
+	{
+		name: "Alter a policy that keeps reading a view the plan drops and creates again",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(id INT, owner_id INT);
+            CREATE VIEW foobar_owners AS SELECT id, owner_id, 1 AS spare FROM foobar;
+            ALTER TABLE foobar ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY foobar_policy ON foobar
+                AS PERMISSIVE
+                FOR SELECT
+                TO PUBLIC
+                USING (EXISTS (SELECT 1 FROM foobar_owners o WHERE o.id = foobar.id));
+		`},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(id INT, owner_id INT);
+            CREATE VIEW foobar_owners AS SELECT id, owner_id FROM foobar;
+            ALTER TABLE foobar ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY foobar_policy ON foobar
+                AS PERMISSIVE
+                FOR SELECT
+                TO PUBLIC
+                USING (EXISTS (SELECT 1 FROM foobar_owners o WHERE o.id = foobar.id AND o.owner_id = foobar.owner_id));
+		`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name: "A policy that keeps reading a view the plan drops and creates again, unchanged",
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(id INT, owner_id INT);
+            CREATE VIEW foobar_owners AS SELECT id, owner_id, 1 AS spare FROM foobar;
+            ALTER TABLE foobar ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY foobar_policy ON foobar
+                AS PERMISSIVE
+                FOR SELECT
+                TO PUBLIC
+                USING (EXISTS (SELECT 1 FROM foobar_owners o WHERE o.id = foobar.id));
+		`},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE foobar(id INT, owner_id INT);
+            CREATE VIEW foobar_owners AS SELECT id, owner_id FROM foobar;
+            ALTER TABLE foobar ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY foobar_policy ON foobar
+                AS PERMISSIVE
+                FOR SELECT
+                TO PUBLIC
+                USING (EXISTS (SELECT 1 FROM foobar_owners o WHERE o.id = foobar.id));
+		`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
 }
 
 func TestPolicyCases(t *testing.T) {
