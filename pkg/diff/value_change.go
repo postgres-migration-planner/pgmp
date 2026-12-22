@@ -33,7 +33,12 @@ func columnValueChanges(diff tableDiff) map[string]valueChange {
 		case changesGenerationExpression(d.old, d.new):
 			changes[d.new.Name] = valueChangeReplaces
 		case changesColumnType(d.old, d.new):
-			changes[d.new.Name] = max(typeValueChange(d.old, d.new), collationValueChange(d.old, d.new))
+			change := max(typeValueChange(d.old, d.new), collationValueChange(d.old, d.new))
+			if !preservesValues(d.old, d.new) {
+				// The declared expression can compute anything, whatever a cast between the two types does.
+				change = max(change, valueChangeUnknown)
+			}
+			changes[d.new.Name] = change
 		}
 	}
 	return changes
@@ -52,6 +57,67 @@ func collationValueChange(old, new schema.Column) valueChange {
 	}
 }
 
+// valuePreservingTypeChange is a change of type that gives every row an equal value, or fails and changes
+// nothing.
+type valuePreservingTypeChange struct {
+	from, to []string
+	// allows compares the limits of the two types. Nil allows any.
+	allows func(from, to []int) bool
+}
+
+var (
+	textTypes    = []string{"text", "character varying"}
+	integerTypes = []string{"smallint", "integer", "bigint"}
+)
+
+// valuePreservingTypeChanges is the closed table of the type changes that are planned without a declaration.
+var valuePreservingTypeChanges = []valuePreservingTypeChange{
+	{from: textTypes, to: textTypes, allows: limitsDoNotShrink},
+	{from: []string{"character"}, to: []string{"character"}, allows: limitsDoNotShrink},
+	{from: []string{"smallint"}, to: []string{"integer", "bigint"}},
+	{from: []string{"integer"}, to: []string{"bigint"}},
+	{from: integerTypes, to: []string{"numeric"}, allows: func(_, to []int) bool { return len(to) == 0 || to[1] >= 0 }},
+	{from: []string{"numeric"}, to: []string{"numeric"}, allows: limitsDoNotShrink},
+	{from: []string{"timestamp without time zone"}, to: []string{"timestamp without time zone"}, allows: limitsDoNotShrink},
+	{from: []string{"timestamp with time zone"}, to: []string{"timestamp with time zone"}, allows: limitsDoNotShrink},
+	{from: []string{"time without time zone"}, to: []string{"time without time zone"}, allows: limitsDoNotShrink},
+	{from: []string{"time with time zone"}, to: []string{"time with time zone"}, allows: limitsDoNotShrink},
+	{from: []string{"interval"}, to: []string{"interval"}, allows: limitsDoNotShrink},
+}
+
+// limitsDoNotShrink compares, for example, the precision and the scale of two numeric types. A type without
+// limits has the largest.
+func limitsDoNotShrink(from, to []int) bool {
+	if len(to) == 0 {
+		return true
+	}
+	if len(from) != len(to) {
+		return false
+	}
+	for i := range from {
+		if to[i] < from[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// preservesValues reports whether a change of the type or the collation of a column is one that every value
+// comes out of as it was.
+func preservesValues(old, new schema.Column) bool {
+	if strings.EqualFold(old.Type, new.Type) {
+		return true
+	}
+	if old.HasUserDefinedType || new.HasUserDefinedType {
+		return false
+	}
+	from, to := parseColumnType(old.Type), parseColumnType(new.Type)
+	return slices.ContainsFunc(valuePreservingTypeChanges, func(change valuePreservingTypeChange) bool {
+		return slices.Contains(change.from, from.name) && slices.Contains(change.to, to.name) &&
+			(change.allows == nil || change.allows(from.limits, to.limits))
+	})
+}
+
 // typeValueChange knows the casts between PostgreSQL's own types that keep different values different.
 // Every other cast between them counts as one that does not: most of them round, cut or normalise.
 func typeValueChange(old, new schema.Column) valueChange {
@@ -65,12 +131,10 @@ func typeValueChange(old, new schema.Column) valueChange {
 		return valueChangeNone
 	case old.HasUserDefinedType || new.HasUserDefinedType:
 		return valueChangeUnknown
-	case from.name == to.name && len(to.limits) == 0:
+	case from.name == to.name && from.name != "numeric" && limitsDoNotShrink(from.limits, to.limits),
+		from.name == "numeric" && to.name == "numeric" && len(to.limits) == 0:
 		return valueChangeNone
 	case isUnlimitedText(from) && isUnlimitedText(to), from.name == "character varying" && isUnlimitedText(to):
-		return valueChangeNone
-	case from.name == to.name && len(from.limits) == 1 && len(to.limits) == 1 && to.limits[0] >= from.limits[0] &&
-		(to.name == "character varying" || to.name == "character"):
 		return valueChangeNone
 	case isInteger(from) && isInteger(to):
 		// A narrower type refuses what does not fit.

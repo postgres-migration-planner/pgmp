@@ -39,6 +39,9 @@ type (
 		getSchemaOpts           []schema.GetSchemaOpt
 		randReader              io.Reader
 		noConcurrentIndexOps    bool
+		declarations            string
+		// declared is what the declarations say about the values of columns. Generate sets it.
+		declared declaredValues
 	}
 
 	PlanOpt func(opts *planOptions)
@@ -117,6 +120,15 @@ func WithNoConcurrentIndexOps() PlanOpt {
 	}
 }
 
+// WithDeclarations passes the content of a declaration file: the renames of the change, and every loss of
+// values it accepts, one per line in the order the changes were merged. Generate refuses a loss that no
+// declaration names, and a declaration that the change does not need.
+func WithDeclarations(declarationFile string) PlanOpt {
+	return func(opts *planOptions) {
+		opts.declarations = declarationFile
+	}
+}
+
 // Generate generates a migration plan to migrate the database to the target schema
 //
 // Parameters:
@@ -174,7 +186,7 @@ func Generate(
 		return Plan{}, err
 	}
 
-	statements, err := generateMigrationStatements(currentSchema, newSchema, planOptions)
+	statements, err := generateDeclaredStatements(ctx, currentSchema, newSchema, planOptions)
 	if err != nil {
 		return Plan{}, fmt.Errorf("generating plan statements: %w", err)
 	}
@@ -199,6 +211,37 @@ func Generate(
 	}
 
 	return plan, nil
+}
+
+// generateDeclaredStatements returns the renames that the declarations name, followed by the plan from the
+// renamed schema to the target. It fails before anything is planned when a declaration is missing or stale.
+func generateDeclaredStatements(ctx context.Context, currentSchema, newSchema schema.Schema, planOptions *planOptions) ([]Statement, error) {
+	declarations, err := parseDeclarations(planOptions.declarations)
+	if err != nil {
+		return nil, err
+	}
+	transition := newDeclaredTransition(currentSchema, newSchema, planOptions.randReader)
+	for _, d := range declarations {
+		if err := d.declare(transition); err != nil {
+			return nil, err
+		}
+	}
+	transition.followOwners(currentSchema)
+	renamedSchema, err := transition.renamedSchema(ctx, currentSchema, planOptions)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyDeclarations(declarations, transition, renamedSchema); err != nil {
+		return nil, err
+	}
+	if planOptions.declared, err = transition.declaredValues(); err != nil {
+		return nil, err
+	}
+	statements, err := generateMigrationStatements(renamedSchema, newSchema, planOptions)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(transition.movedValuesChecks(), transition.renames(), statements), nil
 }
 
 // generateMigrationStatements orders the plan's statements. A view whose output columns stay the
