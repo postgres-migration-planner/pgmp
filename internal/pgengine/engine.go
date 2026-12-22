@@ -211,7 +211,7 @@ func (e *Engine) Close() error {
 	e.process.Signal(os.Interrupt)
 	e.process.Wait()
 	os.RemoveAll(e.dbPath)
-	os.RemoveAll(e.dbPath)
+	os.RemoveAll(e.sockPath)
 
 	return nil
 }
