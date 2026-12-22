@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/dilame/postgres-migration-planner/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
 )
 
 // A function the plan drops — because it is re-created (a changed result type, a parameter that

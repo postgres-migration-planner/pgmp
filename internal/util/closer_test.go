@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/internal/util"
+	"github.com/postgres-migration-planner/pgmp/internal/util"
 	"github.com/stretchr/testify/require"
 )
 

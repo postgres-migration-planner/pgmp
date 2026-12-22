@@ -3,7 +3,7 @@ package diff
 import (
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
 	"github.com/stretchr/testify/assert"
 )
 

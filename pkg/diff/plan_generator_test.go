@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dilame/postgres-migration-planner/internal/pgengine"
-	"github.com/dilame/postgres-migration-planner/internal/schema"
-	"github.com/dilame/postgres-migration-planner/pkg/log"
-	externalschema "github.com/dilame/postgres-migration-planner/pkg/schema"
 	_ "github.com/jackc/pgx/v4/stdlib"
+	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/pkg/log"
+	externalschema "github.com/postgres-migration-planner/pgmp/pkg/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/dilame/postgres-migration-planner/pkg/tempdb"
+	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 )
 
 type fakeSchemaSource struct {

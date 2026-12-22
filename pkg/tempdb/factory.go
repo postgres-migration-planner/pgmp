@@ -9,13 +9,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dilame/postgres-migration-planner/internal/pgidentifier"
-	"github.com/dilame/postgres-migration-planner/internal/util"
-	"github.com/dilame/postgres-migration-planner/pkg/log"
-	"github.com/dilame/postgres-migration-planner/pkg/schema"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v4"
 	_ "github.com/jackc/pgx/v4/stdlib"
+	"github.com/postgres-migration-planner/pgmp/internal/pgidentifier"
+	"github.com/postgres-migration-planner/pgmp/internal/util"
+	"github.com/postgres-migration-planner/pgmp/pkg/log"
+	"github.com/postgres-migration-planner/pgmp/pkg/schema"
 )
 
 const (

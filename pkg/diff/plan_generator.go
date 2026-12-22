@@ -10,15 +10,15 @@ import (
 	"slices"
 	"time"
 
-	"github.com/dilame/postgres-migration-planner/internal/graph"
-	"github.com/dilame/postgres-migration-planner/internal/schema"
-	externalschema "github.com/dilame/postgres-migration-planner/pkg/schema"
 	_ "github.com/jackc/pgx/v4/stdlib"
 	"github.com/kr/pretty"
+	"github.com/postgres-migration-planner/pgmp/internal/graph"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
+	externalschema "github.com/postgres-migration-planner/pgmp/pkg/schema"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/dilame/postgres-migration-planner/pkg/log"
-	"github.com/dilame/postgres-migration-planner/pkg/tempdb"
+	"github.com/postgres-migration-planner/pgmp/pkg/log"
+	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 )
 
 const (

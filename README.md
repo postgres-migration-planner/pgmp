@@ -1,6 +1,6 @@
 # Postgres Migration Planner (PGMP)
 
-[![run_tests](https://github.com/dilame/postgres-migration-planner/actions/workflows/run-tests.yaml/badge.svg)](https://github.com/dilame/postgres-migration-planner/actions/workflows/run-tests.yaml)
+[![run_tests](https://github.com/postgres-migration-planner/pgmp/actions/workflows/run-tests.yaml/badge.svg)](https://github.com/postgres-migration-planner/pgmp/actions/workflows/run-tests.yaml)
 
 Postgres Migration Planner plans migrations for PostgreSQL databases. You
 declare the schema you want as plain SQL files. PGMP reads your database as it
@@ -217,7 +217,7 @@ See [Detecting drift](docs/detecting-drift-between-a-database-and-its-declared-s
 Command line, with the Go toolchain:
 
 ```
-go install github.com/dilame/postgres-migration-planner/cmd/pgmp@latest
+go install github.com/postgres-migration-planner/pgmp/cmd/pgmp@latest
 ```
 
 From a clone of the repository:
@@ -229,7 +229,7 @@ go build -o pgmp ./cmd/pgmp
 Library:
 
 ```
-go get github.com/dilame/postgres-migration-planner@latest
+go get github.com/postgres-migration-planner/pgmp@latest
 ```
 
 PGMP needs a PostgreSQL server where it may create temporary databases. See
@@ -271,7 +271,7 @@ plan, err := diff.Generate(ctx, diff.DBSchemaSource(db), target,
 You apply the plan yourself, so you can take a lock, ask for approval or store
 the plan first. See [Using the Go library](docs/using-the-go-library-to-generate-review-and-apply-plans.md)
 for a complete program, and
-[pkg.go.dev](https://pkg.go.dev/github.com/dilame/postgres-migration-planner)
+[pkg.go.dev](https://pkg.go.dev/github.com/postgres-migration-planner/pgmp)
 for the reference.
 
 ## Supported PostgreSQL versions

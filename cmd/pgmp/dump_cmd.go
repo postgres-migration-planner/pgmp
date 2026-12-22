@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dilame/postgres-migration-planner/pkg/diff"
-	"github.com/dilame/postgres-migration-planner/pkg/log"
-	"github.com/dilame/postgres-migration-planner/pkg/tempdb"
 	"github.com/jackc/pgx/v4"
+	"github.com/postgres-migration-planner/pgmp/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/pkg/log"
+	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 	"github.com/spf13/cobra"
 )
 

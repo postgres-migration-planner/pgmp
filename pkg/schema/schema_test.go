@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/internal/pgengine"
-	internalschema "github.com/dilame/postgres-migration-planner/internal/schema"
-	"github.com/dilame/postgres-migration-planner/pkg/schema"
+	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
+	internalschema "github.com/postgres-migration-planner/pgmp/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/pkg/schema"
 	"github.com/stretchr/testify/suite"
 )
 

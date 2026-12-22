@@ -6,8 +6,8 @@ import (
 	"database/sql"
 	"time"
 
-	"github.com/dilame/postgres-migration-planner/internal/pgdump"
-	"github.com/dilame/postgres-migration-planner/internal/pgengine"
+	"github.com/postgres-migration-planner/pgmp/internal/pgdump"
+	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
 )
 
 func (suite *cmdTestSuite) TestApplyCmd() {

@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dilame/postgres-migration-planner/internal/graph"
-	"github.com/dilame/postgres-migration-planner/internal/pgidentifier"
-	"github.com/dilame/postgres-migration-planner/internal/schema"
 	"github.com/google/go-cmp/cmp"
+	"github.com/postgres-migration-planner/pgmp/internal/graph"
+	"github.com/postgres-migration-planner/pgmp/internal/pgidentifier"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
 )
 
 const (

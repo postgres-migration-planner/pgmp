@@ -1,6 +1,6 @@
 # Postgres Migration Planner (PGMP)
 
-Command `pgmp`, Go module `github.com/dilame/postgres-migration-planner`. What it does, its features, install, command line and library: [README.md](README.md). Behaviour rules (what a plan does, refuses and cannot see): [docs/](docs). Set-up, tests, lint, code generation and the steps for a new kind of object: [CONTRIBUTING.md](CONTRIBUTING.md). Nothing from those files is repeated here.
+Command `pgmp`, Go module `github.com/postgres-migration-planner/pgmp`. What it does, its features, install, command line and library: [README.md](README.md). Behaviour rules (what a plan does, refuses and cannot see): [docs/](docs). Set-up, tests, lint, code generation and the steps for a new kind of object: [CONTRIBUTING.md](CONTRIBUTING.md). Nothing from those files is repeated here.
 
 ## Directory Structure
 

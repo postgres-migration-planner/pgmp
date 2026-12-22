@@ -1,7 +1,7 @@
 package diff
 
 import (
-	"github.com/dilame/postgres-migration-planner/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
 )
 
 // Tables, views and materialized views share one namespace. A relation that becomes another kind

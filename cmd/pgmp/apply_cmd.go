@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dilame/postgres-migration-planner/pkg/diff"
-	"github.com/dilame/postgres-migration-planner/pkg/log"
 	"github.com/jackc/pgx/v4"
+	"github.com/postgres-migration-planner/pgmp/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/pkg/log"
 	"github.com/spf13/cobra"
 )
 

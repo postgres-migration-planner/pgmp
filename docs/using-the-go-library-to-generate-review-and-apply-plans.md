@@ -5,10 +5,10 @@ do in your own program: generate a plan, review it, store it, and apply it your
 way.
 
 ```
-go get github.com/dilame/postgres-migration-planner@latest
+go get github.com/postgres-migration-planner/pgmp@latest
 ```
 
-Package documentation: <https://pkg.go.dev/github.com/dilame/postgres-migration-planner>.
+Package documentation: <https://pkg.go.dev/github.com/postgres-migration-planner/pgmp>.
 `cmd/pgmp` is a complete example.
 
 | Package | What it holds |
@@ -33,8 +33,8 @@ import (
 	"github.com/jackc/pgx/v4"
 	"github.com/jackc/pgx/v4/stdlib"
 
-	"github.com/dilame/postgres-migration-planner/pkg/diff"
-	"github.com/dilame/postgres-migration-planner/pkg/tempdb"
+	"github.com/postgres-migration-planner/pgmp/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 )
 
 func main() {

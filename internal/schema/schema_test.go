@@ -6,10 +6,10 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/internal/pgengine"
-	"github.com/dilame/postgres-migration-planner/internal/queries"
 	_ "github.com/jackc/pgx/v4/stdlib"
 	"github.com/kr/pretty"
+	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
+	"github.com/postgres-migration-planner/pgmp/internal/queries"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
