@@ -25,15 +25,21 @@ old ones.
 concurrently first. The constraint is then attached to it
 (`ADD CONSTRAINT … USING INDEX`), which is quick.
 
-**`EXCLUDE` constraints have no online way.** PostgreSQL can neither attach one
-to an index built before nor add it `NOT VALID`. `ADD CONSTRAINT … EXCLUDE`
-locks the table while the index is built and every row is checked, and carries
-an `ACQUIRES_ACCESS_EXCLUSIVE_LOCK` hazard. Its statement timeout is the usual
-3 seconds, so on a large table it fails instead of holding the lock; raise it
-with `--statement-timeout-modifier`. A changed constraint is added under its
-name before the old one is dropped, so the table is never without one, unless
-the same plan drops a column of the table, changes a column's type or rewrites
-a stored generated column. Then the old one goes first.
+**`EXCLUDE` constraints, and keys `WITHOUT OVERLAPS`, have no online way.**
+PostgreSQL can neither attach one to an index built before nor add it `NOT
+VALID`. `ADD CONSTRAINT` locks the table while the index is built and every row
+is checked, and carries an `ACQUIRES_ACCESS_EXCLUSIVE_LOCK` hazard. Its statement
+timeout is the usual 3 seconds, so on a large table it fails instead of holding
+the lock; raise it with `--statement-timeout-modifier`. A changed constraint is
+added under its name before the old one is dropped, so the table is never without
+one, unless the same plan drops a column of the table, changes a column's type or
+rewrites a stored generated column, or the old one is a primary key. Then the old
+one goes first.
+
+**The replica identity moves before its old index goes.** When it moves to
+another index, or its index is replaced, the new index is built first, then
+becomes the replica identity, and only then is the old one dropped. The exception
+is an index that has to go before the table changes, such as a primary key.
 
 **Online constraints.** Check constraints and foreign keys are added as
 `NOT VALID` and then validated (`VALIDATE CONSTRAINT`), which takes a weaker

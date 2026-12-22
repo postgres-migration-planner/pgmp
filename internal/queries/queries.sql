@@ -119,6 +119,13 @@ SELECT
     c.relrowsecurity AS rls_enabled,
     c.relforcerowsecurity AS rls_forced,
     c.reloptions::TEXT [] AS rel_options,
+    COALESCE((
+        SELECT identity_c.relname
+        FROM pg_catalog.pg_index AS identity_index
+        INNER JOIN pg_catalog.pg_class AS identity_c
+            ON identity_index.indexrelid = identity_c.oid
+        WHERE identity_index.indrelid = c.oid AND identity_index.indisreplident
+    ), '')::TEXT AS replica_identity_index_name,
     COALESCE(parent_c.relname, '')::TEXT AS parent_table_name,
     COALESCE(parent_namespace.nspname, '')::TEXT AS parent_table_schema_name,
     (CASE
@@ -133,7 +140,12 @@ SELECT
     COALESCE(
         pg_catalog.obj_description(c.oid, 'pg_class'), ''
     )::TEXT AS description,
-    c.relpersistence = 'u' AS is_unlogged
+    c.relpersistence = 'u' AS is_unlogged,
+    EXISTS(
+        SELECT 1
+        FROM pg_catalog.pg_publication_rel AS pub_rel
+        WHERE pub_rel.prrelid = c.oid
+    ) AS is_named_by_publication
 FROM pg_catalog.pg_class AS c
 INNER JOIN
     pg_catalog.pg_namespace AS table_namespace
@@ -323,6 +335,10 @@ SELECT
     COALESCE(
         pg_catalog.pg_get_constraintdef(con.oid), ''
     )::TEXT AS constraint_def,
+    -- An EXCLUDE constraint and, from PostgreSQL 18 on, one WITHOUT OVERLAPS.
+    COALESCE(
+        con.contype = 'x' OR (TO_JSONB(con.*) ->> 'conperiod')::BOOLEAN, false
+    )::BOOLEAN AS constraint_creates_its_index,
     i.indisvalid AS index_is_valid,
     i.indisprimary AS index_is_pk,
     i.indisunique AS index_is_unique,
@@ -764,7 +780,8 @@ SELECT
     COALESCE(
         pg_catalog.obj_description(pg_seq.seqrelid, 'pg_class'), ''
     )::TEXT AS description,
-    FORMAT_TYPE(pg_seq.seqtypid, null) AS data_type
+    FORMAT_TYPE(pg_seq.seqtypid, null) AS data_type,
+    seq_c.relpersistence = 'u' AS is_unlogged
 FROM pg_catalog.pg_sequence AS pg_seq
 INNER JOIN pg_catalog.pg_class AS seq_c ON pg_seq.seqrelid = seq_c.oid
 INNER JOIN pg_catalog.pg_namespace AS seq_ns ON seq_c.relnamespace = seq_ns.oid
@@ -1627,7 +1644,6 @@ user_relation AS (
         c.reltablespace,
         c.reltoastrelid,
         c.reloftype,
-        c.relpersistence,
         n.nspname,
         FORMAT(
             '%s "%s"."%s"',
@@ -1858,6 +1874,105 @@ owned_object AS (
     FROM user_namespace
 ),
 
+-- What PostgreSQL or an extension brought, with an ACL of its own. initdb does
+-- not record the ACLs it gives in information_schema, so they are left out.
+shipped_object AS (
+    SELECT
+        candidate.classid,
+        candidate.objid,
+        candidate.objsubid,
+        candidate.acl,
+        candidate.initial_acl
+    FROM (
+        SELECT
+            'pg_proc'::REGCLASS::OID AS classid,
+            oid AS objid,
+            0 AS objsubid,
+            pronamespace AS namespace_oid,
+            proacl AS acl,
+            ACLDEFAULT('f', proowner) AS initial_acl
+        FROM pg_catalog.pg_proc
+        UNION ALL
+        SELECT
+            'pg_class'::REGCLASS::OID AS classid,
+            oid AS objid,
+            0 AS objsubid,
+            relnamespace AS namespace_oid,
+            relacl AS acl,
+            CASE
+                WHEN relkind = 'S' THEN ACLDEFAULT('s', relowner)
+                ELSE ACLDEFAULT('r', relowner)
+            END AS initial_acl
+        FROM pg_catalog.pg_class
+        UNION ALL
+        SELECT
+            'pg_class'::REGCLASS::OID AS classid,
+            c.oid AS objid,
+            a.attnum AS objsubid,
+            c.relnamespace AS namespace_oid,
+            a.attacl AS acl,
+            ACLDEFAULT('c', c.relowner) AS initial_acl
+        FROM pg_catalog.pg_attribute AS a
+        INNER JOIN pg_catalog.pg_class AS c ON a.attrelid = c.oid
+        WHERE NOT a.attisdropped
+        UNION ALL
+        SELECT
+            'pg_type'::REGCLASS::OID AS classid,
+            oid AS objid,
+            0 AS objsubid,
+            typnamespace AS namespace_oid,
+            typacl AS acl,
+            ACLDEFAULT('T', typowner) AS initial_acl
+        FROM pg_catalog.pg_type
+        UNION ALL
+        SELECT
+            'pg_namespace'::REGCLASS::OID AS classid,
+            oid AS objid,
+            0 AS objsubid,
+            oid AS namespace_oid,
+            nspacl AS acl,
+            ACLDEFAULT('n', nspowner) AS initial_acl
+        FROM pg_catalog.pg_namespace
+        UNION ALL
+        SELECT
+            'pg_language'::REGCLASS::OID AS classid,
+            oid AS objid,
+            0 AS objsubid,
+            CASE
+                WHEN lanname IN ('internal', 'c', 'sql')
+                    THEN 'pg_catalog'::REGNAMESPACE::OID
+            END AS namespace_oid,
+            lanacl AS acl,
+            ACLDEFAULT('l', lanowner) AS initial_acl
+        FROM pg_catalog.pg_language
+        UNION ALL
+        SELECT
+            'pg_foreign_data_wrapper'::REGCLASS::OID AS classid,
+            oid AS objid,
+            0 AS objsubid,
+            null AS namespace_oid,
+            fdwacl AS acl,
+            ACLDEFAULT('F', fdwowner) AS initial_acl
+        FROM pg_catalog.pg_foreign_data_wrapper
+    ) AS candidate
+    WHERE
+        candidate.acl IS NOT null
+        AND (
+            (
+                -- The lower identifiers are of what PostgreSQL ships.
+                candidate.objid < 16384
+                AND candidate.namespace_oid = 'pg_catalog'::REGNAMESPACE
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM extension_member AS member
+                WHERE
+                    member.classid = candidate.classid
+                    AND member.objid = candidate.objid
+            )
+        )
+),
+
 -- One row per object or property. object_class and object_id are set for a
 -- whole object: its comment, owner, privileges and dependencies are added
 -- below.
@@ -1869,14 +1984,7 @@ unmodelled AS (
             '%s of %s', property.property_name, r.title
         )::TEXT AS object_name,
         TO_JSONB(property.property_value) AS definition,
-        r.reference || JSONB_BUILD_OBJECT(
-            'kind',
-            CASE property.property_name
-                WHEN 'UNLOGGED persistence' THEN 'sequence_persistence'
-                WHEN 'REPLICA IDENTITY mark' THEN 'replica_identity_index'
-                ELSE 'relation'
-            END
-        ) AS part_of,
+        r.reference AS part_of,
         null::OID AS object_class,
         null::OID AS object_id,
         null::OID AS owner_oid,
@@ -1921,37 +2029,11 @@ unmodelled AS (
                 END
             ),
             (
-                'UNLOGGED persistence',
-                CASE
-                    WHEN
-                        r.relkind = 'S'
-                        AND r.relpersistence = 'u'
-                        -- An identity column's sequence follows its table.
-                        AND NOT EXISTS (
-                            SELECT 1
-                            FROM pg_catalog.pg_depend AS depend
-                            WHERE
-                                depend.classid = 'pg_class'::REGCLASS
-                                AND depend.objid = r.oid
-                                AND depend.deptype = 'i'
-                        )
-                        THEN 'unlogged'
-                END
-            ),
-            (
                 'CLUSTER mark',
                 (
                     SELECT 'clustered'
                     FROM pg_catalog.pg_index AS idx
                     WHERE idx.indexrelid = r.oid AND idx.indisclustered
-                )
-            ),
-            (
-                'REPLICA IDENTITY mark',
-                (
-                    SELECT 'replica identity'
-                    FROM pg_catalog.pg_index AS idx
-                    WHERE idx.indexrelid = r.oid AND idx.indisreplident
                 )
             )
         ) AS property (property_name, property_value)
@@ -2598,8 +2680,8 @@ unmodelled AS (
     -- through the dependencies it records.
     SELECT
         n.nspname AS schema_name,
-        pg_catalog.pg_describe_object(
-            depend.classid, depend.objid, 0
+        FORMAT(
+            'schema "%s" in publication "%s"', n.nspname, pub.pubname
         ) AS object_name,
         'true' AS definition,
         JSONB_BUILD_OBJECT('kind', 'schema', 'schema', '', 'name', n.nspname)
@@ -2617,6 +2699,13 @@ unmodelled AS (
         ON
             depend.refclassid = 'pg_namespace'::REGCLASS
             AND depend.refobjid = n.oid
+    INNER JOIN pg_catalog.pg_depend AS publication_depend
+        ON
+            depend.classid = publication_depend.classid
+            AND depend.objid = publication_depend.objid
+            AND publication_depend.refclassid = 'pg_publication'::REGCLASS
+    INNER JOIN pg_catalog.pg_publication AS pub
+        ON publication_depend.refobjid = pub.oid
     UNION ALL
     SELECT
         '' AS schema_name,
@@ -2810,7 +2899,7 @@ unmodelled AS (
     SELECT
         COALESCE(described_as.schema, '') AS schema_name,
         FORMAT(
-            'security title of provider "%s" on %s %s',
+            'security label of provider "%s" on %s %s',
             seclabel.provider, described_as.type, described_as.identity
         ) AS object_name,
         TO_JSONB(seclabel.label) AS definition,
@@ -2853,6 +2942,77 @@ unmodelled AS (
     LEFT JOIN user_routine AS p
         ON depend.classid = 'pg_proc'::REGCLASS AND depend.objid = p.oid
     WHERE depend.deptype = 'x'
+    UNION ALL
+    -- Privileges that differ from the ones initdb or the extension gave. What
+    -- PostgreSQL ships belongs to the database rather than to a schema.
+    SELECT
+        CASE
+            WHEN ext.oid IS null THEN ''
+            ELSE COALESCE(NULLIF(described_as.schema, 'pg_catalog'), '')
+        END AS schema_name,
+        FORMAT(
+            'privileges of %s %s', described_as.type, described_as.identity
+        ) || COALESCE(' of extension "' || ext.extname || '"', '')
+        AS object_name,
+        '{}' AS definition,
+        CASE
+            WHEN ext.oid IS NOT null
+                THEN
+                    JSONB_BUILD_OBJECT(
+                        'kind', 'extension',
+                        'schema', ext_namespace.nspname,
+                        'name', ext.extname
+                    )
+        END AS part_of,
+        null AS object_class,
+        null AS object_id,
+        null AS owner_oid,
+        held.acl
+    FROM shipped_object AS held
+    LEFT JOIN pg_catalog.pg_depend AS membership
+        ON
+            held.classid = membership.classid
+            AND held.objid = membership.objid
+            AND membership.deptype = 'e'
+    LEFT JOIN pg_catalog.pg_extension AS ext ON membership.refobjid = ext.oid
+    LEFT JOIN pg_catalog.pg_namespace AS ext_namespace
+        ON ext.extnamespace = ext_namespace.oid
+    LEFT JOIN pg_catalog.pg_init_privs AS init
+        ON
+            held.classid = init.classoid
+            AND held.objid = init.objoid
+            AND held.objsubid = init.objsubid
+    CROSS JOIN
+        LATERAL pg_catalog.pg_identify_object(
+            held.classid, held.objid, held.objsubid
+        ) AS described_as
+    WHERE
+        EXISTS (
+            SELECT
+                now_held.grantee,
+                now_held.privilege_type,
+                now_held.is_grantable
+            FROM ACLEXPLODE(held.acl) AS now_held
+            EXCEPT
+            SELECT
+                given.grantee,
+                given.privilege_type,
+                given.is_grantable
+            FROM ACLEXPLODE(COALESCE(init.initprivs, held.initial_acl)) AS given
+        )
+        OR EXISTS (
+            SELECT
+                given.grantee,
+                given.privilege_type,
+                given.is_grantable
+            FROM ACLEXPLODE(COALESCE(init.initprivs, held.initial_acl)) AS given
+            EXCEPT
+            SELECT
+                now_held.grantee,
+                now_held.privilege_type,
+                now_held.is_grantable
+            FROM ACLEXPLODE(held.acl) AS now_held
+        )
 )
 
 SELECT

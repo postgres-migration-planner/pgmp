@@ -14,7 +14,8 @@ type UnmodelledObject struct {
 	// Name says what it is and where, e.g. `rule "r" on table "public"."t"` or
 	// `storage of column "c" of table "public"."t"`.
 	Name string
-	// Definition is everything about the object that can differ, as JSON.
+	// Definition is everything about the object that can differ, as JSON. It is for comparing: it can
+	// hold a hash of credentials, so it is never printed.
 	Definition string
 	// PartOf is the modelled object that takes this one along when it is dropped, and that starts
 	// without it when it is created. Nil for an object that stands on its own.
@@ -46,12 +47,7 @@ const (
 	ObjectReferenceKindType             ObjectReferenceKind = "type"
 	ObjectReferenceKindDomainConstraint ObjectReferenceKind = "domain_constraint"
 	ObjectReferenceKindSchema           ObjectReferenceKind = "schema"
-	// ObjectReferenceKindSequencePersistence is whether a sequence is logged, which follows its
-	// owning table when the table's persistence changes.
-	ObjectReferenceKindSequencePersistence ObjectReferenceKind = "sequence_persistence"
-	// ObjectReferenceKindReplicaIdentityIndex is the mark on the index a table uses as its replica
-	// identity, which goes when the table gets another one.
-	ObjectReferenceKindReplicaIdentityIndex ObjectReferenceKind = "replica_identity_index"
+	ObjectReferenceKindExtension        ObjectReferenceKind = "extension"
 )
 
 // ObjectReference names a modelled object. It is comparable, so that a set of them can be a map.
@@ -76,8 +72,10 @@ func (r ObjectReference) String() string {
 		return fmt.Sprintf("%s %s of %s", r.Kind, r.EscapedPart, name)
 	case ObjectReferenceKindDomainConstraint:
 		return fmt.Sprintf("constraint %s of %s", r.EscapedPart, name)
-	case ObjectReferenceKindRelation, ObjectReferenceKindSequencePersistence, ObjectReferenceKindReplicaIdentityIndex:
+	case ObjectReferenceKindRelation:
 		return name
+	case ObjectReferenceKindExtension:
+		return fmt.Sprintf("extension %s", r.Name.EscapedName)
 	default:
 		return fmt.Sprintf("%s %s", r.Kind, name)
 	}

@@ -25,7 +25,8 @@ A statement locks out reads and writes for a time that grows with the data:
   expression of a virtual `NOT NULL` column);
 - adding a `NOT NULL` or a check constraint to a domain (every table that uses
   it is scanned);
-- adding an `EXCLUDE` constraint;
+- adding an `EXCLUDE` constraint, or a primary key or unique constraint
+  `WITHOUT OVERLAPS`;
 - dropping an index without `CONCURRENTLY`.
 
 #### `ACQUIRES_SHARE_LOCK`

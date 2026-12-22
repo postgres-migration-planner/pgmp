@@ -1,9 +1,12 @@
 package migration_acceptance_tests
 
 import (
+	"database/sql"
+	"fmt"
 	"testing"
 
 	"github.com/postgres-migration-planner/pgmp/pkg/diff"
+	"github.com/stretchr/testify/require"
 )
 
 // unmodelledObjectsBaseDDL is what the statements of unmodelledObjects apply to.
@@ -16,17 +19,23 @@ const unmodelledObjectsBaseDDL = `
     CREATE DOMAIN positive AS INT CONSTRAINT is_positive CHECK (VALUE > 0);
     CREATE FUNCTION on_ddl() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END';
     CREATE FUNCTION add_up(INT, INT) RETURNS INT LANGUAGE sql IMMUTABLE AS 'SELECT $1 + $2';
-    CREATE SEQUENCE counter;
+    CREATE FUNCTION on_row() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+    CREATE CONSTRAINT TRIGGER watch_rows AFTER INSERT ON foobar FOR EACH ROW EXECUTE FUNCTION on_row();
     CREATE SCHEMA other;
 `
 
 // unmodelledObjects are objects, and properties of objects, the schema model does not hold.
 var unmodelledObjects = []struct {
 	// name is how the plan names the object when it refuses to change it.
-	name             string
+	name string
+	// baseDDL is what ddl needs besides unmodelledObjectsBaseDDL.
+	baseDDL          string
 	ddl              string
 	roles            []string
 	minServerVersion int
+	// isUsedByModelled is whether something the model holds needs the object. Validation rebuilds the
+	// schema without the object and so cannot run.
+	isUsedByModelled bool
 }{
 	{
 		name:             `NOT ENFORCED constraint "amount_check" on table "public"."foobar"`,
@@ -104,11 +113,6 @@ var unmodelledObjects = []struct {
 		ddl:  `ALTER TABLE foobar CLUSTER ON foobar_pkey;`,
 	},
 	{
-		name:             `UNLOGGED persistence of sequence "public"."counter"`,
-		ddl:              `ALTER SEQUENCE counter SET UNLOGGED;`,
-		minServerVersion: 150000,
-	},
-	{
 		name: `publication "news"`,
 		ddl:  `CREATE PUBLICATION news;`,
 	},
@@ -117,7 +121,7 @@ var unmodelledObjects = []struct {
 		ddl:  `CREATE PUBLICATION news FOR TABLE foobar;`,
 	},
 	{
-		name:             `publication of schema other in publication news`,
+		name:             `schema "other" in publication "news"`,
 		ddl:              `CREATE PUBLICATION news FOR TABLES IN SCHEMA other;`,
 		minServerVersion: 150000,
 	},
@@ -166,17 +170,149 @@ var unmodelledObjects = []struct {
 			CREATE SERVER elsewhere FOREIGN DATA WRAPPER postgres_fdw;
 			CREATE USER MAPPING FOR postgres SERVER elsewhere OPTIONS (password 'secret');`,
 	},
+	{
+		name: `foreign-data wrapper "remote_wrapper"`,
+		ddl:  `CREATE FOREIGN DATA WRAPPER remote_wrapper;`,
+	},
+	{
+		name: `foreign server "elsewhere"`,
+		ddl:  `CREATE FOREIGN DATA WRAPPER remote_wrapper; CREATE SERVER elsewhere FOREIGN DATA WRAPPER remote_wrapper;`,
+	},
+	{
+		name:             `NO INHERIT NOT NULL of column "bar" of table "public"."foobar"`,
+		ddl:              `ALTER TABLE foobar ADD CONSTRAINT bar_not_null NOT NULL bar NO INHERIT;`,
+		minServerVersion: 180000,
+	},
+	{
+		name:             `comment on constraint "foobar_id_not_null" on table "public"."foobar"`,
+		ddl:              `COMMENT ON CONSTRAINT foobar_id_not_null ON foobar IS 'some comment';`,
+		minServerVersion: 180000,
+	},
+	{
+		name: `comment on constraint "watch_rows" on table "public"."foobar"`,
+		ddl:  `COMMENT ON CONSTRAINT watch_rows ON foobar IS 'some comment';`,
+	},
+	{
+		name: `tablespace of table "public"."foobar"`,
+		ddl:  `ALTER TABLE foobar SET TABLESPACE somewhere;`,
+	},
+	{
+		name: `access method "other_heap"`,
+		ddl:  `CREATE ACCESS METHOD other_heap TYPE TABLE HANDLER heap_tableam_handler;`,
+	},
+	{
+		name:             `access method of table "public"."foobar"`,
+		baseDDL:          `CREATE ACCESS METHOD other_heap TYPE TABLE HANDLER heap_tableam_handler;`,
+		ddl:              `ALTER TABLE foobar SET ACCESS METHOD other_heap;`,
+		minServerVersion: 150000,
+	},
+	{
+		name:             `composite type of table "public"."typed"`,
+		baseDDL:          `CREATE TYPE row_of_typed AS (id INT); CREATE TABLE typed(id INT);`,
+		ddl:              `ALTER TABLE typed OF row_of_typed;`,
+		isUsedByModelled: true,
+	},
+	{
+		name: `window function "public"."place"()`,
+		ddl:  `CREATE FUNCTION place() RETURNS BIGINT LANGUAGE internal WINDOW AS 'window_rank';`,
+	},
+	{
+		name: `shell type "public"."later"`,
+		ddl:  `CREATE TYPE later;`,
+	},
+	{
+		name: `base type "public"."label"`,
+		baseDDL: `CREATE TYPE label;
+			CREATE FUNCTION label_in(CSTRING) RETURNS label LANGUAGE internal IMMUTABLE STRICT AS 'textin';
+			CREATE FUNCTION label_out(label) RETURNS CSTRING LANGUAGE internal IMMUTABLE STRICT AS 'textout';`,
+		ddl:              `CREATE TYPE label (INPUT = label_in, OUTPUT = label_out, LIKE = TEXT);`,
+		isUsedByModelled: true,
+	},
+	{
+		name: `operator family "public"."int_family" using btree`,
+		ddl:  `CREATE OPERATOR FAMILY int_family USING btree;`,
+	},
+	{
+		name: `conversion "public"."to_latin"`,
+		ddl:  `CREATE CONVERSION to_latin FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso8859_1;`,
+	},
+	{
+		name: `text search dictionary "public"."plain_words"`,
+		ddl:  `CREATE TEXT SEARCH DICTIONARY plain_words (TEMPLATE = simple);`,
+	},
+	{
+		name: `text search parser "public"."split"`,
+		ddl: `CREATE TEXT SEARCH PARSER split
+			(START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype);`,
+	},
+	{
+		name: `text search template "public"."as_is"`,
+		ddl:  `CREATE TEXT SEARCH TEMPLATE as_is (LEXIZE = dsimple_lexize);`,
+	},
+	{
+		name: `language "other_language"`,
+		ddl:  `CREATE LANGUAGE other_language HANDLER plpgsql_call_handler;`,
+	},
+	{
+		name: `transform for integer language "sql"`,
+		baseDDL: `CREATE FUNCTION int_from_sql(INTERNAL) RETURNS INTERNAL
+			LANGUAGE internal IMMUTABLE STRICT AS 'varchar_support';`,
+		ddl: `CREATE TRANSFORM FOR INT LANGUAGE sql (FROM SQL WITH FUNCTION int_from_sql(INTERNAL));`,
+	},
+	{
+		name: `extension "fuzzystrmatch" in schema "pg_catalog"`,
+		ddl:  `CREATE EXTENSION fuzzystrmatch SCHEMA pg_catalog;`,
+	},
+	{
+		name: `dependency of function public.add_up(integer,integer) on extension "btree_gist"`,
+		ddl:  `CREATE EXTENSION btree_gist; ALTER FUNCTION add_up DEPENDS ON EXTENSION btree_gist;`,
+	},
+	{
+		// No provider ships with PostgreSQL, and SECURITY LABEL needs one.
+		name: `security label of provider "labels" on table public.foobar`,
+		ddl:  `INSERT INTO pg_catalog.pg_seclabel VALUES ('foobar'::REGCLASS, 'pg_class'::REGCLASS, 0, 'labels', 'secret');`,
+	},
+	{
+		name: `privileges of function pg_catalog.pg_sleep(double precision)`,
+		ddl:  `REVOKE EXECUTE ON FUNCTION pg_catalog.pg_sleep(DOUBLE PRECISION) FROM PUBLIC;`,
+	},
+	{
+		name: `privileges of function pg_catalog.pg_read_file(pg_catalog.text)`,
+		ddl:  `GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(TEXT) TO PUBLIC;`,
+	},
+	{
+		name: `privileges of view pg_catalog.pg_stat_activity`,
+		ddl:  `REVOKE SELECT ON pg_catalog.pg_stat_activity FROM PUBLIC;`,
+	},
+	{
+		name: `privileges of table column pg_catalog.pg_authid.rolname`,
+		ddl:  `GRANT SELECT (rolname) ON pg_catalog.pg_authid TO PUBLIC;`,
+	},
+	{
+		name: `privileges of language plpgsql of extension "plpgsql"`,
+		ddl:  `REVOKE USAGE ON LANGUAGE plpgsql FROM PUBLIC;`,
+	},
 }
 
 func TestUnmodelledObjects(t *testing.T) {
 	version := serverVersion(t)
+	rootDB, err := sql.Open("pgx", pgEngine.GetPostgresDatabaseDSN())
+	require.NoError(t, err)
+	defer rootDB.Close()
+	_, err = rootDB.Exec(fmt.Sprintf("CREATE TABLESPACE somewhere LOCATION '%s'", t.TempDir()))
+	require.NoError(t, err)
+
 	var cases []acceptanceTestCase
 	for _, object := range unmodelledObjects {
 		if version < object.minServerVersion {
 			continue
 		}
-		without := []string{unmodelledObjectsBaseDDL}
-		with := []string{unmodelledObjectsBaseDDL, object.ddl}
+		var aroundOpts []diff.PlanOpt
+		if object.isUsedByModelled {
+			aroundOpts = append(aroundOpts, diff.WithDoNotValidatePlan())
+		}
+		without := []string{unmodelledObjectsBaseDDL + object.baseDDL}
+		with := []string{unmodelledObjectsBaseDDL + object.baseDDL, object.ddl}
 		cases = append(cases,
 			acceptanceTestCase{
 				name:                      "Refuse to add " + object.name,
@@ -184,7 +320,7 @@ func TestUnmodelledObjects(t *testing.T) {
 				oldSchemaDDL:              without,
 				newSchemaDDL:              with,
 				expectedPlanErrorIs:       diff.ErrNotImplemented,
-				expectedPlanErrorContains: object.name + ": the target has it and the current schema does not",
+				expectedPlanErrorContains: object.name + ": the target has it and ",
 			},
 			acceptanceTestCase{
 				name:                      "Refuse to remove " + object.name,
@@ -197,6 +333,7 @@ func TestUnmodelledObjects(t *testing.T) {
 			acceptanceTestCase{
 				name:         "Plan around " + object.name,
 				roles:        object.roles,
+				planOpts:     aroundOpts,
 				oldSchemaDDL: with,
 				newSchemaDDL: append(with, `CREATE SEQUENCE added;`),
 				expectedHazardTypes: []diff.MigrationHazardType{
@@ -211,11 +348,58 @@ func TestUnmodelledObjects(t *testing.T) {
 // unmodelledObjectCases are the plans that reach an unmodelled object through a modelled one.
 var unmodelledObjectCases = []acceptanceTestCase{
 	{
-		name:                      "Refuse a changed definition and name both",
+		name:                      "Refuse a changed property",
 		oldSchemaDDL:              []string{`CREATE TABLE foobar(id INT); ALTER TABLE foobar ALTER COLUMN id SET STATISTICS 5;`},
 		newSchemaDDL:              []string{`CREATE TABLE foobar(id INT); ALTER TABLE foobar ALTER COLUMN id SET STATISTICS 6;`},
 		expectedPlanErrorIs:       diff.ErrNotImplemented,
-		expectedPlanErrorContains: `statistics target of column "id" of table "public"."foobar": it is {"definition": "5"} in the current schema and {"definition": "6"} in the target`,
+		expectedPlanErrorContains: `statistics target of column "id" of table "public"."foobar": its definition is not the same in the current schema and in the target`,
+	},
+	{
+		name: "Name what differs in a definition and none of its values",
+		oldSchemaDDL: []string{`
+			CREATE FOREIGN DATA WRAPPER remote_wrapper;
+			CREATE SERVER elsewhere VERSION '1' FOREIGN DATA WRAPPER remote_wrapper OPTIONS (password 'old');
+		`},
+		newSchemaDDL: []string{`
+			CREATE FOREIGN DATA WRAPPER remote_wrapper;
+			CREATE SERVER elsewhere VERSION '2' FOREIGN DATA WRAPPER remote_wrapper OPTIONS (password 'new');
+			COMMENT ON SERVER elsewhere IS 'some comment';
+		`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `foreign server "elsewhere": its comment, options, version is not the same in the current schema`,
+	},
+	{
+		name:                      "Say how to add a property to a column the plan adds",
+		oldSchemaDDL:              []string{`CREATE TABLE foobar(id INT);`},
+		newSchemaDDL:              []string{`CREATE TABLE foobar(id INT, bar TEXT); ALTER TABLE foobar ALTER COLUMN bar SET STORAGE PLAIN;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `the plan creates column "bar" of "public"."foobar" without it. Leave it out of the target, apply the plan`,
+	},
+	{
+		name:         "Refuse a privilege revoked on an extension's function",
+		oldSchemaDDL: []string{`CREATE EXTENSION btree_gist;`},
+		newSchemaDDL: []string{`
+			CREATE EXTENSION btree_gist;
+			REVOKE EXECUTE ON FUNCTION gbt_int4_compress(INTERNAL) FROM PUBLIC;
+		`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `privileges of function public.gbt_int4_compress(pg_catalog.internal) of extension "btree_gist"`,
+	},
+	{
+		name:         "Drop an extension with the privileges changed on its function",
+		oldSchemaDDL: []string{`CREATE EXTENSION btree_gist; REVOKE EXECUTE ON FUNCTION gbt_int4_compress(INTERNAL) FROM PUBLIC;`},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeHasUntrackableDependencies,
+		},
+	},
+	{
+		name:         "A privilege revoked and granted again is what PostgreSQL ships",
+		oldSchemaDDL: []string{`SELECT 1;`},
+		newSchemaDDL: []string{`
+			REVOKE EXECUTE ON FUNCTION pg_catalog.pg_sleep(DOUBLE PRECISION) FROM PUBLIC;
+			GRANT EXECUTE ON FUNCTION pg_catalog.pg_sleep(DOUBLE PRECISION) TO PUBLIC;
+		`},
+		expectEmptyPlan: true,
 	},
 	{
 		name:                      "Refuse a new table with a property the plan cannot give it",
@@ -363,29 +547,6 @@ var unmodelledObjectCases = []acceptanceTestCase{
 		planOpts:            []diff.PlanOpt{diff.WithIncludeSchemas("public")},
 		expectEmptyPlan:     true,
 		expectedDBSchemaDDL: []string{`CREATE PUBLICATION news;`},
-	},
-	{
-		name: "Move the replica identity from an index to the default",
-		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL);
-			CREATE UNIQUE INDEX foobar_idx ON foobar (id);
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
-		`},
-		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL);
-			CREATE UNIQUE INDEX foobar_idx ON foobar (id);
-		`},
-		// The current schema cannot be rebuilt: a replica identity that is an index is not planned.
-		planOpts:            []diff.PlanOpt{diff.WithDoNotValidatePlan()},
-		expectedPlanDDL:     []string{`ALTER TABLE "public"."foobar" REPLICA IDENTITY DEFAULT`},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeCorrectness},
-	},
-	{
-		name:                "Make a table with a serial column unlogged",
-		oldSchemaDDL:        []string{`CREATE TABLE foobar(id SERIAL);`},
-		newSchemaDDL:        []string{`CREATE UNLOGGED TABLE foobar(id SERIAL);`},
-		expectedPlanDDL:     []string{`ALTER TABLE "public"."foobar" SET UNLOGGED`},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAcquiresAccessExclusiveLock},
 	},
 }
 

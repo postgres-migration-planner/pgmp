@@ -9,8 +9,8 @@ This page lists those cases.
 **A change to something no statement is planned for.** The tool reads objects
 and properties it cannot create or change, such as rules, aggregates and a
 column's storage. A plan that would have to change one, or would lose one on
-the way, is refused and names each of them. One that stays the same does not
-get in the way. What they are, and when that happens:
+the way, is refused and names each of them. What they are, when that happens and
+what to do then:
 [What a plan does not change](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md).
 
 **A check constraint that is `NOT ENFORCED`** (PostgreSQL 18), added, removed
@@ -53,14 +53,14 @@ The plan is refused, naming the column, when PostgreSQL cannot do that:
 
 - on PostgreSQL 16 and earlier;
 - for a virtual column of a table that has a check constraint before the plan;
+- for a virtual column of a table that a publication names (`FOR TABLE`; `FOR
+  ALL TABLES` and `FOR TABLES IN SCHEMA` do not prevent it);
 - when the column's type changes;
 - when a column becomes generated, stops being generated, or changes between
   stored and virtual.
 
 Re-creating the column would take every index, constraint, view, routine,
-policy and grant on it along. PostgreSQL also refuses to change a virtual column
-of a table in a publication; the plan does not check that, so it fails
-when the plan is applied.
+policy and grant on it along.
 
 **An identity column whose sequence has a name of its own** (`SEQUENCE NAME`).
 The plan does not name the sequence, so validation fails.

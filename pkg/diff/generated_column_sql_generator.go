@@ -64,6 +64,9 @@ func (csg *columnSQLVertexGenerator) setExpressionStatements(column schema.Colum
 	if isVirtual && csg.hasCheckConstraint {
 		return refuse("PostgreSQL does not support SET EXPRESSION for a virtual column of a table with a check constraint")
 	}
+	if isVirtual && csg.isNamedByPublication {
+		return refuse("PostgreSQL does not support SET EXPRESSION for a virtual column of a table that a publication names")
+	}
 
 	stmt := Statement{
 		DDL:         fmt.Sprintf("%s SET EXPRESSION AS (%s)", csg.alterColumnPrefix(column), column.GenerationExpression),

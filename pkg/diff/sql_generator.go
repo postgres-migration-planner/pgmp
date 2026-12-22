@@ -790,9 +790,8 @@ func buildIndexDiff(deps indexDiffConfig, old, new schema.Index) (diff indexDiff
 		return indexDiff{}, true, nil
 	}
 
-	if old.Constraint == nil && new.Constraint != nil && !new.IsExclusion() {
-		// Attach the constraint using the existing index. PostgreSQL cannot do that for an EXCLUDE
-		// constraint.
+	if old.Constraint == nil && new.Constraint != nil && !new.IsCreatedByItsConstraint() {
+		// Attach the constraint using the existing index.
 		updatedOld.Constraint = new.Constraint
 	}
 
@@ -941,6 +940,8 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	}
 	partialGraph = concatPartialGraphs(partialGraph, indexesPartialGraph)
 
+	partialGraph = concatPartialGraphs(partialGraph, replicaIdentityIndexPartialGraph(diff))
+
 	extendedStatisticsPartialGraph, err := generatePartialGraph(newExtendedStatisticsSQLVertexGenerator(diff), diff.extendedStatisticsDiffs)
 	if err != nil {
 		return nil, fmt.Errorf("resolving extended statistics diff: %w", err)
@@ -972,6 +973,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		return nil, fmt.Errorf("resolving sequence ownership diff: %w", err)
 	}
 	partialGraph = concatPartialGraphs(partialGraph, sequenceOwnershipsPartialGraph)
+	partialGraph = concatPartialGraphs(partialGraph, sequencePersistencePartialGraph(diff))
 
 	domainsBeingRecreated, err := identifyDomainsToRecreate(diff.old, diff.new)
 	if err != nil {
@@ -1360,15 +1362,11 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 		stmts = append(stmts, stripMigrationHazards(addConStmts...)...)
 	}
 
-	if table.ReplicaIdentity != schema.ReplicaIdentityDefault {
-		// We don't need to set the replica identity if it's the default
-		alterReplicaIdentityStmt, err := alterReplicaIdentityStatement(table.SchemaQualifiedName, table.ReplicaIdentity)
-		if err != nil {
-			return nil, fmt.Errorf("building replica identity statement: %w", err)
-		}
+	if table.ReplicaIdentity != schema.ReplicaIdentityDefault && !table.ReplicaIdentity.IsIndex() {
+		// We don't need to set the replica identity if it's the default. One that is an index is set once
+		// the index exists (see replicaIdentityIndexPartialGraph).
 		// Remove hazards from statements since the table is brand new
-		alterReplicaIdentityStmt.Hazards = nil
-		stmts = append(stmts, alterReplicaIdentityStmt)
+		stmts = append(stmts, stripMigrationHazards(alterReplicaIdentityStatement(table.SchemaQualifiedName, table.ReplicaIdentity))...)
 	}
 
 	// A new table's policies are emitted by tablePoliciesSQLVertexGenerator as a vertex separate
@@ -1486,12 +1484,8 @@ func (t *tableSQLVertexGenerator) Alter(diff tableDiff) ([]Statement, error) {
 		stmts = append(stmts, alterTablePersistenceStatement(diff.new.SchemaQualifiedName, diff.new.IsUnlogged))
 	}
 
-	if diff.old.ReplicaIdentity != diff.new.ReplicaIdentity {
-		alterReplicaIdentityStmt, err := alterReplicaIdentityStatement(diff.new.SchemaQualifiedName, diff.new.ReplicaIdentity)
-		if err != nil {
-			return nil, fmt.Errorf("building replica identity statement: %w", err)
-		}
-		stmts = append(stmts, alterReplicaIdentityStmt)
+	if diff.old.ReplicaIdentity != diff.new.ReplicaIdentity && !diff.new.ReplicaIdentity.IsIndex() {
+		stmts = append(stmts, alterReplicaIdentityStatement(diff.new.SchemaQualifiedName, diff.new.ReplicaIdentity))
 	}
 
 	// RLS is enabled and forced after the table's policies are created, by the table's policy
@@ -1755,35 +1749,16 @@ func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, e
 	return stmts, nil
 }
 
-func alterReplicaIdentityStatement(table schema.SchemaQualifiedName, identity schema.ReplicaIdentity) (Statement, error) {
-	alterType, err := replicaIdentityAlterType(identity)
-	if err != nil {
-		return Statement{}, fmt.Errorf("getting replica identity alter type: %w", err)
-	}
+func alterReplicaIdentityStatement(table schema.SchemaQualifiedName, identity schema.ReplicaIdentity) Statement {
 	return Statement{
-		DDL:         fmt.Sprintf("%s REPLICA IDENTITY %s", alterTablePrefix(table), alterType),
+		DDL:         fmt.Sprintf("%s REPLICA IDENTITY %s", alterTablePrefix(table), identity),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards: []MigrationHazard{{
 			Type:    MigrationHazardTypeCorrectness,
 			Message: "Changing replica identity may change the behavior of processes dependent on logical replication",
 		}},
-	}, nil
-}
-
-func replicaIdentityAlterType(identity schema.ReplicaIdentity) (string, error) {
-	switch identity {
-	case schema.ReplicaIdentityDefault:
-		return "DEFAULT", nil
-	case schema.ReplicaIdentityFull:
-		return "FULL", nil
-	case schema.ReplicaIdentityNothing:
-		return "NOTHING", nil
-		// We currently won't support index replica identity. If we want to add support, we should either:
-		// option 1) Have the index sql generator generate the alter statement when the replica identity changes to index
-		// option 2) Have a dedicates SQL generator for the alter replica identity statement
 	}
-	return "", fmt.Errorf("unknown/unsupported replica identity %s: %w", identity, ErrNotImplemented)
 }
 
 func (t *tableSQLVertexGenerator) GetSQLVertexId(table schema.Table, diffType diffType) sqlVertexId {
@@ -1983,6 +1958,8 @@ type columnSQLVertexGenerator struct {
 	// hasCheckConstraint is whether the table has a check constraint before the plan. One the plan adds
 	// comes after the expression of a virtual column (see checkConstraintSQLVertexGenerator).
 	hasCheckConstraint bool
+	// isNamedByPublication is whether a publication names the table.
+	isNamedByPublication bool
 	// addedColumnsByName holds the columns the plan adds to the table.
 	addedColumnsByName map[string]schema.Column
 	// previousAddedColumnByName maps each column the plan adds to the added column that runs right
@@ -2004,6 +1981,7 @@ func newColumnSQLVertexGenerator(diff tableDiff, serverVersionNum int) (sqlVerte
 		tableName:                 diff.new.SchemaQualifiedName,
 		serverVersionNum:          serverVersionNum,
 		hasCheckConstraint:        len(diff.old.CheckConstraints) > 0,
+		isNamedByPublication:      diff.old.IsNamedByPublication,
 		addedColumnsByName:        buildSchemaObjByNameMap(diff.columnsDiff.adds),
 		previousAddedColumnByName: previousAddedColumnByName,
 	}), nil
@@ -2613,8 +2591,8 @@ func (isg *indexSQLVertexGenerator) addIdxStmtsWithHazards(index schema.Index) (
 		return nil, fmt.Errorf("can't create an invalid index: %w", ErrNotImplemented)
 	}
 
-	if index.IsExclusion() {
-		return addExclusionConstraintStatements(index), nil
+	if index.IsCreatedByItsConstraint() {
+		return addConstraintWithItsIndexStatements(index), nil
 	}
 
 	isOnPartitionedTable, err := isg.isIndexOnPartitionedTable(index)
@@ -2666,17 +2644,17 @@ func (isg *indexSQLVertexGenerator) addIdxStmtsWithHazards(index schema.Index) (
 	return stmts, nil
 }
 
-// addExclusionConstraintStatements adds an EXCLUDE constraint, and with it its index. PostgreSQL has
-// no online way to do that: the constraint can be neither attached to an index built before nor added
-// NOT VALID.
-func addExclusionConstraintStatements(index schema.Index) []Statement {
+// addConstraintWithItsIndexStatements adds a constraint that creates its index (see
+// schema.IndexConstraint.CreatesItsIndex). PostgreSQL has no online way to do that: the constraint can
+// be neither attached to an index built before nor added NOT VALID.
+func addConstraintWithItsIndexStatements(index schema.Index) []Statement {
 	stmts := []Statement{{
 		DDL:         fmt.Sprintf("%s %s", addConstraintPrefix(index.OwningRelName, index.Constraint.EscapedConstraintName), index.Constraint.ConstraintDef),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards: []MigrationHazard{{
 			Type: MigrationHazardTypeAcquiresAccessExclusiveLock,
-			Message: "This will completely lock the table while the index of the EXCLUDE constraint is built and " +
+			Message: "This will completely lock the table while the index of the constraint is built and " +
 				"every row is checked. The duration scales with the size of your data, and PostgreSQL has no " +
 				"online way to add such a constraint.",
 		}},
@@ -3006,10 +2984,11 @@ func (isg *indexSQLVertexGenerator) addDepsOnRelationAddAlterIfNecessary(index s
 		return addAlterColumnDeps
 	}
 
-	// An EXCLUDE constraint mostly compares expressions, whose columns index.Columns does not name either.
+	// A constraint that creates its index can compare expressions, whose columns index.Columns does not name
+	// either.
 	// PostgreSQL would drop it with a column it reads, or fail to rebuild it over a column's new type or
 	// values.
-	if tableDiff := isg.tableDiffsByName[index.OwningRelName.GetName()]; index.IsExclusion() &&
+	if tableDiff := isg.tableDiffsByName[index.OwningRelName.GetName()]; index.IsCreatedByItsConstraint() &&
 		(len(tableDiff.columnsDiff.deletes) > 0 || len(typeChangedColumnNames(tableDiff)) > 0 || rewritesStoredColumn(tableDiff)) {
 		return addAlterColumnDeps
 	}
@@ -3020,6 +2999,14 @@ func (isg *indexSQLVertexGenerator) addDepsOnRelationAddAlterIfNecessary(index s
 		// drops will force the index to drop non-concurrently
 		if _, columnStillPresent := parentTableColumnsByName[idxColumn]; !columnStillPresent {
 			return addAlterColumnDeps
+		}
+	}
+
+	if parentTable.ReplicaIdentity.IsIndex() {
+		// The index can be the table's replica identity until another one is. Without one, PostgreSQL
+		// refuses updates and deletes of a published table.
+		return []dependency{
+			mustRun(isg.GetSQLVertexId(index, diffTypeDelete)).after(buildReplicaIdentityVertexId(index.OwningRelName)),
 		}
 	}
 
@@ -3559,7 +3546,7 @@ func (s *sequenceSQLVertexGenerator) Delete(seq schema.Sequence) ([]Statement, e
 func (s *sequenceSQLVertexGenerator) Alter(diff sequenceDiff) ([]Statement, error) {
 	if diff.new.IsIdentity {
 		// The identity column's definition owns the sequence's attributes; only its privileges
-		// are planned.
+		// are planned here, and its persistence by sequencePersistencePartialGraph.
 		return s.alterPrivilegeStatements(diff.new, diff.privilegesDiff)
 	}
 
@@ -3574,6 +3561,8 @@ func (s *sequenceSQLVertexGenerator) Alter(diff sequenceDiff) ([]Statement, erro
 	diff.old.Description = diff.new.Description
 	// Mask Privileges: handled by an explicit GRANT/REVOKE diff below.
 	diff.old.Privileges = diff.new.Privileges
+	// Mask IsUnlogged: handled by sequencePersistencePartialGraph.
+	diff.old.IsUnlogged = diff.new.IsUnlogged
 
 	// Explicitly list all the diffs supported by the alter statement, rather than just using !cmp.Equal, so we don't
 	// risk introducing a bug if we add new fields to schema.Sequence
@@ -3641,6 +3630,8 @@ func (s *sequenceSQLVertexGenerator) buildAddAlterSequenceStatement(seq schema.S
 	action := "CREATE"
 	if isAlter {
 		action = "ALTER"
+	} else if seq.IsUnlogged {
+		action = "CREATE UNLOGGED"
 	}
 	sb.WriteString(fmt.Sprintf("%s SEQUENCE %s\n", action, seq.GetFQEscapedName()))
 	sb.WriteString(fmt.Sprintf("\tAS %s\n", seq.Type))

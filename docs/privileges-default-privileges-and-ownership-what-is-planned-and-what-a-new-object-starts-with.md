@@ -47,7 +47,7 @@ The tool compares the target's privileges with that starting state. So:
 A sequence's privileges are planned for standalone sequences, serial-owned
 sequences and identity-owned sequences. The definition of an identity-owned
 sequence stays with its column: the table's declaration creates and drops it,
-and only its privileges are planned separately.
+and only its privileges and whether it is logged are planned separately.
 
 ## Column privileges
 

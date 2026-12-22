@@ -7,17 +7,22 @@ does not compare.
 
 ## Read, and refused when it differs
 
-The tool has no statement for these. It reads them on both sides. While they are
-the same, they do not get in the way of a plan. When they differ, the plan is
-refused, and the error names each of them and says how it differs:
+The tool has no statement for these. It reads them on both sides. When they
+differ, the plan is refused, and the error names each of them and says what to
+do:
 
 ```
-the migration changes what no statement is planned for. Make these the same on both sides first:
-- rule "keep_rows" on table "public"."orders": the target has it and the current schema does not
-- storage of column "body" of table "public"."orders": it is {"definition": "external"} in the current schema and {"definition": "main"} in the target
+the migration changes what no statement is planned for:
+- rule "keep_rows" on table "public"."orders": the target has it and the current schema does not. Add it by hand, or leave it out of the target until what it needs exists
+- publication "news": its owner, pubinsert is not the same in the current schema and in the target. Change it by hand on one side
 ```
 
-Make the change by hand on the side that lacks it, then plan again.
+The error names what differs and never prints a value, because options of
+foreign servers and user mappings can hold credentials.
+
+One that is the same on both sides is not refused, but it can still stop a plan
+from being validated. See
+[When validation cannot run](#when-validation-cannot-run).
 
 **Constraints**
 
@@ -40,8 +45,7 @@ Make the change by hand on the side that lacks it, then plan again.
 - Rules (`CREATE RULE`).
 - A table's or index's tablespace, the access method of a table, the composite
   type of a typed table (`OF`), storage parameters of a TOAST table.
-- The index marked by `CLUSTER ON`, and the index used as replica identity.
-- An `UNLOGGED` sequence.
+- The index marked by `CLUSTER ON`.
 - Foreign tables.
 
 **Routines, types and operators**
@@ -55,6 +59,10 @@ Make the change by hand on the side that lacks it, then plan again.
 **Other**
 
 - Privileges revoked from an object's own owner.
+- Privileges changed on what PostgreSQL ships in `pg_catalog` or an extension
+  brings, such as `REVOKE EXECUTE ON FUNCTION pg_catalog.pg_sleep(float8) FROM
+  PUBLIC`. They are compared with the ones PostgreSQL or the extension gave
+  (`pg_init_privs`).
 - Database-wide default privileges (`ALTER DEFAULT PRIVILEGES` without
   `IN SCHEMA`).
 - Publications, and the tables and schemas in them.
@@ -65,7 +73,8 @@ Make the change by hand on the side that lacks it, then plan again.
 - Extensions installed in `pg_catalog`, except `plpgsql`.
 - Security labels, and `DEPENDS ON EXTENSION`.
 
-An object that belongs to an extension is the extension's and is not reported.
+An object that belongs to an extension is the extension's and is not reported,
+except for changed privileges on it.
 
 ### When a plan reaches one of these through another object
 
@@ -78,13 +87,44 @@ An object that belongs to an extension is the extension's and is not reported.
   whose type changes, because PostgreSQL resets both.
 - **Dropping what one of them uses.** PostgreSQL refuses to drop a function an
   aggregate uses, or a column a rule reads. So does the plan.
+- **Creating.** A property of an object the plan creates, such as the storage of
+  a column of a new table or the place of a new table in a publication, cannot
+  be set before the plan runs. Leave it out of the target, apply the plan, then
+  set it by hand and put it back in the target. The next plan is empty.
+
+### The first plan, from an empty database
+
+A schema with a publication, an event trigger or anything else of the list above
+is planned from an empty database in two steps:
+
+1. Add by hand what needs nothing of the schema, such as an empty publication or
+   database-wide default privileges. Leave the rest out of the target.
+2. Apply the plan. Then add the rest by hand, put it back in the target and plan
+   again. The plan is empty when nothing is missing.
+
+### When validation cannot run
+
+Validation rebuilds the current schema without the objects listed above. It
+fails, whatever the plan changes, when something the tool does manage needs one
+of them:
+
+- a column that uses a range type, a base type or a collation of your own;
+- a view, function, index or constraint that uses an aggregate, operator, type
+  or text search configuration of your own;
+- a typed table (`CREATE TABLE … OF`);
+- a trigger on a foreign table.
+
+Such a schema can be planned only with validation switched off
+(`--disable-plan-validation`). The bodies of routines are then checked nowhere;
+see
+[How a plan is validated](how-a-plan-is-validated-against-a-temporary-database-and-what-validation-proves.md).
 
 ### Limiting what is read
 
 `--exclude-schema` leaves out what belongs to a schema. Publications, event
-triggers, casts, languages, foreign servers and database-wide default
-privileges belong to no schema; they are left out when the plan is limited with
-`--include-schema`.
+triggers, casts, languages, foreign servers, database-wide default privileges
+and privileges on what PostgreSQL ships belong to no schema; they are left out
+when the plan is limited with `--include-schema`.
 
 ## Not compared
 
@@ -97,8 +137,10 @@ Neither the plan nor its validation reports a difference in these:
 - The name of a `NOT NULL` constraint (PostgreSQL 18). PostgreSQL names it
   itself on `SET NOT NULL`, and the plan sets it that way.
 - The owner of an extension, which no statement can change.
-- Anything in `pg_catalog`, `information_schema` and temporary schemas,
-  including privileges changed on what PostgreSQL ships.
+- Anything in `information_schema` and temporary schemas, and anything in
+  `pg_catalog` but privileges and extensions. PostgreSQL does not record the
+  privileges it gives in `information_schema`, so a change there cannot be told
+  apart.
 
 Partitioned tables and their partitions are read, but a plan against a schema
 that contains one is refused (see

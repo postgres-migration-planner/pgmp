@@ -281,8 +281,8 @@ var (
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
 			GRANT UPDATE (content) ON schema_2.foo TO some_role_2 WITH GRANT OPTION;
 		`},
-			expectedHash:           "66eb46647f7df39f",
-			expectedHashBeforePG15: "a060b393382305d7",
+			expectedHash:           "a339329deb3aee10",
+			expectedHashBeforePG15: "395cdde30ca28a66",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -406,7 +406,7 @@ var (
 							{ColumnName: "content", Grantee: "some_role_1", Privilege: "SELECT", IsGrantable: false},
 							{ColumnName: "content", Grantee: "some_role_2", Privilege: "UPDATE", IsGrantable: true},
 						},
-						ReplicaIdentity: ReplicaIdentityIndex,
+						ReplicaIdentity: ReplicaIdentityUsingIndex("some_unique_idx"),
 						RLSEnabled:      true,
 					},
 					{
@@ -457,14 +457,6 @@ var (
 						ForValues:        "",
 					},
 				},
-				UnmodelledObjects: []UnmodelledObject{{
-					Name:       `REPLICA IDENTITY mark of index "schema_2"."some_unique_idx"`,
-					Definition: `{"definition": "replica identity"}`,
-					PartOf: &ObjectReference{
-						Kind: ObjectReferenceKindReplicaIdentityIndex,
-						Name: SchemaQualifiedName{SchemaName: "schema_2", EscapedName: "\"some_unique_idx\""},
-					},
-				}},
 				ForeignKeyConstraints: []ForeignKeyConstraint{
 					{
 						EscapedName: "\"foo_fk_fk\"",
@@ -717,8 +709,8 @@ var (
 			ALTER TABLE foo_fk_1 ADD CONSTRAINT foo_fk_1_fk FOREIGN KEY (author, content) REFERENCES foo_1 (author, content)
 				NOT VALID;
 		`},
-			expectedHash:           "a36a5e8725137cf7",
-			expectedHashBeforePG15: "83189033b126b5fd",
+			expectedHash:           "d01bde6f2432de2c",
+			expectedHashBeforePG15: "b03cb0ec37d2d229",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -1269,7 +1261,7 @@ var (
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
 						CheckConstraints: nil,
-						ReplicaIdentity:  "d",
+						ReplicaIdentity:  ReplicaIdentityDefault,
 						ParentTable:      &SchemaQualifiedName{SchemaName: "schema_filtered_1", EscapedName: "\"foobar\""},
 						ForValues:        "FOR VALUES IN ('1')",
 					},
@@ -1296,7 +1288,7 @@ var (
 						Columns: []Column{
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
-						ReplicaIdentity: "d",
+						ReplicaIdentity: ReplicaIdentityDefault,
 						PartitionKeyDef: "LIST (id)",
 					},
 				},
@@ -1322,7 +1314,7 @@ var (
 						Columns: []Column{
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
-						ReplicaIdentity: "d",
+						ReplicaIdentity: ReplicaIdentityDefault,
 						PartitionKeyDef: "LIST (id)",
 					},
 					{
@@ -1331,7 +1323,7 @@ var (
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
 						CheckConstraints: nil,
-						ReplicaIdentity:  "d",
+						ReplicaIdentity:  ReplicaIdentityDefault,
 						ParentTable:      &SchemaQualifiedName{SchemaName: "schema_1", EscapedName: "\"foobar\""},
 						ForValues:        "FOR VALUES IN ('1')",
 					},

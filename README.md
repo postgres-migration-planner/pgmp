@@ -119,9 +119,10 @@ Prohibited hazards in the following statements:
   unlogged tables, replica identity, storage parameters, row-level security
   settings.
 - Indexes (ordinary, unique, partial, expression, hash), primary keys and unique
-  constraints, `EXCLUDE` constraints, check constraints, foreign keys.
+  constraints (also `WITHOUT OVERLAPS`, on PostgreSQL 18), `EXCLUDE`
+  constraints, check constraints, foreign keys.
 - Extended statistics (`CREATE STATISTICS`), with their statistics target.
-- Sequences: standalone, serial and identity.
+- Sequences: standalone, serial and identity, logged and unlogged.
 - Functions and procedures (SQL, PL/pgSQL and SQL-standard `BEGIN ATOMIC`
   bodies), triggers (including constraint triggers and their enabled state),
   row-level security policies.
@@ -304,10 +305,13 @@ columns need 18.
 - **A difference in what no statement is planned for is refused**: rules,
   aggregates, a check constraint that is `NOT ENFORCED`, a column's storage,
   compression and statistics target, the default of a view's column,
-  publications, event triggers, collations and more. The error names each one.
-  What is the same on both sides does not get in the way.
-- **An `EXCLUDE` constraint is added under a lock**, because PostgreSQL has no
-  online way to add one.
+  publications, event triggers, collations, privileges changed on what
+  PostgreSQL or an extension ships, and more. The error names each one and says
+  what to do. What is the same on both sides is not refused, but a plan cannot
+  be validated when a table or view needs, for example, your own collation or
+  aggregate.
+- **An `EXCLUDE` constraint, or a key `WITHOUT OVERLAPS`, is added under a
+  lock**, because PostgreSQL has no online way to add one.
 - **Partitioned tables and their partitions are refused.**
 - **Renaming** an object is a drop and an add.
 - A plan is applied statement by statement, not in one transaction. If a

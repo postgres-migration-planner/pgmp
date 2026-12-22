@@ -275,14 +275,43 @@ func (s Schema) Hash() (string, error) {
 	return fmt.Sprintf("%x", hashVal), nil
 }
 
+// ReplicaIdentity is what follows REPLICA IDENTITY in the statement that sets it.
 type ReplicaIdentity string
 
 const (
-	ReplicaIdentityDefault ReplicaIdentity = "d"
-	ReplicaIdentityNothing ReplicaIdentity = "n"
-	ReplicaIdentityFull    ReplicaIdentity = "f"
-	ReplicaIdentityIndex   ReplicaIdentity = "i"
+	ReplicaIdentityDefault ReplicaIdentity = "DEFAULT"
+	ReplicaIdentityNothing ReplicaIdentity = "NOTHING"
+	ReplicaIdentityFull    ReplicaIdentity = "FULL"
 )
+
+// ReplicaIdentityUsingIndex is the replica identity that is an index of the table.
+func ReplicaIdentityUsingIndex(indexName string) ReplicaIdentity {
+	return ReplicaIdentity("USING INDEX " + EscapeIdentifier(indexName))
+}
+
+// IsIndex reports whether the replica identity is an index.
+func (r ReplicaIdentity) IsIndex() bool {
+	return strings.HasPrefix(string(r), "USING INDEX ")
+}
+
+// buildReplicaIdentity reads pg_class.relreplident and the index marked as the table's replica identity.
+func buildReplicaIdentity(relreplident, indexName string) (ReplicaIdentity, error) {
+	switch relreplident {
+	case "d":
+		return ReplicaIdentityDefault, nil
+	case "n":
+		return ReplicaIdentityNothing, nil
+	case "f":
+		return ReplicaIdentityFull, nil
+	case "i":
+		if indexName == "" {
+			// The index was dropped, which PostgreSQL treats as NOTHING.
+			return ReplicaIdentityNothing, nil
+		}
+		return ReplicaIdentityUsingIndex(indexName), nil
+	}
+	return "", fmt.Errorf("unknown replica identity %q", relreplident)
+}
 
 // NamedSchema represents a schema in the database. We call it NamedSchema to distinguish it from the Postgres Database
 // schema
@@ -478,8 +507,10 @@ type Table struct {
 	ColumnPrivileges []ColumnPrivilege
 	IsUnlogged       bool
 	ReplicaIdentity  ReplicaIdentity
-	RLSEnabled       bool
-	RLSForced        bool
+	// IsNamedByPublication is whether a publication names the table, rather than all tables or its schema.
+	IsNamedByPublication bool
+	RLSEnabled           bool
+	RLSForced            bool
 
 	// Options represents key value map of table storage parameters, i.e., pg_class.reloptions.
 	// Empty means the table has no storage parameters of its own.
@@ -668,6 +699,10 @@ type (
 		// nested (keepNestedChains)
 		ConstraintDef string
 		IsLocal       bool
+		// CreatesItsIndex is whether PostgreSQL creates the index only with the constraint: it can
+		// be neither built before nor attached. That is an EXCLUDE constraint, and a primary key or
+		// a unique constraint WITHOUT OVERLAPS.
+		CreatesItsIndex bool
 		// Description is the comment attached to the constraint (pg_description). Empty means no comment.
 		Description string
 	}
@@ -704,8 +739,7 @@ type (
 )
 
 const (
-	PkIndexConstraintType        IndexConstraintType = "p"
-	ExclusionIndexConstraintType IndexConstraintType = "x"
+	PkIndexConstraintType IndexConstraintType = "p"
 
 	RelKindOrdinaryTable    RelKind = "r"
 	RelKindPartitionedTable RelKind = "p"
@@ -727,10 +761,10 @@ func (i Index) IsPk() bool {
 	return i.Constraint != nil && i.Constraint.Type == PkIndexConstraintType
 }
 
-// IsExclusion reports whether the index backs an EXCLUDE constraint. PostgreSQL creates such an
-// index only with its constraint.
-func (i Index) IsExclusion() bool {
-	return i.Constraint != nil && i.Constraint.Type == ExclusionIndexConstraintType
+// IsCreatedByItsConstraint reports whether PostgreSQL creates the index only with its constraint (see
+// IndexConstraint.CreatesItsIndex).
+func (i Index) IsCreatedByItsConstraint() bool {
+	return i.Constraint != nil && i.Constraint.CreatesItsIndex
 }
 
 type CheckConstraint struct {
@@ -783,9 +817,10 @@ type (
 		MinValue   int64
 		CacheSize  int64
 		Cycle      bool
+		IsUnlogged bool
 		// IsIdentity reports that PostgreSQL created the sequence for an identity column. Its
-		// lifecycle follows that column: the table's declaration creates and drops it, so the
-		// sequence generator plans only its privileges.
+		// lifecycle follows that column: the table's declaration creates and drops it, so only its
+		// privileges and its persistence are planned.
 		IsIdentity bool
 		// Privileges are the sequence's ACL rows (pg_class.relacl), excluding the owner's
 		// implicit grants.
@@ -2050,6 +2085,10 @@ func (s *schemaFetcher) buildTable(
 	if len(options) > 0 {
 		tableOptions = options
 	}
+	replicaIdentity, err := buildReplicaIdentity(table.ReplicaIdentity, table.ReplicaIdentityIndexName)
+	if err != nil {
+		return Table{}, fmt.Errorf("table (%q): %w", table.TableName, err)
+	}
 	return Table{
 		SchemaQualifiedName:     schemaQualifiedName,
 		Owner:                   table.Owner,
@@ -2062,7 +2101,8 @@ func (s *schemaFetcher) buildTable(
 		Privileges:              privilegesByTable[schemaQualifiedName.GetFQEscapedName()],
 		ColumnPrivileges:        columnPrivilegesByTable[schemaQualifiedName.GetFQEscapedName()],
 		IsUnlogged:              table.IsUnlogged,
-		ReplicaIdentity:         ReplicaIdentity(table.ReplicaIdentity),
+		ReplicaIdentity:         replicaIdentity,
+		IsNamedByPublication:    table.IsNamedByPublication,
 		RLSEnabled:              table.RlsEnabled,
 		RLSForced:               table.RlsForced,
 
@@ -2182,6 +2222,7 @@ func (s *schemaFetcher) buildIndex(rawIndex queries.GetIndexesRow) (Index, error
 			EscapedConstraintName: EscapeIdentifier(rawIndex.ConstraintName),
 			ConstraintDef:         keepNestedChains(rawIndex.ConstraintDef),
 			IsLocal:               rawIndex.ConstraintIsLocal,
+			CreatesItsIndex:       rawIndex.ConstraintCreatesItsIndex,
 			Description:           rawIndex.ConstraintDescription,
 		}
 	}
@@ -2290,6 +2331,7 @@ func (s *schemaFetcher) fetchSequences(ctx context.Context) ([]Sequence, error) 
 			MinValue:    rawSeq.MinValue,
 			CacheSize:   rawSeq.CacheSize,
 			Cycle:       rawSeq.IsCycle,
+			IsUnlogged:  rawSeq.IsUnlogged,
 			IsIdentity:  rawSeq.DependencyType == "i",
 			Privileges:  privileges,
 			Description: rawSeq.Description,

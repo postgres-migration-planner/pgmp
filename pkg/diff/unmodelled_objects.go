@@ -1,7 +1,11 @@
 package diff
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/postgres-migration-planner/pgmp/internal/schema"
@@ -10,7 +14,7 @@ import (
 
 // refuseUnmodelledChanges fails the plan when it would have to change something the schema model does
 // not hold (schema.UnmodelledObject), or would change it without saying so, and names each of them.
-// What stays as it is does not get in the way of a plan.
+// What stays as it is, and is not lost on the way, is not refused.
 func refuseUnmodelledChanges(diff schemaDiff) error {
 	planned := newPlannedReferences(diff)
 	newByName := buildSchemaObjByNameMap(diff.new.UnmodelledObjects)
@@ -21,37 +25,77 @@ func refuseUnmodelledChanges(diff schemaDiff) error {
 		refusals = append(refusals, fmt.Sprintf("%s: %s", object.Name, reason))
 	}
 	for _, old := range diff.old.UnmodelledObjects {
-		if old.PartOf != nil && planned.followed[*old.PartOf] {
-			continue
-		}
 		goesWithItsHolder := old.PartOf != nil && planned.dropped.includes(*old.PartOf)
 		if used, ok := planned.droppedUnder(old, goesWithItsHolder); ok {
-			refuse(old, fmt.Sprintf("it uses %s, which the plan drops or changes the type of", used))
+			refuse(old, fmt.Sprintf("it uses %s, which the plan drops or changes the type of. %s", used, takeOffBothSides))
 			continue
 		}
 		new, isInTarget := newByName[old.Name]
 		switch {
 		case !isInTarget && !goesWithItsHolder:
-			refuse(old, "the current schema has it and the target does not")
+			refuse(old, "the current schema has it and the target does not. Remove it by hand, or add it to the target")
 		case isInTarget && old.Definition != new.Definition:
-			refuse(old, fmt.Sprintf("it is %s in the current schema and %s in the target", old.Definition, new.Definition))
+			names, err := differingKeys(old.Definition, new.Definition)
+			if err != nil {
+				return fmt.Errorf("comparing the definitions of %s: %w", old.Name, err)
+			}
+			refuse(old, fmt.Sprintf("its %s is not the same in the current schema and in the target. Change it by hand on one side",
+				strings.Join(names, ", ")))
 		case isInTarget && new.PartOf != nil && planned.created.includes(*new.PartOf):
-			refuse(old, fmt.Sprintf("the plan would lose it when it re-creates %s", new.PartOf))
+			refuse(old, fmt.Sprintf("the plan would lose it when it re-creates %s. %s", new.PartOf, takeOffBothSides))
 		}
 	}
 	for _, new := range diff.new.UnmodelledObjects {
-		if new.PartOf != nil && planned.followed[*new.PartOf] {
+		if _, isInCurrent := oldByName[new.Name]; isInCurrent {
 			continue
 		}
-		if _, isInCurrent := oldByName[new.Name]; !isInCurrent {
-			refuse(new, "the target has it and the current schema does not")
+		if new.PartOf != nil && planned.created.includes(*new.PartOf) {
+			refuse(new, fmt.Sprintf("the target has it and the plan creates %s without it. "+
+				"Leave it out of the target, apply the plan, then add it by hand and to the target", new.PartOf))
+			continue
 		}
+		refuse(new, "the target has it and the current schema does not. "+
+			"Add it by hand, or leave it out of the target until what it needs exists")
 	}
 	if len(refusals) == 0 {
 		return nil
 	}
-	return fmt.Errorf("the migration changes what no statement is planned for. Make these the same on both sides first:\n- %s\n%w",
+	return fmt.Errorf("the migration changes what no statement is planned for:\n- %s\n%w",
 		strings.Join(refusals, "\n- "), ErrNotImplemented)
+}
+
+const takeOffBothSides = "Remove it by hand and leave it out of the target, apply the plan, then add it back to both"
+
+// differingKeys returns the names of what differs between two definitions, which are JSON objects. A
+// value is never part of it: it can be a hash of credentials.
+func differingKeys(old, new string) ([]string, error) {
+	var oldValue, newValue map[string]any
+	if err := json.Unmarshal([]byte(old), &oldValue); err != nil {
+		return nil, fmt.Errorf("json.Unmarshal: %w", err)
+	}
+	if err := json.Unmarshal([]byte(new), &newValue); err != nil {
+		return nil, fmt.Errorf("json.Unmarshal: %w", err)
+	}
+	return differingKeysOf(oldValue, newValue), nil
+}
+
+func differingKeysOf(old, new map[string]any) []string {
+	keys := maps.Clone(old)
+	maps.Copy(keys, new)
+	var names []string
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		if reflect.DeepEqual(old[key], new[key]) {
+			continue
+		}
+		oldObject, isOldObject := old[key].(map[string]any)
+		newObject, isNewObject := new[key].(map[string]any)
+		if isOldObject && isNewObject {
+			names = append(names, differingKeysOf(oldObject, newObject)...)
+			continue
+		}
+		names = append(names, key)
+	}
+	return names
 }
 
 type referenceSet map[schema.ObjectReference]bool
@@ -78,8 +122,6 @@ type plannedReferences struct {
 	created referenceSet
 	// retyped are the columns whose type or collation the plan changes.
 	retyped referenceSet
-	// followed are the properties that a statement of the plan brings to the target by itself.
-	followed referenceSet
 }
 
 // droppedUnder returns an object that the unmodelled one uses and the plan takes from under it.
@@ -101,23 +143,21 @@ func (p plannedReferences) droppedUnder(object schema.UnmodelledObject, goesWith
 
 func newPlannedReferences(diff schemaDiff) plannedReferences {
 	p := plannedReferences{
-		dropped:  make(referenceSet),
-		created:  make(referenceSet),
-		retyped:  make(referenceSet),
-		followed: make(referenceSet),
+		dropped: make(referenceSet),
+		created: make(referenceSet),
+		retyped: make(referenceSet),
 	}
 	addPlannedReferences(p, diff.tableDiffs, objectReferences[schema.Table](schema.ObjectReferenceKindRelation))
 	addPlannedReferences(p, diff.viewDiff, objectReferences[schema.View](schema.ObjectReferenceKindRelation))
 	addPlannedReferences(p, diff.materializedViewDiffs, objectReferences[schema.MaterializedView](schema.ObjectReferenceKindRelation))
-	addPlannedReferences(p, diff.indexDiffs, objectReferences[schema.Index](
-		schema.ObjectReferenceKindRelation, schema.ObjectReferenceKindReplicaIdentityIndex))
-	addPlannedReferences(p, diff.sequenceDiffs, objectReferences[schema.Sequence](
-		schema.ObjectReferenceKindRelation, schema.ObjectReferenceKindSequencePersistence))
+	addPlannedReferences(p, diff.indexDiffs, objectReferences[schema.Index](schema.ObjectReferenceKindRelation))
+	addPlannedReferences(p, diff.sequenceDiffs, objectReferences[schema.Sequence](schema.ObjectReferenceKindRelation))
 	addPlannedReferences(p, diff.functionDiffs, objectReferences[schema.Function](schema.ObjectReferenceKindFunction))
 	addPlannedReferences(p, diff.proceduresDiffs, objectReferences[schema.Procedure](schema.ObjectReferenceKindFunction))
 	addPlannedReferences(p, diff.enumDiffs, objectReferences[schema.Enum](schema.ObjectReferenceKindType))
 	addPlannedReferences(p, diff.compositeTypeDiffs, objectReferences[schema.CompositeType](schema.ObjectReferenceKindType))
 	addPlannedReferences(p, diff.domainDiffs, objectReferences[schema.Domain](schema.ObjectReferenceKindType))
+	addPlannedReferences(p, diff.extensionDiffs, objectReferences[schema.Extension](schema.ObjectReferenceKindExtension))
 	addPlannedReferences(p, diff.namedSchemaDiffs, func(s schema.NamedSchema) []schema.ObjectReference {
 		return []schema.ObjectReference{{
 			Kind: schema.ObjectReferenceKindSchema,
@@ -147,7 +187,7 @@ func newPlannedReferences(diff schemaDiff) plannedReferences {
 		p.addDomainConstraints(d)
 	}
 	for _, d := range diff.tableDiffs.alters {
-		p.addTableParts(d, diff.old)
+		p.addTableParts(d)
 	}
 	return p
 }
@@ -177,7 +217,7 @@ func (p plannedReferences) addDomainConstraints(d domainDiff) {
 	add(p.created, d.new.Constraints, d.old.Constraints)
 }
 
-func (p plannedReferences) addTableParts(d tableDiff, old schema.Schema) {
+func (p plannedReferences) addTableParts(d tableDiff) {
 	column := func(kind schema.ObjectReferenceKind, name string) schema.ObjectReference {
 		return schema.ObjectReference{Kind: kind, Name: d.new.SchemaQualifiedName, EscapedPart: schema.EscapeIdentifier(name)}
 	}
@@ -185,23 +225,13 @@ func (p plannedReferences) addTableParts(d tableDiff, old schema.Schema) {
 		p.dropped[column(schema.ObjectReferenceKindColumn, c.Name)] = true
 		p.dropped[column(schema.ObjectReferenceKindColumnStorage, c.Name)] = true
 	}
+	for _, c := range d.columnsDiff.adds {
+		p.created[column(schema.ObjectReferenceKindColumn, c.Name)] = true
+		p.created[column(schema.ObjectReferenceKindColumnStorage, c.Name)] = true
+	}
 	for name := range typeChangedColumnNames(d) {
 		p.retyped[column(schema.ObjectReferenceKindColumn, name)] = true
 		p.recreate(column(schema.ObjectReferenceKindColumnStorage, name))
-	}
-	if d.old.IsUnlogged != d.new.IsUnlogged {
-		for _, s := range old.Sequences {
-			if s.Owner != nil && s.Owner.TableName == d.old.SchemaQualifiedName {
-				p.followed[schema.ObjectReference{Kind: schema.ObjectReferenceKindSequencePersistence, Name: s.SchemaQualifiedName}] = true
-			}
-		}
-	}
-	if d.old.ReplicaIdentity != d.new.ReplicaIdentity {
-		for _, i := range old.Indexes {
-			if i.OwningRelName == d.old.SchemaQualifiedName {
-				p.dropped[schema.ObjectReference{Kind: schema.ObjectReferenceKindReplicaIdentityIndex, Name: i.GetSchemaQualifiedName()}] = true
-			}
-		}
 	}
 }
 
@@ -218,16 +248,12 @@ func addPlannedReferences[S schema.Object, D diff[S]](p plannedReferences, d lis
 	}
 }
 
-// objectReferences names an object by its schema-qualified name, once for each kind.
+// objectReferences names an object by its schema-qualified name.
 func objectReferences[S interface {
 	GetSchemaQualifiedName() schema.SchemaQualifiedName
-}](kinds ...schema.ObjectReferenceKind) func(S) []schema.ObjectReference {
+}](kind schema.ObjectReferenceKind) func(S) []schema.ObjectReference {
 	return func(object S) []schema.ObjectReference {
-		var references []schema.ObjectReference
-		for _, kind := range kinds {
-			references = append(references, schema.ObjectReference{Kind: kind, Name: object.GetSchemaQualifiedName()})
-		}
-		return references
+		return []schema.ObjectReference{{Kind: kind, Name: object.GetSchemaQualifiedName()}}
 	}
 }
 
