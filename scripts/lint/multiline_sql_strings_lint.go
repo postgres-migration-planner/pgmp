@@ -1,8 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
+	"go/scanner"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -75,56 +76,73 @@ func main() {
 	}
 }
 
-// processFile replaces tabs with spaces in multi-line comments (sql strings). It will return if changes need to be made
-// and an error if any occurred. If fix is false, the files won't be updated.
+// processFile replaces tabs with spaces inside multi-line raw string literals (the sql strings of the tests). It will
+// return if changes need to be made and an error if any occurred. If fix is false, the files won't be updated.
 func processFile(filePath string, fix bool) (bool, error) {
-	// Create a temporary file
-	tempFile, err := os.CreateTemp(filepath.Dir(filePath), "temp_*")
+	if filepath.Ext(filePath) != ".go" {
+		return false, nil
+	}
+	source, err := os.ReadFile(filePath)
 	if err != nil {
-		return false, fmt.Errorf("failed to create temp file: %w", err)
-	}
-	defer os.Remove(tempFile.Name()) // Clean up in case of failure
-	defer tempFile.Close()
-
-	// Open source file for reading
-	srcFile, err := os.Open(filePath)
-	if err != nil {
-		return false, fmt.Errorf("failed to open source file: %w", err)
-	}
-	defer srcFile.Close()
-
-	scanner := bufio.NewScanner(srcFile)
-	writer := bufio.NewWriter(tempFile)
-
-	inMultilineString := false
-	changesRequired := false
-	for scanner.Scan() {
-		line := scanner.Text()
-		newLine := line
-		if inMultilineString && !strings.Contains(line, "`") && strings.Contains(line, "\t") {
-			changesRequired = true
-			newLine = strings.ReplaceAll(line, "\t", "    ")
-		}
-		if _, err = writer.WriteString(newLine + "\n"); err != nil {
-			return false, fmt.Errorf("writing new line: %w", err)
-		}
-
-		if strings.Contains(line, "`") {
-			inMultilineString = !inMultilineString
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
 		return false, fmt.Errorf("reading source file: %w", err)
 	}
-
-	if err := writer.Flush(); err != nil {
-		return false, fmt.Errorf("flush buffer: %w", err)
+	fixed, changesRequired, err := replaceTabsInRawStrings(source)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", filePath, err)
 	}
-
-	if !fix {
+	if !fix || !changesRequired {
 		return changesRequired, nil
 	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return false, fmt.Errorf("os.Stat: %w", err)
+	}
+	return true, os.WriteFile(filePath, fixed, info.Mode().Perm())
+}
 
-	return changesRequired, os.Rename(tempFile.Name(), filePath)
+// replaceTabsInRawStrings replaces each tab with four spaces on the lines strictly between the first and the last line
+// of every raw string literal that spans lines. The first and the last line also hold Go code, whose indentation is
+// tabs, so they are left as written. Literals are found by Go's own scanner, so a backtick inside a comment or an
+// interpreted string, an empty literal and several literals on one line need no special case.
+func replaceTabsInRawStrings(source []byte) (fixed []byte, changed bool, err error) {
+	fileSet := token.NewFileSet()
+	file := fileSet.AddFile("", fileSet.Base(), len(source))
+	var scanErr error
+	var lexer scanner.Scanner
+	lexer.Init(file, source, func(position token.Position, message string) {
+		if scanErr == nil {
+			scanErr = fmt.Errorf("%s: %s", position, message)
+		}
+	}, scanner.ScanComments)
+
+	fixed = make([]byte, 0, len(source))
+	copied := 0
+	for {
+		position, tok, literal := lexer.Scan()
+		if tok == token.EOF {
+			break
+		}
+		if tok != token.STRING || literal[0] != '`' {
+			continue
+		}
+		firstLineEnd := strings.IndexByte(literal, '\n')
+		lastLineStart := strings.LastIndexByte(literal, '\n')
+		if firstLineEnd < 0 || firstLineEnd == lastLineStart {
+			continue
+		}
+		start := file.Offset(position) + firstLineEnd
+		end := file.Offset(position) + lastLineStart
+		interior := string(source[start:end])
+		if !strings.Contains(interior, "\t") {
+			continue
+		}
+		changed = true
+		fixed = append(fixed, source[copied:start]...)
+		fixed = append(fixed, strings.ReplaceAll(interior, "\t", "    ")...)
+		copied = end
+	}
+	if scanErr != nil {
+		return nil, false, scanErr
+	}
+	return append(fixed, source[copied:]...), changed, nil
 }
