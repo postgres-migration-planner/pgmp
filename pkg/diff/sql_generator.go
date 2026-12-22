@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,9 +40,6 @@ const (
 	// view. REFRESH runs the view's query over every row of its relations and may take a while. It
 	// takes an ACCESS EXCLUSIVE lock on the view, so the lock timeout stays at the default.
 	statementTimeoutMaterializedViewRefresh = 20 * time.Minute
-	// statementTimeoutMovedValuesCheck is the statement timeout for the check that every value of a column was
-	// moved. It reads the whole table and blocks nobody.
-	statementTimeoutMovedValuesCheck = 20 * time.Minute
 
 	tmpObjNamePrefix = "pgmp_tmp"
 )
@@ -839,11 +837,6 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	}
 	droppedFunctions := droppedFunctionNames(diff.functionDiffs)
 
-	changeContext := columnChangeContext{
-		serverVersionNum: diff.old.ServerVersionNum,
-		declared:         s.planOptions.declared,
-		addedSequences:   diff.sequenceDiffs.adds,
-	}
 	tablePartialGraph, err := generatePartialGraph(legacyToNewSqlVertexGenerator[schema.Table, tableDiff](&tableSQLVertexGenerator{
 		randReader:              s.randReader,
 		deletedTablesByName:     deletedTablesByName,
@@ -851,11 +844,12 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		tableDiffsByName:        buildDiffByNameMap[schema.Table, tableDiff](diff.tableDiffs.alters),
 		droppedRelationsByName:  buildDroppedRelationsByName(diff),
 		startingPrivileges:      startingPrivileges,
-		columnChangeContext:     changeContext,
+		serverVersionNum:        diff.old.ServerVersionNum,
 		addedFunctionNames:      addedFunctionNames,
 		droppedFunctionNames:    droppedFunctions,
 
 		droppedIndexesByTableName: indexesByTableName(diff.indexDiffs.deletes),
+		targetSequences:           diff.new.Sequences,
 	}), diff.tableDiffs)
 	if err != nil {
 		return nil, fmt.Errorf("resolving table diff: %w", err)
@@ -878,7 +872,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		return nil, fmt.Errorf("resolving check constraints that call functions: %w", err)
 	}
 	partialGraph = concatPartialGraphs(partialGraph, functionCheckConstraintsGraph)
-	tableContractGraph, err := tableContractPartialGraph(diff.tableDiffs.alters, changeContext)
+	tableContractGraph, err := tableContractPartialGraph(diff.tableDiffs.alters, diff.old.ServerVersionNum)
 	if err != nil {
 		return nil, fmt.Errorf("resolving table column drops: %w", err)
 	}
@@ -1265,7 +1259,8 @@ type tableSQLVertexGenerator struct {
 	// re-created ones included: the relations whose delete vertex actually runs a DROP.
 	droppedRelationsByName map[string]bool
 	startingPrivileges     startingPrivileges
-	columnChangeContext
+	// serverVersionNum is the version of the server the plan runs on.
+	serverVersionNum int
 	// addedFunctionNames holds the names of the functions the plan creates, including functions
 	// re-created under the same signature: a column default calling one of them is resolved when
 	// the table or column is created, so the table must wait for it. A function the plan leaves
@@ -1276,6 +1271,7 @@ type tableSQLVertexGenerator struct {
 	droppedFunctionNames map[string]bool
 	// droppedIndexesByTableName holds the old indexes the plan drops or replaces, by their table.
 	droppedIndexesByTableName map[string][]schema.Index
+	targetSequences           []schema.Sequence
 }
 
 func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
@@ -1414,6 +1410,10 @@ func (t *tableSQLVertexGenerator) Delete(table schema.Table) ([]Statement, error
 			DDL:         fmt.Sprintf("DROP TABLE %s", table.GetFQEscapedName()),
 			Timeout:     statementTimeoutTableDrop,
 			LockTimeout: lockTimeoutDefault,
+			Hazards: []MigrationHazard{{
+				Type:    MigrationHazardTypeDeletesData,
+				Message: "Deletes all rows in the table (and the table itself)",
+			}},
 		},
 	}, nil
 }
@@ -1499,7 +1499,7 @@ func (t *tableSQLVertexGenerator) alterBaseTable(diff tableDiff) ([]Statement, e
 
 	var partialGraph partialSQLGraph
 
-	columnGenerator, err := newColumnSQLVertexGenerator(diff, t.columnChangeContext, t.droppedIndexesByTableName[diff.new.GetName()])
+	columnGenerator, err := newColumnSQLVertexGenerator(diff, t.serverVersionNum, t.droppedIndexesByTableName[diff.new.GetName()], t.targetSequences)
 	if err != nil {
 		return nil, err
 	}
@@ -1581,13 +1581,13 @@ func (t *tableSQLVertexGenerator) alterBaseTable(diff tableDiff) ([]Statement, e
 // expression reads going away. Everything else a dropped column takes with it — an index, a check
 // constraint, a policy dropped among the table's statements, a routine that reads it — is already
 // ordered before the table's own statements, and so before this vertex.
-func tableContractPartialGraph(diffs []tableDiff, changeContext columnChangeContext) (partialSQLGraph, error) {
+func tableContractPartialGraph(diffs []tableDiff, serverVersionNum int) (partialSQLGraph, error) {
 	var graph partialSQLGraph
 	for _, diff := range diffs {
 		if len(diff.columnsDiff.deletes) == 0 {
 			continue
 		}
-		columnGenerator, err := newColumnSQLVertexGenerator(diff, changeContext, nil)
+		columnGenerator, err := newColumnSQLVertexGenerator(diff, serverVersionNum, nil, nil)
 		if err != nil {
 			return partialSQLGraph{}, err
 		}
@@ -1599,9 +1599,6 @@ func tableContractPartialGraph(diffs []tableDiff, changeContext columnChangeCont
 		if err != nil {
 			return partialSQLGraph{}, fmt.Errorf("ordering column drops of table %s: %w", diff.new.GetFQEscapedName(), err)
 		}
-		// Every check that the values were moved comes before the first drop, which can take the column that
-		// they were moved to.
-		stmts = append(changeContext.declared.requireMovedValues(diff), stmts...)
 		vertexId := buildTableContractVertexId(diff.new.SchemaQualifiedName)
 		graph = concatPartialGraphs(graph, partialSQLGraph{
 			vertices: []sqlVertex{{
@@ -1944,6 +1941,8 @@ func buildDroppedRelationsByName(diff schemaDiff) map[string]bool {
 
 type columnSQLVertexGenerator struct {
 	tableName schema.SchemaQualifiedName
+	// serverVersionNum is the version of the server the plan runs on.
+	serverVersionNum int
 	// hasCheckConstraint is whether the table has a check constraint before the plan. One the plan adds
 	// comes after the expression of a virtual column (see checkConstraintSQLVertexGenerator).
 	hasCheckConstraint bool
@@ -1957,20 +1956,11 @@ type columnSQLVertexGenerator struct {
 	// unprovenIndexesByColumn holds the old indexes that stay while a column they read changes and that
 	// might refuse its new values (see unprovenIndexesByColumn).
 	unprovenIndexesByColumn map[string][]string
-	columnChangeContext
-}
-
-// columnChangeContext is what a change of a column needs from outside of its table.
-type columnChangeContext struct {
-	// serverVersionNum is the version of the server the plan runs on.
-	serverVersionNum int
-	declared         declaredValues
-	// addedSequences are the sequences the plan creates.
-	addedSequences []schema.Sequence
+	targetSequences         []schema.Sequence
 }
 
 // newColumnSQLVertexGenerator builds the column generator of a table the plan keeps.
-func newColumnSQLVertexGenerator(diff tableDiff, changeContext columnChangeContext, droppedIndexes []schema.Index) (sqlVertexGenerator[schema.Column, columnDiff], error) {
+func newColumnSQLVertexGenerator(diff tableDiff, serverVersionNum int, droppedIndexes []schema.Index, targetSequences []schema.Sequence) (sqlVertexGenerator[schema.Column, columnDiff], error) {
 	addOrder, err := addedColumnsInAddOrder(diff.new, diff.columnsDiff.adds)
 	if err != nil {
 		return nil, fmt.Errorf("ordering the columns added to %s: %w", diff.new.GetFQEscapedName(), err)
@@ -1981,12 +1971,13 @@ func newColumnSQLVertexGenerator(diff tableDiff, changeContext columnChangeConte
 	}
 	return legacyToNewSqlVertexGenerator[schema.Column, columnDiff](&columnSQLVertexGenerator{
 		tableName:                 diff.new.SchemaQualifiedName,
-		columnChangeContext:       changeContext,
+		serverVersionNum:          serverVersionNum,
 		hasCheckConstraint:        len(diff.old.CheckConstraints) > 0,
 		isNamedByPublication:      diff.old.IsNamedByPublication,
 		addedColumnsByName:        buildSchemaObjByNameMap(diff.columnsDiff.adds),
 		previousAddedColumnByName: previousAddedColumnByName,
 		unprovenIndexesByColumn:   unprovenIndexesByColumn(diff, droppedIndexes),
+		targetSequences:           targetSequences,
 	}), nil
 }
 
@@ -2076,6 +2067,12 @@ func (csg *columnSQLVertexGenerator) Delete(column schema.Column) ([]Statement, 
 		DDL:         fmt.Sprintf("%s DROP COLUMN %s", alterTablePrefix(csg.tableName), schema.EscapeIdentifier(column.Name)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
+		Hazards: []MigrationHazard{
+			{
+				Type:    MigrationHazardTypeDeletesData,
+				Message: "Deletes all values in the column",
+			},
+		},
 	}}, nil
 }
 
@@ -2124,11 +2121,7 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 	// There is an argument to drop the default after removing the not null constraint, since writes will continue to succeed
 	// on columns migrating from not-null and a default to nullable with no default; however, this would not work
 	// for the case where an identity is being added to the column.
-	//
-	// A declared type expression says nothing about the default, and PostgreSQL has to convert the old one as
-	// well, so a default that changes goes first.
-	replacesDefaultWithType := csg.declared.typeExpressions[csg.columnObject(newColumn)] != "" && oldColumn.Default != newColumn.Default
-	if len(oldColumn.Default) > 0 && (len(newColumn.Default) == 0 || replacesDefaultWithType) {
+	if len(oldColumn.Default) > 0 && len(newColumn.Default) == 0 {
 		stmts = append(stmts, Statement{
 			DDL:         fmt.Sprintf("%s DROP DEFAULT", alterColumnPrefix),
 			Timeout:     statementTimeoutDefault,
@@ -2154,11 +2147,12 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 	}
 
 	if changesColumnType(oldColumn, newColumn) {
-		expression := fmt.Sprintf("%s::%s", schema.EscapeIdentifier(newColumn.Name), newColumn.Type)
-		if declared := csg.declared.typeExpressions[csg.columnObject(newColumn)]; declared != "" {
-			expression = "(" + declared + ")"
-		}
-		changeType := csg.generateTypeTransformationStatement(newColumn, expression)
+		changeType := csg.generateTypeTransformationStatement(
+			diff.new,
+			oldColumn.Type,
+			newColumn.Type,
+			newColumn.Collation,
+		)
 		if indexes := csg.unprovenIndexesByColumn[newColumn.Name]; len(indexes) > 0 {
 			changeType.Hazards = append(changeType.Hazards, migrationHazardNewValuesMightBeRefused(indexes))
 		}
@@ -2180,9 +2174,21 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
 		}
-		if sequence, ok := addedSequenceOfDefault(newColumn.Default, csg.addedSequences); ok {
-			setDefault = withFreeNextValue(setDefault, csg.tableName, newColumn.Name,
-				schema.EscapeLiteral(sequence.GetFQEscapedName())+"::pg_catalog.regclass", sequence.StartValue, sequence.Increment)
+		if startsDrawingNextValue(oldColumn, newColumn, csg.targetSequences) {
+			sequence, isWholeDefault, _ := drawnSequence(newColumn.Default, csg.targetSequences)
+			if !isWholeDefault {
+				return nil, fmt.Errorf("the default of column %s computes with the next value of %s, "+
+					"so the plan cannot tell which value no row has: %w",
+					schema.FQEscapedColumnName(csg.tableName, newColumn.Name), sequence.GetFQEscapedName(), ErrNotImplemented)
+			}
+			setDefault = drawnValues{
+				table:    csg.tableName,
+				column:   newColumn,
+				sequence: schema.EscapeLiteral(sequence.GetFQEscapedName()) + "::pg_catalog.regclass",
+				next: fmt.Sprintf("(SELECT last_value + CASE WHEN is_called THEN %d ELSE 0 END FROM %s)",
+					sequence.Increment, sequence.GetFQEscapedName()),
+				increment: sequence.Increment,
+			}.withFreeNextValue(setDefault)
 		}
 		stmts = append(stmts, setDefault)
 	}
@@ -2257,19 +2263,44 @@ func changesColumnType(old, new schema.Column) bool {
 
 func (csg *columnSQLVertexGenerator) generateTypeTransformationStatement(
 	col schema.Column,
-	expression string,
+	oldType string,
+	newType string,
+	newTypeCollation schema.SchemaQualifiedName,
 ) Statement {
+	if strings.EqualFold(oldType, "bigint") &&
+		strings.EqualFold(newType, "timestamp without time zone") {
+		return Statement{
+			DDL: fmt.Sprintf("%s SET DATA TYPE %s using pg_catalog.to_timestamp(%s::pg_catalog.float8 OPERATOR(pg_catalog./) 1000.0::pg_catalog.float8)",
+				csg.alterColumnPrefix(col),
+				newType,
+				schema.EscapeIdentifier(col.Name),
+			),
+			Timeout:     statementTimeoutDefault,
+			LockTimeout: lockTimeoutDefault,
+			Hazards: []MigrationHazard{{
+				Type: MigrationHazardTypeAcquiresAccessExclusiveLock,
+				Message: "This will completely lock the table while the data is being " +
+					"re-written for a duration of time that scales with the size of your data. " +
+					"The values previously stored as BIGINT will be translated into a " +
+					"TIMESTAMP value via the PostgreSQL to_timestamp() function. This " +
+					"translation will assume that the values stored in BIGINT represent a " +
+					"millisecond epoch value.",
+			}},
+		}
+	}
+
 	collationModifier := ""
-	if !col.Collation.IsEmpty() {
-		collationModifier = fmt.Sprintf("COLLATE %s ", col.Collation.GetFQEscapedName())
+	if !newTypeCollation.IsEmpty() {
+		collationModifier = fmt.Sprintf("COLLATE %s ", newTypeCollation.GetFQEscapedName())
 	}
 
 	return Statement{
-		DDL: fmt.Sprintf("%s SET DATA TYPE %s %susing %s",
+		DDL: fmt.Sprintf("%s SET DATA TYPE %s %susing %s::%s",
 			csg.alterColumnPrefix(col),
-			col.Type,
+			newType,
 			collationModifier,
-			expression,
+			schema.EscapeIdentifier(col.Name),
+			newType,
 		),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
@@ -2311,9 +2342,14 @@ func (csg *columnSQLVertexGenerator) buildUpdateIdentityStatements(old, new sche
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
 		}
-		sequence := fmt.Sprintf("pg_catalog.pg_get_serial_sequence(%s, %s)",
-			schema.EscapeLiteral(csg.tableName.GetFQEscapedName()), schema.EscapeLiteral(new.Name))
-		return []Statement{withFreeNextValue(addIdentity, csg.tableName, new.Name, sequence, new.Identity.StartValue, new.Identity.Increment)}, nil
+		return []Statement{drawnValues{
+			table:  csg.tableName,
+			column: old,
+			sequence: fmt.Sprintf("pg_catalog.pg_get_serial_sequence(%s, %s)",
+				schema.EscapeLiteral(csg.tableName.GetFQEscapedName()), schema.EscapeLiteral(new.Name)),
+			next:      strconv.FormatInt(new.Identity.StartValue, 10),
+			increment: new.Identity.Increment,
+		}.withFreeNextValue(addIdentity)}, nil
 	}
 
 	// Alter the existing identity
@@ -2353,10 +2389,6 @@ func (csg *columnSQLVertexGenerator) buildUpdateIdentityStatements(old, new sche
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 	}}, nil
-}
-
-func (csg *columnSQLVertexGenerator) columnObject(col schema.Column) lostObject {
-	return lostObject{relation: csg.tableName.GetName(), column: col.Name}
 }
 
 func (csg *columnSQLVertexGenerator) alterColumnPrefix(col schema.Column) string {
@@ -3498,7 +3530,10 @@ func (s *sequenceSQLVertexGenerator) Delete(seq schema.Sequence) ([]Statement, e
 		// The identity column's table drops the sequence.
 		return nil, nil
 	}
-	var hazards []MigrationHazard
+	hazards := []MigrationHazard{{
+		Type:    MigrationHazardTypeDeletesData,
+		Message: "By deleting a sequence, its value will be permanently lost",
+	}}
 	if seq.Owner != nil && (s.isDeletedWithOwningTable(seq) || s.isDeletedWithColumns(seq)) {
 		return nil, nil
 	} else if seq.Owner == nil {

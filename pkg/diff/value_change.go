@@ -33,12 +33,7 @@ func columnValueChanges(diff tableDiff) map[string]valueChange {
 		case changesGenerationExpression(d.old, d.new):
 			changes[d.new.Name] = valueChangeReplaces
 		case changesColumnType(d.old, d.new):
-			change := max(typeValueChange(d.old, d.new), collationValueChange(d.old, d.new))
-			if !preservesValues(d.old, d.new) {
-				// The declared expression can compute anything, whatever a cast between the two types does.
-				change = max(change, valueChangeUnknown)
-			}
-			changes[d.new.Name] = change
+			changes[d.new.Name] = max(typeValueChange(d.old, d.new), collationValueChange(d.old, d.new))
 		}
 	}
 	return changes
@@ -70,7 +65,8 @@ var (
 	integerTypes = []string{"smallint", "integer", "bigint"}
 )
 
-// valuePreservingTypeChanges is the closed table of the type changes that are planned without a declaration.
+// valuePreservingTypeChanges is the closed table of the type changes that cannot lose anything. Every
+// other one counts as a loss.
 var valuePreservingTypeChanges = []valuePreservingTypeChange{
 	{from: textTypes, to: textTypes, allows: limitsDoNotShrink},
 	{from: []string{"character"}, to: []string{"character"}, allows: limitsDoNotShrink},

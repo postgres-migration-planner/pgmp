@@ -14,11 +14,11 @@ import (
 	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 )
 
-// renamedSchema returns the current schema as the declared renames leave it. PostgreSQL itself does the
+// renamedSchema returns the current schema as the renames leave it. PostgreSQL itself does the
 // renames, on a copy of the schema in a temporary database: it follows a name into every view, constraint,
 // index, policy and function that it knows to use it.
-func (t *declaredTransition) renamedSchema(ctx context.Context, current schema.Schema, options *planOptions) (schema.Schema, error) {
-	if !slices.ContainsFunc(t.steps, func(s declaredStep) bool { return s.rename != nil }) {
+func (t *renamedObjects) renamedSchema(ctx context.Context, current schema.Schema, options *planOptions) (schema.Schema, error) {
+	if len(t.statements) == 0 {
 		return current, nil
 	}
 	if options.tempDbFactory == nil {
@@ -40,7 +40,7 @@ func (t *declaredTransition) renamedSchema(ctx context.Context, current schema.S
 		if err != nil {
 			return err
 		}
-		if err := t.runSteps(ctx, tempDb.ConnPool); err != nil {
+		if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, t.statements); err != nil {
 			return err
 		}
 		if renamed, err = schemaFromTempDb(ctx, tempDb, options); err != nil {
@@ -50,10 +50,9 @@ func (t *declaredTransition) renamedSchema(ctx context.Context, current schema.S
 		if len(indexRenames) > 0 {
 			var statements []Statement
 			for _, r := range indexRenames {
-				statement := renameStatement("ALTER INDEX "+r.old.GetName()+" RENAME", r.new.Name)
-				statements = append(statements, statement)
-				t.steps = append(t.steps, declaredStep{rename: &statement})
+				statements = append(statements, renameStatement("ALTER INDEX "+r.old.GetName()+" RENAME", r.new.Name))
 			}
+			t.statements = append(t.statements, statements...)
 			if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, statements); err != nil {
 				return fmt.Errorf("renaming the indexes: %w", err)
 			}
@@ -69,61 +68,9 @@ func (t *declaredTransition) renamedSchema(ctx context.Context, current schema.S
 		return before.restoreWhatTheCopyLacks(&renamed, current)
 	})
 	if err != nil {
-		return schema.Schema{}, fmt.Errorf("renaming what the declarations name: %w", err)
+		return schema.Schema{}, fmt.Errorf("renaming in a copy of the current schema: %w", err)
 	}
 	return renamed, nil
-}
-
-// typeExpressionCheck is a constraint that holds a type expression during the renames. PostgreSQL prints
-// the expression of a constraint with the names its columns have now.
-type typeExpressionCheck struct {
-	column *declaredColumn
-	name   string
-}
-
-func (t *declaredTransition) runSteps(ctx context.Context, db *sql.DB) error {
-	run := func(ddl string) error {
-		return executeStatementsIgnoreTimeouts(ctx, db, []Statement{{DDL: ddl}})
-	}
-	var checks []typeExpressionCheck
-	for i, step := range t.steps {
-		if step.rename != nil {
-			if err := run(step.rename.DDL); err != nil {
-				return err
-			}
-			continue
-		}
-		if !slices.ContainsFunc(t.steps[i:], func(s declaredStep) bool { return s.rename != nil }) {
-			continue
-		}
-		name, err := temporaryName(t.randReader)
-		if err != nil {
-			return err
-		}
-		if err := run(fmt.Sprintf("%s CHECK ((%s) IS NULL)",
-			addConstraintPrefix(step.table, schema.EscapeIdentifier(name)), step.retype.expression)); err != nil {
-			return fmt.Errorf("reading the expression of %s: %w", step.retype, err)
-		}
-		checks = append(checks, typeExpressionCheck{column: step.retype.column, name: name})
-	}
-	for _, check := range checks {
-		var printed string
-		if err := db.QueryRowContext(ctx,
-			"SELECT pg_catalog.pg_get_expr(conbin, conrelid) FROM pg_catalog.pg_constraint WHERE conname = $1", check.name,
-		).Scan(&printed); err != nil {
-			return fmt.Errorf("reading a type expression after the renames: %w", err)
-		}
-		expression, isNullTest := strings.CutSuffix(printed, " IS NULL)")
-		if !isNullTest {
-			return fmt.Errorf("cannot follow the renames into the type expression of column %s: PostgreSQL prints it as %s",
-				schema.EscapeIdentifier(check.column.current), printed)
-		}
-		check.column.typeExpression = strings.TrimPrefix(expression, "(")
-		if err := run(dropConstraintDDL(check.column.relation.current, schema.EscapeIdentifier(check.name))); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func routineNamesByOID(ctx context.Context, db *sql.DB) (map[int64]string, error) {
@@ -153,7 +100,7 @@ type indexRename struct {
 
 // indexRenames returns the indexes of renamed tables and columns that the target has under another name and
 // that are otherwise the same. Building them again would leave the table without them for a while.
-func (t *declaredTransition) indexRenames(renamed schema.Schema) []indexRename {
+func (t *renamedObjects) indexRenames(renamed schema.Schema) []indexRename {
 	renamedColumns := make(map[lostObject]bool)
 	for _, r := range t.relations {
 		for _, c := range r.columns {
@@ -200,16 +147,16 @@ func isSameIndexUnderAnotherName(old, new schema.Index) bool {
 
 // namesBefore finds the object of the current schema that an object of the renamed schema was.
 type namesBefore struct {
-	relations map[string]*declaredRelation
+	relations map[string]*renamedRelation
 	indexes   map[string]string
 	routines  map[string]string
 	// rewriteTitle puts the new names into the name of an unmodelled object.
 	rewriteTitle *strings.Replacer
 }
 
-func newNamesBefore(t *declaredTransition, indexRenames []indexRename, routinesBefore, routinesAfter map[int64]string) namesBefore {
+func newNamesBefore(t *renamedObjects, indexRenames []indexRename, routinesBefore, routinesAfter map[int64]string) namesBefore {
 	before := namesBefore{
-		relations: make(map[string]*declaredRelation),
+		relations: make(map[string]*renamedRelation),
 		indexes:   make(map[string]string),
 		routines:  make(map[string]string),
 	}
@@ -325,7 +272,7 @@ func restore[S schema.Object](renamed, current []S, nameBefore func(string) stri
 	return nil
 }
 
-func (b namesBefore) restoreTable(names *declaredRelation, to *schema.Table, from schema.Table) {
+func (b namesBefore) restoreTable(names *renamedRelation, to *schema.Table, from schema.Table) {
 	to.Privileges = from.Privileges
 	to.IsNamedByPublication = from.IsNamedByPublication
 	to.ColumnPrivileges = nil

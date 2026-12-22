@@ -16,6 +16,7 @@ const (
 	MigrationHazardTypeAcquiresShareLock             MigrationHazardType = "ACQUIRES_SHARE_LOCK"
 	MigrationHazardTypeAcquiresShareRowExclusiveLock MigrationHazardType = "ACQUIRES_SHARE_ROW_EXCLUSIVE_LOCK"
 	MigrationHazardTypeCorrectness                   MigrationHazardType = "CORRECTNESS"
+	MigrationHazardTypeDeletesData                   MigrationHazardType = "DELETES_DATA"
 	MigrationHazardTypeHasUntrackableDependencies    MigrationHazardType = "HAS_UNTRACKABLE_DEPENDENCIES"
 	MigrationHazardTypeIndexBuild                    MigrationHazardType = "INDEX_BUILD"
 	MigrationHazardTypeIndexDropped                  MigrationHazardType = "INDEX_DROPPED"

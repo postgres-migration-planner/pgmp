@@ -1,8 +1,10 @@
-package diff_test
+package diff
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"strings"
 	"testing"
 
 	_ "github.com/jackc/pgx/v4/stdlib"
@@ -10,37 +12,62 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
-	"github.com/postgres-migration-planner/pgmp/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/pkg/log"
 	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 )
 
-// planOverRows plans newSchema against a database that was created from oldSchemaAndRows.
-func planOverRows(t *testing.T, oldSchemaAndRows, newSchema string) (*sql.DB, diff.Plan, error) {
+// rowsServer is a PostgreSQL server of one test, with a database for each case.
+type rowsServer struct {
+	engine  *pgengine.Engine
+	factory tempdb.Factory
+}
+
+func newRowsServer(t *testing.T) rowsServer {
 	t.Helper()
-	ctx := context.Background()
 	engine, err := pgengine.StartEngine()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = engine.Close() })
-	db, err := engine.CreateDatabase()
-	require.NoError(t, err)
-	pool, err := sql.Open("pgx", db.GetDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = pool.Close() })
-	_, err = pool.Exec(oldSchemaAndRows)
-	require.NoError(t, err)
-
-	factory, err := tempdb.NewOnInstanceFactory(ctx, func(_ context.Context, dbName string) (*sql.DB, error) {
+	factory, err := tempdb.NewOnInstanceFactory(context.Background(), func(_ context.Context, dbName string) (*sql.DB, error) {
 		return sql.Open("pgx", engine.GetPostgresDatabaseConnOpts().With("dbname", dbName).ToDSN())
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = factory.Close() })
-	plan, err := diff.Generate(ctx, diff.DBSchemaSource(pool), diff.DDLSchemaSource([]string{newSchema}), diff.WithTempDbFactory(factory))
-	return pool, plan, err
+	return rowsServer{engine: engine, factory: factory}
 }
 
-// TestAnUndeclaredLossOfDataIsRefused: a step that can lose what the rows hold is an error that names the
-// object, not a plan with a comment.
-func TestAnUndeclaredLossOfDataIsRefused(t *testing.T) {
+func (s rowsServer) database(t *testing.T, ddl string) (*sql.DB, schema.Schema) {
+	t.Helper()
+	db, err := s.engine.CreateDatabase()
+	require.NoError(t, err)
+	pool, err := sql.Open("pgx", db.GetDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	_, err = pool.Exec(ddl)
+	require.NoError(t, err)
+	read, err := schema.GetSchema(context.Background(), pool)
+	require.NoError(t, err)
+	return pool, read
+}
+
+func apply(t *testing.T, pool *sql.DB, statements []Statement) {
+	t.Helper()
+	for _, stmt := range statements {
+		_, err := pool.Exec(stmt.ToSQL())
+		require.NoError(t, err, stmt.DDL)
+	}
+}
+
+func queryText(t *testing.T, pool *sql.DB, query string) string {
+	t.Helper()
+	var text string
+	require.NoError(t, pool.QueryRow("SELECT coalesce(string_agg(v::text, ',' ORDER BY v), '') FROM ("+query+") AS q (v)").Scan(&text))
+	return text
+}
+
+// TestDataLossesNamesEveryLoss: a step that can lose what the rows hold is found and names the object.
+func TestDataLossesNamesEveryLoss(t *testing.T) {
+	server := newRowsServer(t)
 	for _, tc := range []struct{ name, old, new, names string }{
 		{
 			name:  "a renamed column",
@@ -96,27 +123,169 @@ func TestAnUndeclaredLossOfDataIsRefused(t *testing.T) {
 			new:   `CREATE UNLOGGED TABLE t (id INT);`,
 			names: `"t"`,
 		},
+		{
+			name:  "a dropped sequence",
+			old:   `CREATE SEQUENCE numbers; SELECT nextval('numbers');`,
+			new:   ``,
+			names: "numbers",
+		},
+		{
+			name:  "a dropped identity",
+			old:   `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY); INSERT INTO t DEFAULT VALUES;`,
+			new:   `CREATE TABLE t (id INT NOT NULL);`,
+			names: "t_id_seq",
+		},
+		{
+			name:  "a sequence that becomes unlogged",
+			old:   `CREATE SEQUENCE numbers;`,
+			new:   `CREATE UNLOGGED SEQUENCE numbers;`,
+			names: "numbers",
+		},
+		{
+			name:  "a default from a new sequence",
+			old:   `CREATE TABLE t (id INT NOT NULL); INSERT INTO t VALUES (1);`,
+			new:   `CREATE TABLE t (id SERIAL);`,
+			names: `"id"`,
+		},
+		{
+			name:  "a table that becomes a view",
+			old:   `CREATE TABLE t (id INT); INSERT INTO t VALUES (1);`,
+			new:   `CREATE VIEW t AS SELECT 1 AS id;`,
+			names: `"t"`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := planOverRows(t, tc.old, tc.new)
-			assert.ErrorContains(t, err, tc.names)
+			_, old := server.database(t, tc.old)
+			_, new := server.database(t, tc.new)
+			diff, _, err := buildSchemaDiff(old, new, nil)
+			require.NoError(t, err)
+			var losses []string
+			for _, loss := range dataLosses(diff) {
+				losses = append(losses, loss.String())
+			}
+			assert.Contains(t, strings.Join(losses, "\n"), tc.names)
 		})
 	}
 }
 
-// TestAnIdentityAddedToRowsDoesNotRepeatTheirIds: the plan is refused, or the next row gets a free id.
-func TestAnIdentityAddedToRowsDoesNotRepeatTheirIds(t *testing.T) {
-	pool, plan, err := planOverRows(t,
-		`CREATE TABLE t (id INT PRIMARY KEY, note TEXT); INSERT INTO t VALUES (1, 'a'), (2, 'b');`,
-		`CREATE TABLE t (id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, note TEXT);`)
-	if err != nil {
-		assert.ErrorContains(t, err, "id")
-		return
+func TestDataLossesIsEmptyWhenEveryValueStays(t *testing.T) {
+	server := newRowsServer(t)
+	for _, tc := range []struct{ name, old, new string }{
+		{"a longer varchar", `CREATE TABLE t (a VARCHAR(4));`, `CREATE TABLE t (a VARCHAR(20));`},
+		{"a varchar that becomes text", `CREATE TABLE t (a VARCHAR(4));`, `CREATE TABLE t (a TEXT);`},
+		{"a wider integer", `CREATE TABLE t (a INT);`, `CREATE TABLE t (a BIGINT);`},
+		{"a numeric with more digits on both sides", `CREATE TABLE t (a NUMERIC(10, 2));`, `CREATE TABLE t (a NUMERIC(14, 4));`},
+		{"an added column and table", `CREATE TABLE t (a INT);`, `CREATE TABLE t (a INT, b INT); CREATE TABLE u (id SERIAL);`},
+		{"a table that becomes logged", `CREATE UNLOGGED TABLE t (a INT);`, `CREATE TABLE t (a INT);`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, old := server.database(t, tc.old)
+			_, new := server.database(t, tc.new)
+			diff, _, err := buildSchemaDiff(old, new, nil)
+			require.NoError(t, err)
+			assert.Empty(t, dataLosses(diff))
+		})
 	}
-	for _, stmt := range plan.Statements {
-		_, err := pool.Exec(stmt.ToSQL())
-		require.NoError(t, err)
+}
+
+// TestAColumnThatStartsToDrawFromASequenceDoesNotRepeatItsValues: the next row gets a value that no row has.
+func TestAColumnThatStartsToDrawFromASequenceDoesNotRepeatItsValues(t *testing.T) {
+	server := newRowsServer(t)
+	for _, tc := range []struct{ name, old, new, next, expect string }{
+		{
+			"an identity", `CREATE TABLE t (id INT PRIMARY KEY); INSERT INTO t VALUES (1), (41);`,
+			`CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);`, "SELECT nextval('t_id_seq')", "42",
+		},
+		{
+			"a descending identity", `CREATE TABLE t (id INT NOT NULL); INSERT INTO t VALUES (-1), (-41);`,
+			`CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY (INCREMENT -1));`, "SELECT nextval('t_id_seq')", "-42",
+		},
+		{
+			"an identity of a table without rows", `CREATE TABLE t (id INT NOT NULL);`,
+			`CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY (START 7));`, "SELECT nextval('t_id_seq')", "7",
+		},
+		{
+			"a text column with a new sequence", `CREATE TABLE t (id TEXT); INSERT INTO t VALUES ('9'), ('10');`,
+			`CREATE SEQUENCE numbers; CREATE TABLE t (id TEXT DEFAULT nextval('numbers'));`, "SELECT nextval('numbers')", "11",
+		},
+		{
+			"a sequence that is ahead of the rows", `CREATE SEQUENCE numbers; SELECT setval('numbers', 50); CREATE TABLE t (id INT); INSERT INTO t VALUES (3);`,
+			`CREATE SEQUENCE numbers; CREATE TABLE t (id INT DEFAULT nextval('numbers'));`, "SELECT nextval('numbers')", "51",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tc.old)
+			plan, err := Generate(context.Background(), DBSchemaSource(pool), DDLSchemaSource([]string{tc.new}), WithTempDbFactory(server.factory))
+			require.NoError(t, err)
+			apply(t, pool, plan.Statements)
+			assert.Equal(t, tc.expect, queryText(t, pool, tc.next))
+		})
 	}
-	_, err = pool.Exec(`INSERT INTO t (note) VALUES ('c')`)
-	assert.NoError(t, err)
+}
+
+// TestRenamedObjectsKeepTheRows renames on rows, applies the plan from the renamed schema to the target, and
+// requires that nothing is left to plan.
+func TestRenamedObjectsKeepTheRows(t *testing.T) {
+	server := newRowsServer(t)
+	for _, tc := range []struct {
+		name, old, new string
+		rename         func(*renamedObjects)
+		query, expect  string
+	}{
+		{
+			name: "a column with everything that uses it",
+			old: `
+				CREATE TABLE t (id INT PRIMARY KEY, a NUMERIC NOT NULL DEFAULT 0 CONSTRAINT positive CHECK (a >= 0), UNIQUE (a));
+				CREATE VIEW v AS SELECT a AS amount FROM t;
+				CREATE FUNCTION total() RETURNS NUMERIC LANGUAGE sql BEGIN ATOMIC SELECT sum(a) FROM t; END;
+				INSERT INTO t VALUES (1, 100);`,
+			new: `
+				CREATE TABLE t (id INT PRIMARY KEY, b NUMERIC NOT NULL DEFAULT 0 CONSTRAINT positive CHECK (b >= 0), UNIQUE (b));
+				CREATE VIEW v AS SELECT b AS amount FROM t;
+				CREATE FUNCTION total() RETURNS NUMERIC LANGUAGE sql BEGIN ATOMIC SELECT sum(b) FROM t; END;`,
+			rename: func(r *renamedObjects) { r.rename(r.relationNamed(publicName("t")).columnNamed("a"), "b") },
+			query:  "SELECT b FROM t UNION ALL SELECT amount + 1 FROM v UNION ALL SELECT total() + 2",
+			expect: "100,101,102",
+		},
+		{
+			name:   "a table with its indexes and sequence",
+			old:    `CREATE TABLE t (id SERIAL PRIMARY KEY); INSERT INTO t DEFAULT VALUES; CREATE TABLE r (t_id INT REFERENCES t); INSERT INTO r VALUES (1);`,
+			new:    `CREATE TABLE u (id SERIAL PRIMARY KEY); CREATE TABLE r (t_id INT REFERENCES u);`,
+			rename: func(r *renamedObjects) { r.rename(r.relationNamed(publicName("t")), "u") },
+			query:  "SELECT id FROM u UNION ALL SELECT nextval('u_id_seq')",
+			expect: "1,2",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			pool, old := server.database(t, tc.old)
+			_, new := server.database(t, tc.new)
+			options := &planOptions{tempDbFactory: server.factory, randReader: rand.Reader, logger: log.SimpleLogger(), ignoreChangesToColOrder: true}
+
+			objects := newRenamedObjects(old, new)
+			tc.rename(objects)
+			objects.followOwners(old)
+			renamed, err := objects.renamedSchema(ctx, old, options)
+			require.NoError(t, err)
+			statements, err := generateMigrationStatements(renamed, new, options)
+			require.NoError(t, err)
+			for _, stmt := range statements {
+				assert.NotContains(t, stmt.DDL, "DROP TABLE")
+				assert.NotContains(t, stmt.DDL, "DROP COLUMN")
+			}
+			apply(t, pool, objects.statements)
+			apply(t, pool, statements)
+			assert.Equal(t, tc.expect, queryText(t, pool, tc.query))
+
+			migrated, err := schema.GetSchema(ctx, pool)
+			require.NoError(t, err)
+			left, err := generateMigrationStatements(migrated, new, options)
+			require.NoError(t, err)
+			assert.Empty(t, left)
+		})
+	}
+}
+
+func publicName(name string) schema.SchemaQualifiedName {
+	return schema.SchemaQualifiedName{SchemaName: "public", EscapedName: schema.EscapeIdentifier(name)}
 }
