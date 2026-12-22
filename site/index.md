@@ -54,7 +54,11 @@ The schema is a directory of SQL files. This is an edit of `schema/schema.sql`:
 
 ## The plan for it
 
-This is what `pgmp plan` prints for a database built from the earlier version. The index build and the dropped column each carry a hazard.
+Ask for the plan of a database built from the earlier version. The index build and the dropped column each carry a hazard.
+
+<!--@include: ../README.md#example-plan-command-->
+
+It prints:
 
 <!--@include: ../README.md#example-plan-->
 

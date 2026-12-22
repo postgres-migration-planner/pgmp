@@ -44,9 +44,16 @@ was created from an earlier version of it. This is the change, as a diff of
 
 Ask for the plan:
 
-<!-- #region example-plan -->
+<!-- #region example-plan-command -->
+```sh
+pgmp plan --from-dsn "postgres://postgres:postgres@localhost:5432/shop" --to-dir ./schema
 ```
-$ pgmp plan --from-dsn "postgres://postgres:postgres@localhost:5432/shop" --to-dir ./schema
+<!-- #endregion example-plan-command -->
+
+It prints:
+
+<!-- #region example-plan -->
+```sql
 /*
 Statement 1
   - INDEX_BUILD: This might affect database performance. Concurrent index builds require a non-trivial amount of CPU, potentially affecting database performance. They also can take a while but do not lock out writes.
