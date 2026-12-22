@@ -12,14 +12,14 @@ import (
 // them, so there is nothing to order them against inside the SQL graph.
 type defaultPrivilegeSQLGenerator struct{}
 
-// splitDefaultPrivilegeDiffs parts the database-wide rules from those of a schema: they apply to new
-// schemas too, so they change before any schema is created, and those of a schema after.
-func splitDefaultPrivilegeDiffs(diffs listDiff[schema.DefaultPrivilege, defaultPrivilegeDiff]) (databaseWide, ofSchemas listDiff[schema.DefaultPrivilege, defaultPrivilegeDiff]) {
+// splitDefaultPrivilegeDiffs parts the rules that apply to new schemas, which change before any schema
+// is created, from the others, which can name a schema and so change after.
+func splitDefaultPrivilegeDiffs(diffs listDiff[schema.DefaultPrivilege, defaultPrivilegeDiff]) (forSchemas, others listDiff[schema.DefaultPrivilege, defaultPrivilegeDiff]) {
 	partOf := func(p schema.DefaultPrivilege) *listDiff[schema.DefaultPrivilege, defaultPrivilegeDiff] {
-		if p.SchemaName == "" {
-			return &databaseWide
+		if p.ObjectType == "SCHEMAS" {
+			return &forSchemas
 		}
-		return &ofSchemas
+		return &others
 	}
 	for _, p := range diffs.deletes {
 		part := partOf(p)
@@ -29,7 +29,7 @@ func splitDefaultPrivilegeDiffs(diffs listDiff[schema.DefaultPrivilege, defaultP
 		part := partOf(p)
 		part.adds = append(part.adds, p)
 	}
-	return databaseWide, ofSchemas
+	return forSchemas, others
 }
 
 // defaultPrivilegeStatements puts what goes away first, so that a privilege whose grant option changed
@@ -40,6 +40,28 @@ func defaultPrivilegeStatements(diffs listDiff[schema.DefaultPrivilege, defaultP
 		return nil, err
 	}
 	return slices.Concat(statements.Deletes, statements.Alters, statements.Adds), nil
+}
+
+// extensionsBeforeDefaultPrivileges returns the new extensions to create before the default privileges
+// change, so that their objects start without them as in the target. It fails when the database has
+// such default privileges already.
+func extensionsBeforeDefaultPrivileges(diff schemaDiff) ([]schema.Extension, error) {
+	var extensions []schema.Extension
+	for _, extension := range diff.extensionDiffs.adds {
+		if !extension.PrecedesDefaultPrivileges {
+			continue
+		}
+		for _, rule := range slices.Concat(diff.old.DefaultPrivileges, diff.old.DefaultPrivilegesOutsideFilter) {
+			if rule.TargetRole == diff.old.ApplyingRole && rule.ObjectType != "SCHEMAS" &&
+				(rule.SchemaName == "" || rule.SchemaName == extension.SchemaName) {
+				return nil, fmt.Errorf("creating extension %s: the target creates it before the default privileges "+
+					"that apply to its objects, and the current schema has default privileges already. "+
+					"Declare them before the extension: %w", extension.EscapedName, ErrNotImplemented)
+			}
+		}
+		extensions = append(extensions, extension)
+	}
+	return extensions, nil
 }
 
 func (d *defaultPrivilegeSQLGenerator) Add(p schema.DefaultPrivilege) ([]Statement, error) {

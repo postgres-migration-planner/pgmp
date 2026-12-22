@@ -518,6 +518,20 @@ RETURN 1
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
 	},
 	{
+		// In the target the functions of the extension are open to PUBLIC, because the rule came later.
+		name:                `A new extension is created before default privileges that its objects do not follow`,
+		oldSchemaDDL:        []string{``},
+		newSchemaDDL:        []string{`CREATE SCHEMA tools; CREATE EXTENSION btree_gist SCHEMA tools; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:                      `Refuse a new extension that the target creates before default privileges the database has`,
+		oldSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		newSchemaDDL:              []string{`CREATE EXTENSION btree_gist; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `extension "btree_gist"`,
+	},
+	{
 		// The rule is not applied to functions that exist: in the target they are closed to PUBLIC, and here open.
 		name:                      `Refuse database-wide default privileges that an existing extension does not follow`,
 		oldSchemaDDL:              []string{`CREATE EXTENSION btree_gist;`},

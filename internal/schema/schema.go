@@ -402,6 +402,9 @@ type Extension struct {
 	Version string
 	// Description is the comment attached to the extension (pg_description). Empty means no comment.
 	Description string
+	// PrecedesDefaultPrivileges is whether an object of the extension lacks what the default privileges
+	// of the database give a new one, because the extension was created before them.
+	PrecedesDefaultPrivileges bool `hash:"ignore"`
 }
 
 type Enum struct {
@@ -1664,6 +1667,8 @@ func (s *schemaFetcher) fetchExtensions(ctx context.Context) ([]Extension, error
 			},
 			Version:     e.ExtensionVersion,
 			Description: e.Description,
+
+			PrecedesDefaultPrivileges: e.PrecedesDefaultPrivileges,
 		})
 	}
 

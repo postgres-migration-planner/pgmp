@@ -73,6 +73,10 @@ A privilege on a single column is planned separately from a table privilege.
   but those of an extension's objects are not: when the target adds a
   database-wide rule and the database already has the extension, the plan is
   refused and names them.
+- An extension the target creates before its default privileges is created before
+  them by the plan too, so its objects start as in the target. When the database
+  has default privileges already, that cannot be done and the plan is refused.
+  Declare the default privileges before the extension.
 - When a plan is limited with `--include-schema`, the database-wide default
   privileges are left as they are, and new objects start from the ones the
   database has.

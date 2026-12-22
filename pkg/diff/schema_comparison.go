@@ -37,6 +37,8 @@ func schemaComparisonOptions(planOptions *planOptions) cmp.Options {
 		// re-creates the current schema without them.
 		cmpopts.IgnoreFields(schema.Schema{}, "UnmodelledObjects"),
 		cmpopts.IgnoreFields(schema.Table{}, "IsNamedByPublication"),
+		// It orders the plan. Validation skips default privileges, so the migrated schema has none to precede.
+		cmpopts.IgnoreFields(schema.Extension{}, "PrecedesDefaultPrivileges"),
 		// How a column added to existing rows is stored, not what it is.
 		cmpopts.IgnoreFields(schema.Column{}, "HasMissingValOptimization"),
 		// What an object depends on is read from the catalog in no particular order.

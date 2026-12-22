@@ -281,8 +281,8 @@ var (
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
 			GRANT UPDATE (content) ON schema_2.foo TO some_role_2 WITH GRANT OPTION;
 		`},
-			expectedHash:           "72872081e6e9ae92",
-			expectedHashBeforePG15: "b6e6d85639afacf",
+			expectedHash:           "2b6a0f0340fd6787",
+			expectedHashBeforePG15: "ccf82c3b2c74a50",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -293,6 +293,8 @@ var (
 					{TargetRole: "postgres", SchemaName: "schema_1", ObjectType: "SEQUENCES", Grantee: "some_role_2", Privilege: "USAGE", Effect: DefaultPrivilegeGrantedWithGrantOption},
 					{TargetRole: "postgres", SchemaName: "schema_1", ObjectType: "TABLES", Grantee: "some_role_1", Privilege: "SELECT", Effect: DefaultPrivilegeGranted},
 					{TargetRole: "postgres", SchemaName: "schema_2", ObjectType: "FUNCTIONS", Grantee: "", Privilege: "EXECUTE", Effect: DefaultPrivilegeGranted},
+				},
+				DefaultPrivilegesOutsideFilter: []DefaultPrivilege{
 					{TargetRole: "postgres", ObjectType: "TABLES", Grantee: "some_role_1", Privilege: "SELECT", Effect: DefaultPrivilegeGranted},
 					{TargetRole: "postgres", ObjectType: "FUNCTIONS", Grantee: "", Privilege: "EXECUTE", Effect: DefaultPrivilegeTakenAway},
 				},
@@ -302,16 +304,18 @@ var (
 							SchemaName:  "schema_1",
 							EscapedName: EscapeIdentifier("pg_trgm"),
 						},
-						Version:     "1.6",
-						Description: "text similarity measurement and index searching based on trigrams",
+						Version:                   "1.6",
+						Description:               "text similarity measurement and index searching based on trigrams",
+						PrecedesDefaultPrivileges: true,
 					},
 					{
 						SchemaQualifiedName: SchemaQualifiedName{
 							SchemaName:  "public",
 							EscapedName: EscapeIdentifier("pg_stat_statements"),
 						},
-						Version:     "1.9",
-						Description: "track planning and execution statistics of all SQL statements executed",
+						Version:                   "1.9",
+						Description:               "track planning and execution statistics of all SQL statements executed",
+						PrecedesDefaultPrivileges: true,
 					},
 				},
 				Enums: []Enum{

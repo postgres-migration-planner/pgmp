@@ -1028,7 +1028,78 @@ SELECT
     extension_namespace.nspname::TEXT AS schema_name,
     COALESCE(
         pg_catalog.obj_description(ext.oid, 'pg_extension'), ''
-    )::TEXT AS description
+    )::TEXT AS description,
+    -- Whether an object of the extension still has the class default (no ACL)
+    -- where the default privileges of now give a new one something else.
+    EXISTS(
+        SELECT 1
+        FROM pg_catalog.pg_depend AS membership
+        INNER JOIN (
+            SELECT
+                'pg_proc'::REGCLASS AS classid,
+                pg_proc.oid AS objid,
+                pg_proc.pronamespace AS namespace_oid,
+                pg_proc.proowner AS owner_oid,
+                'f' AS default_acl_type,
+                ACLDEFAULT('f', pg_proc.proowner) AS class_default
+            FROM pg_catalog.pg_proc
+            WHERE pg_proc.proacl IS null
+            UNION ALL
+            SELECT
+                'pg_class'::REGCLASS AS classid,
+                pg_class.oid AS objid,
+                pg_class.relnamespace AS namespace_oid,
+                pg_class.relowner AS owner_oid,
+                CASE WHEN pg_class.relkind = 'S' THEN 'S' ELSE 'r' END
+                AS default_acl_type,
+                CASE
+                    WHEN pg_class.relkind = 'S'
+                        THEN ACLDEFAULT('s', pg_class.relowner)
+                    ELSE ACLDEFAULT('r', pg_class.relowner)
+                END AS class_default
+            FROM pg_catalog.pg_class
+            WHERE
+                pg_class.relacl IS null
+                AND pg_class.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+            UNION ALL
+            SELECT
+                'pg_type'::REGCLASS AS classid,
+                pg_type.oid AS objid,
+                pg_type.typnamespace AS namespace_oid,
+                pg_type.typowner AS owner_oid,
+                'T' AS default_acl_type,
+                ACLDEFAULT('T', pg_type.typowner) AS class_default
+            FROM pg_catalog.pg_type
+            WHERE pg_type.typacl IS null
+        ) AS member
+            ON
+                membership.classid = member.classid
+                AND membership.objid = member.objid
+        LEFT JOIN pg_catalog.pg_default_acl AS database_wide
+            ON
+                member.owner_oid = database_wide.defaclrole
+                AND member.default_acl_type = database_wide.defaclobjtype::TEXT
+                AND database_wide.defaclnamespace = 0
+        LEFT JOIN pg_catalog.pg_default_acl AS of_schema
+            ON
+                member.owner_oid = of_schema.defaclrole
+                AND member.default_acl_type = of_schema.defaclobjtype::TEXT
+                AND member.namespace_oid = of_schema.defaclnamespace
+        WHERE
+            membership.refclassid = 'pg_extension'::REGCLASS
+            AND membership.refobjid = ext.oid
+            AND membership.deptype = 'e'
+            AND NOT (
+                member.class_default @> (
+                    COALESCE(database_wide.defaclacl, member.class_default)
+                    || COALESCE(of_schema.defaclacl, '{}')
+                )
+                AND (
+                    COALESCE(database_wide.defaclacl, member.class_default)
+                    || COALESCE(of_schema.defaclacl, '{}')
+                ) @> member.class_default
+            )
+    )::BOOLEAN AS precedes_default_privileges
 FROM pg_catalog.pg_namespace AS extension_namespace
 INNER JOIN
     pg_catalog.pg_extension AS ext

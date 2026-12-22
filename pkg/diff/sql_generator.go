@@ -893,15 +893,26 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	}
 	partialGraph = concatPartialGraphs(partialGraph, tableContractGraph)
 
-	databaseWideRules, schemaRules := splitDefaultPrivilegeDiffs(diff.defaultPrivilegeDiffs)
-	databaseWideDefaultPrivilegeStatements, err := defaultPrivilegeStatements(databaseWideRules)
+	rulesForSchemas, otherRules := splitDefaultPrivilegeDiffs(diff.defaultPrivilegeDiffs)
+	schemaDefaultPrivilegeStatements, err := defaultPrivilegeStatements(rulesForSchemas)
 	if err != nil {
-		return nil, fmt.Errorf("resolving database-wide default privilege sql statements: %w", err)
+		return nil, fmt.Errorf("resolving default privilege sql statements for schemas: %w", err)
 	}
-	schemaDefaultPrivilegeStatements, err := defaultPrivilegeStatements(schemaRules)
+	otherDefaultPrivilegeStatements, err := defaultPrivilegeStatements(otherRules)
 	if err != nil {
 		return nil, fmt.Errorf("resolving default privilege sql statements: %w", err)
 	}
+	earlyExtensions, err := extensionsBeforeDefaultPrivileges(diff)
+	if err != nil {
+		return nil, err
+	}
+	earlyExtensionStatements, err := (&listDiff[schema.Extension, extensionDiff]{adds: earlyExtensions}).resolveToSQLGroupedByEffect(&extensionSQLGenerator{})
+	if err != nil {
+		return nil, fmt.Errorf("resolving extensions created before default privileges: %w", err)
+	}
+	diff.extensionDiffs.adds = slices.DeleteFunc(slices.Clone(diff.extensionDiffs.adds), func(e schema.Extension) bool {
+		return e.PrecedesDefaultPrivileges
+	})
 
 	extensionStatements, err := diff.extensionDiffs.resolveToSQLGroupedByEffect(&extensionSQLGenerator{})
 	if err != nil {
@@ -1069,12 +1080,12 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	// ensure that (1) no dependencies are dropped before the views are dropped (will lead to an error), and (2)
 	// that all dependencies exist before the view is created.
 	// Default privileges only affect objects created after them, so they change before anything they
-	// apply to is created: the database-wide ones, which apply to schemas too, first of all, and those
-	// of a schema once every schema exists.
-	statements = append(statements, databaseWideDefaultPrivilegeStatements...)
+	// apply to is created: the ones for schemas first of all, and the others once every schema exists.
+	statements = append(statements, schemaDefaultPrivilegeStatements...)
 	statements = append(statements, namedSchemaStatements.Adds...)
 	statements = append(statements, namedSchemaStatements.Alters...)
-	statements = append(statements, schemaDefaultPrivilegeStatements...)
+	statements = append(statements, earlyExtensionStatements.Adds...)
+	statements = append(statements, otherDefaultPrivilegeStatements...)
 	statements = append(statements, extensionStatements.Adds...)
 	statements = append(statements, extensionStatements.Alters...)
 	statements = append(statements, enumStatements.Adds...)
