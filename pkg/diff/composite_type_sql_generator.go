@@ -50,6 +50,7 @@ func (c *compositeTypeSQLVertexGenerator) Add(ct schema.CompositeType) (partialS
 	for _, attr := range ct.Attributes {
 		stmts = append(stmts, commentDDLForAdd(commentTargetColumn(ct.SchemaQualifiedName, attr.Name), attr.Description)...)
 	}
+	stmts = append(stmts, ownerDDLForAdd(ownershipTarget("TYPE", ct.SchemaQualifiedName), ct.Owner)...)
 	privilegeStmts, err := exactPrivilegeStatements(
 		newTypePrivilegeSQLVertexGenerator(ct.SchemaQualifiedName, "TYPE"),
 		ct.Privileges,
@@ -105,9 +106,10 @@ func (c *compositeTypeSQLVertexGenerator) Delete(ct schema.CompositeType) (parti
 }
 
 func (c *compositeTypeSQLVertexGenerator) Alter(d compositeTypeDiff) (partialSQLGraph, error) {
-	// Comment-only diffs — on the type or on its attributes — are emitted as
-	// COMMENT statements and do not require touching the type itself.
+	// Comments — on the type or on its attributes — the owner and the privileges have statements of
+	// their own and do not require touching the type itself.
 	oldCopy := d.old
+	oldCopy.Owner = d.new.Owner
 	oldCopy.Description = d.new.Description
 	oldCopy.Privileges = d.new.Privileges
 	oldCopy.Attributes = withAttributeDescriptionsOf(d.old.Attributes, d.new.Attributes)
@@ -121,6 +123,7 @@ func (c *compositeTypeSQLVertexGenerator) Alter(d compositeTypeDiff) (partialSQL
 				d.old.Attributes[i].Description, attr.Description,
 			)...)
 		}
+		stmts = append(stmts, ownerDDLForAlter(ownershipTarget("TYPE", d.new.SchemaQualifiedName), d.old.Owner, d.new.Owner)...)
 		privilegeStmts, err := generateTypePrivilegeStatements(d.new.SchemaQualifiedName, "TYPE", d.privilegesDiff)
 		if err != nil {
 			return partialSQLGraph{}, err

@@ -45,6 +45,7 @@ func (d *domainSQLVertexGenerator) Add(domain schema.Domain) (partialSQLGraph, e
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 	}}, commentDDLForAdd(commentTargetDomain(domain.SchemaQualifiedName), domain.Description)...)
+	statements = append(statements, ownerDDLForAdd(ownershipTarget("DOMAIN", domain.SchemaQualifiedName), domain.Owner)...)
 	privilegeStmts, err := exactPrivilegeStatements(
 		newTypePrivilegeSQLVertexGenerator(domain.SchemaQualifiedName, "DOMAIN"),
 		domain.Privileges,
@@ -113,6 +114,7 @@ func (d *domainSQLVertexGenerator) Alter(diff domainDiff) (partialSQLGraph, erro
 		return partialSQLGraph{}, err
 	}
 	statements = append(statements, commentDDLForAlter(commentTargetDomain(diff.new.SchemaQualifiedName), diff.old.Description, diff.new.Description)...)
+	statements = append(statements, ownerDDLForAlter(ownershipTarget("DOMAIN", diff.new.SchemaQualifiedName), diff.old.Owner, diff.new.Owner)...)
 	privilegeStmts, err := generateTypePrivilegeStatements(diff.new.SchemaQualifiedName, "DOMAIN", diff.privilegesDiff)
 	if err != nil {
 		return partialSQLGraph{}, err
@@ -221,6 +223,8 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 	oldCopy.DependsOnDomains = new.DependsOnDomains
 	// The comment is resolved by an explicit COMMENT statement in Alter.
 	oldCopy.Description = new.Description
+	// The owner is resolved by an explicit OWNER TO statement in Alter.
+	oldCopy.Owner = new.Owner
 	// Privileges are resolved by explicit GRANT/REVOKE statements in Alter.
 	oldCopy.Privileges = new.Privileges
 	if diff := cmp.Diff(oldCopy, new); diff != "" {

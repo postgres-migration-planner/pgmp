@@ -156,6 +156,10 @@ type (
 		oldAndNew[schema.Index]
 	}
 
+	extendedStatisticsDiff struct {
+		oldAndNew[schema.ExtendedStatistics]
+	}
+
 	foreignKeyConstraintDiff struct {
 		oldAndNew[schema.ForeignKeyConstraint]
 	}
@@ -186,6 +190,7 @@ type schemaDiff struct {
 	domainDiffs               listDiff[schema.Domain, domainDiff]
 	tableDiffs                listDiff[schema.Table, tableDiff]
 	indexDiffs                listDiff[schema.Index, indexDiff]
+	extendedStatisticsDiffs   listDiff[schema.ExtendedStatistics, extendedStatisticsDiff]
 	foreignKeyConstraintDiffs listDiff[schema.ForeignKeyConstraint, foreignKeyConstraintDiff]
 	sequenceDiffs             listDiff[schema.Sequence, sequenceDiff]
 	functionDiffs             listDiff[schema.Function, functionDiff]
@@ -564,6 +569,20 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		return schemaDiff{}, false, fmt.Errorf("diffing indexes: %w", err)
 	}
 
+	extendedStatisticsDiffs, err := diffLists(old.ExtendedStatistics, new.ExtendedStatistics, func(old, new schema.ExtendedStatistics, _, _ int) (extendedStatisticsDiff, bool, error) {
+		_, isOnNewTable := addedTablesByName[new.OwningRelName.GetName()]
+		_, isOnNewMaterializedView := addedMaterializedViewsByName[new.OwningRelName.GetName()]
+		return extendedStatisticsDiff{oldAndNew[schema.ExtendedStatistics]{old: old, new: new}},
+			// Dropping the relation drops the statistics; a definition has no ALTER; and a function the
+			// statistics keep calling cannot be dropped while they exist.
+			isOnNewTable || isOnNewMaterializedView || old.Def != new.Def ||
+				keepsCallingDroppedFunction(old.DependsOnFunctions, new.DependsOnFunctions, droppedFunctions),
+			nil
+	})
+	if err != nil {
+		return schemaDiff{}, false, fmt.Errorf("diffing extended statistics: %w", err)
+	}
+
 	return schemaDiff{
 		oldAndNew: oldAndNew[schema.Schema]{
 			old: old,
@@ -577,6 +596,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		domainDiffs:               domainDiffs,
 		tableDiffs:                tableDiffs,
 		indexDiffs:                indexesDiff,
+		extendedStatisticsDiffs:   extendedStatisticsDiffs,
 		foreignKeyConstraintDiffs: foreignKeyConstraintDiffs,
 		sequenceDiffs:             sequencesDiffs,
 		functionDiffs:             functionDiffs,
@@ -770,8 +790,9 @@ func buildIndexDiff(deps indexDiffConfig, old, new schema.Index) (diff indexDiff
 		return indexDiff{}, true, nil
 	}
 
-	if old.Constraint == nil && new.Constraint != nil {
-		// Attach the constraint using the existing index.
+	if old.Constraint == nil && new.Constraint != nil && !new.IsExclusion() {
+		// Attach the constraint using the existing index. PostgreSQL cannot do that for an EXCLUDE
+		// constraint.
 		updatedOld.Constraint = new.Constraint
 	}
 
@@ -919,6 +940,12 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		return nil, fmt.Errorf("resolving index diff: %w", err)
 	}
 	partialGraph = concatPartialGraphs(partialGraph, indexesPartialGraph)
+
+	extendedStatisticsPartialGraph, err := generatePartialGraph(newExtendedStatisticsSQLVertexGenerator(diff), diff.extendedStatisticsDiffs)
+	if err != nil {
+		return nil, fmt.Errorf("resolving extended statistics diff: %w", err)
+	}
+	partialGraph = concatPartialGraphs(partialGraph, extendedStatisticsPartialGraph)
 
 	foreignKeyGenerator := newForeignKeyConstraintSQLVertexGenerator(diff.oldAndNew, diff.tableDiffs)
 	fkConsPartialGraph, err := generatePartialGraph(foreignKeyGenerator, diff.foreignKeyConstraintDiffs)
@@ -2586,6 +2613,10 @@ func (isg *indexSQLVertexGenerator) addIdxStmtsWithHazards(index schema.Index) (
 		return nil, fmt.Errorf("can't create an invalid index: %w", ErrNotImplemented)
 	}
 
+	if index.IsExclusion() {
+		return addExclusionConstraintStatements(index), nil
+	}
+
 	isOnPartitionedTable, err := isg.isIndexOnPartitionedTable(index)
 	if err != nil {
 		return nil, err
@@ -2633,6 +2664,25 @@ func (isg *indexSQLVertexGenerator) addIdxStmtsWithHazards(index schema.Index) (
 	}
 
 	return stmts, nil
+}
+
+// addExclusionConstraintStatements adds an EXCLUDE constraint, and with it its index. PostgreSQL has
+// no online way to do that: the constraint can be neither attached to an index built before nor added
+// NOT VALID.
+func addExclusionConstraintStatements(index schema.Index) []Statement {
+	stmts := []Statement{{
+		DDL:         fmt.Sprintf("%s %s", addConstraintPrefix(index.OwningRelName, index.Constraint.EscapedConstraintName), index.Constraint.ConstraintDef),
+		Timeout:     statementTimeoutDefault,
+		LockTimeout: lockTimeoutDefault,
+		Hazards: []MigrationHazard{{
+			Type: MigrationHazardTypeAcquiresAccessExclusiveLock,
+			Message: "This will completely lock the table while the index of the EXCLUDE constraint is built and " +
+				"every row is checked. The duration scales with the size of your data, and PostgreSQL has no " +
+				"online way to add such a constraint.",
+		}},
+	}}
+	stmts = append(stmts, commentDDLForAdd(commentTargetConstraint(index.Constraint.EscapedConstraintName, index.OwningRelName), index.Constraint.Description)...)
+	return append(stmts, commentDDLForAdd(commentTargetIndex(index.GetSchemaQualifiedName()), index.Description)...)
 }
 
 func (isg *indexSQLVertexGenerator) buildCreateIndexStatement(index schema.Index, concurrently bool, isOnPartitionedTable bool) (Statement, error) {
@@ -2868,6 +2918,11 @@ func (isg *indexSQLVertexGenerator) GetAddAlterDependencies(index, _ schema.Inde
 			mustRun(isg.GetSQLVertexId(index, diffTypeAddAlter)).after(buildTableVertexId(index.OwningRelName, diffTypeAddAlter)))
 	}
 
+	for _, f := range index.DependsOnFunctions {
+		dependencies = append(dependencies,
+			mustRun(isg.GetSQLVertexId(index, diffTypeAddAlter)).after(buildFunctionVertexId(f, diffTypeAddAlter)))
+	}
+
 	if index.ParentIdx != nil {
 		// Partitions of indexes must be created after the parent index is created
 		dependencies = append(dependencies,
@@ -2948,6 +3003,14 @@ func (isg *indexSQLVertexGenerator) addDepsOnRelationAddAlterIfNecessary(index s
 	// might not satisfy a unique index the plan drops. Any unique index of the table goes first, because
 	// index.Columns does not name the columns that only its predicate or its expressions read.
 	if index.IsUnique && rewritesStoredColumn(isg.tableDiffsByName[index.OwningRelName.GetName()]) {
+		return addAlterColumnDeps
+	}
+
+	// An EXCLUDE constraint mostly compares expressions, whose columns index.Columns does not name either.
+	// PostgreSQL would drop it with a column it reads, or fail to rebuild it over a column's new type or
+	// values.
+	if tableDiff := isg.tableDiffsByName[index.OwningRelName.GetName()]; index.IsExclusion() &&
+		(len(tableDiff.columnsDiff.deletes) > 0 || len(typeChangedColumnNames(tableDiff)) > 0 || rewritesStoredColumn(tableDiff)) {
 		return addAlterColumnDeps
 	}
 
@@ -3367,7 +3430,8 @@ func (f *foreignKeyConstraintSQLVertexGenerator) Alter(diff foreignKeyConstraint
 		// by just modifying the old constraint diff to exclude "NOT VALID", which should make the diffs equal if no
 		// other properties have changed
 		if !strings.HasSuffix(diff.old.ConstraintDef, " NOT VALID") {
-			return nil, fmt.Errorf("expected the old constraint def to be suffixed with NOT VALID: %q", diff.old.ConstraintDef)
+			// It is NOT ENFORCED, which PostgreSQL holds as not valid too and does not validate.
+			return nil, fmt.Errorf("validating a foreign key that is not NOT VALID: %q: %w", diff.old.ConstraintDef, ErrNotImplemented)
 		}
 		diff.old.ConstraintDef = strings.TrimSuffix(diff.old.ConstraintDef, " NOT VALID")
 		stmts = append(stmts, validateConstraintStatement(diff.new.OwningTable, diff.new.EscapedName))

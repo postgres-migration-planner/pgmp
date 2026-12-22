@@ -11,7 +11,8 @@ database are part of its declared schema and drift in them shows up in a plan.
 - **Default privileges**: `ALTER DEFAULT PRIVILEGES … IN SCHEMA …` for tables,
   sequences, functions and types.
 - **Ownership** of schemas, tables, views, materialized views, sequences,
-  functions, procedures and enums. A different owner in the target is planned
+  functions, procedures, enums, composite types, domains and extended
+  statistics. A different owner in the target is planned
   as `OWNER TO`, and a new object is given its declared owner.
 
 On an object that already exists, every grant, revoke and ownership change
@@ -54,6 +55,10 @@ A privilege on a single column is planned separately from a table privilege.
 
 ## Limits
 
-- Database-wide default privileges (without `IN SCHEMA`) are not read.
-- Domains and composite types are created with the owner of the applying role;
-  their owner is not compared.
+- Database-wide default privileges (without `IN SCHEMA`), privileges on a
+  view's column and privileges revoked from an object's own owner are read but
+  not planned: a plan that would have to change them is refused (see
+  [What a plan does not change](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md)).
+- What a new object starts with is worked out from the class default and the
+  default privileges of its schema. A database-wide rule that takes the class
+  default away, or grants more, is not taken into account.

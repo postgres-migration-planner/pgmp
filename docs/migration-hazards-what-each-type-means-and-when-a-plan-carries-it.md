@@ -6,14 +6,14 @@ refuses to run a plan that carries a hazard you did not allow.
 
 A hazard-free statement is one the tool has no warning for. That is not a
 guarantee: see
-[What a plan does not see](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md)
+[What a plan does not change](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md)
 for a rewrite the plan cannot predict.
 
 ## The twelve types
 
 | Type | The plan carries it when |
 |---|---|
-| `ACQUIRES_ACCESS_EXCLUSIVE_LOCK` | A statement locks out reads and writes for a time that grows with the data: a column type change that rewrites the table, a change between logged and unlogged, adding a stored generated column or changing its expression (or the expression of a virtual `NOT NULL` column), adding a `NOT NULL` or a check constraint to a domain (every table that uses it is scanned), dropping an index without `CONCURRENTLY`. |
+| `ACQUIRES_ACCESS_EXCLUSIVE_LOCK` | A statement locks out reads and writes for a time that grows with the data: a column type change that rewrites the table, a change between logged and unlogged, adding a stored generated column or changing its expression (or the expression of a virtual `NOT NULL` column), adding a `NOT NULL` or a check constraint to a domain (every table that uses it is scanned), adding an `EXCLUDE` constraint, dropping an index without `CONCURRENTLY`. |
 | `ACQUIRES_SHARE_LOCK` | An index is created without `CONCURRENTLY` (`--no-concurrent-index-ops`): writes to the table wait for the build. |
 | `ACQUIRES_SHARE_ROW_EXCLUSIVE_LOCK` | A foreign key has to be added already valid, which locks writes to both tables. The tool adds a foreign key as `NOT VALID` and validates it wherever PostgreSQL allows. |
 | `CORRECTNESS` | The result may differ from what you expect without any error: a change of replica identity, which changes what logical replication sends; a function replaced under a check constraint that calls it, whose stored rows are not rechecked (see [Check constraints that call functions](check-constraints-that-call-functions-ordering-and-the-correctness-hazard.md)). |
@@ -21,7 +21,7 @@ for a rewrite the plan cannot predict.
 | `HAS_UNTRACKABLE_DEPENDENCIES` | The tool cannot see everything that uses an object: a function in a language other than SQL, a procedure, a domain that is re-created, a sequence with no owner that is dropped, an extension that is dropped. |
 | `INDEX_BUILD` | A concurrent index build: it uses CPU and takes a while, but does not lock out writes. |
 | `INDEX_DROPPED` | An index is dropped. Queries that used it may slow down. An online replacement carries it too, on the drop of the old index. |
-| `IMPACTS_DATABASE_PERFORMANCE` | A statement that reads many rows without blocking: the `ANALYZE` that follows a column type, collation or stored generated expression change. |
+| `IMPACTS_DATABASE_PERFORMANCE` | A statement that reads many rows without blocking: the `ANALYZE` that follows a column type, collation or stored generated expression change. Or one after which queries may be planned worse: dropping extended statistics, also when they are created again. |
 | `IS_USER_GENERATED` | The statement was inserted with `--insert-statement`. |
 | `UPGRADING_EXTENSION_VERSION` | An extension is upgraded to a newer version. |
 | `AUTHZ_UPDATE` | Access changes: a grant or revoke or an owner change on an existing object, a policy added, removed or altered, row-level security enabled, disabled, forced or un-forced. |

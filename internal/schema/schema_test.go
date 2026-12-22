@@ -281,8 +281,8 @@ var (
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
 			GRANT UPDATE (content) ON schema_2.foo TO some_role_2 WITH GRANT OPTION;
 		`},
-			expectedHash:           "b131eafda7550569",
-			expectedHashBeforePG15: "fad3e500e2c4ef12",
+			expectedHash:           "66eb46647f7df39f",
+			expectedHashBeforePG15: "a060b393382305d7",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -457,6 +457,14 @@ var (
 						ForValues:        "",
 					},
 				},
+				UnmodelledObjects: []UnmodelledObject{{
+					Name:       `REPLICA IDENTITY mark of index "schema_2"."some_unique_idx"`,
+					Definition: `{"definition": "replica identity"}`,
+					PartOf: &ObjectReference{
+						Kind: ObjectReferenceKindReplicaIdentityIndex,
+						Name: SchemaQualifiedName{SchemaName: "schema_2", EscapedName: "\"some_unique_idx\""},
+					},
+				}},
 				ForeignKeyConstraints: []ForeignKeyConstraint{
 					{
 						EscapedName: "\"foo_fk_fk\"",
@@ -709,8 +717,8 @@ var (
 			ALTER TABLE foo_fk_1 ADD CONSTRAINT foo_fk_1_fk FOREIGN KEY (author, content) REFERENCES foo_1 (author, content)
 				NOT VALID;
 		`},
-			expectedHash:           "4b4a2c774ea814c8",
-			expectedHashBeforePG15: "16b43b9fdcc3d943",
+			expectedHash:           "a36a5e8725137cf7",
+			expectedHashBeforePG15: "83189033b126b5fd",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -1348,8 +1356,8 @@ var (
 				CREATE TYPE pg_temp.color AS ENUM ('red', 'green', 'blue');
 			`},
 			// Assert empty schema hash, since we want to validate specifically that this hash is deterministic
-			expectedHash:           "88672a4b111c43a5",
-			expectedHashBeforePG15: "868ef452ba32df31",
+			expectedHash:           "45f615bc7f54511b",
+			expectedHashBeforePG15: "aabdbebaa612451",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -1615,6 +1623,16 @@ func fillDefaultObjectOwners(s Schema) Schema {
 	for i := range s.Enums {
 		if s.Enums[i].Owner == "" {
 			s.Enums[i].Owner = "postgres"
+		}
+	}
+	for i := range s.CompositeTypes {
+		if s.CompositeTypes[i].Owner == "" {
+			s.CompositeTypes[i].Owner = "postgres"
+		}
+	}
+	for i := range s.Domains {
+		if s.Domains[i].Owner == "" {
+			s.Domains[i].Owner = "postgres"
 		}
 	}
 	for i := range s.Tables {
