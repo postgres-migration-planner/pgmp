@@ -324,29 +324,313 @@ var defaultPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		// A database-wide rule is not attached to any schema, so it is not extracted and never
-		// shows up in a plan — not even as the revoke that would otherwise pair with the
-		// schema-scoped grant below.
-		name:  "database-wide default privileges are out of scope",
-		roles: []string{"app_user"},
-		oldSchemaDDL: []string{
-			`
-                CREATE SCHEMA schema_1;
-                ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user;
-			`,
-		},
-		newSchemaDDL: []string{
-			`
-                CREATE SCHEMA schema_1;
-                ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user;
-                ALTER DEFAULT PRIVILEGES IN SCHEMA schema_1 GRANT SELECT ON TABLES TO app_user;
-			`,
-		},
+		name:         `Add database-wide default privileges`,
+		roles:        []string{"app_user"},
+		oldSchemaDDL: []string{``},
+		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user; ALTER DEFAULT PRIVILEGES GRANT USAGE ON SEQUENCES TO app_user WITH GRANT OPTION; ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO app_user;`},
 		expectedPlanDDL: []string{
-			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "schema_1" GRANT SELECT ON TABLES TO "app_user"`,
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" GRANT USAGE ON SCHEMAS TO "app_user"`,
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" GRANT USAGE ON SEQUENCES TO "app_user" WITH GRANT OPTION`,
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" GRANT SELECT ON TABLES TO "app_user"`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeAuthzUpdate,
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:         `Remove a database-wide default privilege and change the grant option of another`,
+		roles:        []string{"app_user"},
+		oldSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT, INSERT ON TABLES TO app_user;`},
+		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user WITH GRANT OPTION;`},
+		expectedPlanDDL: []string{
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" REVOKE INSERT ON TABLES FROM "app_user"`,
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" REVOKE SELECT ON TABLES FROM "app_user"`,
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" GRANT SELECT ON TABLES TO "app_user" WITH GRANT OPTION`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:         `Take away what PostgreSQL gives PUBLIC by default`,
+		oldSchemaDDL: []string{``},
+		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;`},
+		expectedPlanDDL: []string{
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`,
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" REVOKE USAGE ON TYPES FROM PUBLIC`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:         `Give back what PostgreSQL gives PUBLIC by default`,
+		oldSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		newSchemaDDL: []string{``},
+		expectedPlanDDL: []string{
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" GRANT EXECUTE ON FUNCTIONS TO PUBLIC`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:         `A new table does not keep what a database-wide default grants and the target revokes`,
+		oldSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC;`},
+		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC; CREATE TABLE secret(id INT); REVOKE ALL ON secret FROM PUBLIC;`},
+		expectedPlanDDL: []string{
+			`CREATE TABLE "public"."secret" (
+	"id" integer
+)`,
+			`ALTER TABLE "public"."secret" OWNER TO "postgres"`,
+			`REVOKE SELECT ON "public"."secret" FROM PUBLIC`,
+		},
+	},
+	{
+		name:         `A new function gets the grant a database-wide default does not give`,
+		oldSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE FUNCTION one() RETURNS INT LANGUAGE sql RETURN 1; GRANT EXECUTE ON FUNCTION one() TO PUBLIC;`},
+	},
+	{
+		name:         `New objects of every class start from the database-wide defaults the plan adds`,
+		roles:        []string{"app_user"},
+		oldSchemaDDL: []string{``},
+		newSchemaDDL: []string{`
+			ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user;
+			ALTER DEFAULT PRIVILEGES GRANT USAGE ON SEQUENCES TO app_user;
+			ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO app_user;
+			ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
+			ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;
+			CREATE SCHEMA kept;
+			CREATE SCHEMA closed;
+			REVOKE USAGE ON SCHEMA closed FROM app_user;
+			CREATE TABLE kept.a(id SERIAL);
+			CREATE TABLE closed.a(id SERIAL);
+			REVOKE ALL ON closed.a, closed.a_id_seq FROM app_user;
+			CREATE VIEW closed.v AS SELECT id FROM closed.a;
+			REVOKE ALL ON closed.v FROM app_user;
+			CREATE MATERIALIZED VIEW closed.m AS SELECT id FROM closed.a;
+			REVOKE ALL ON closed.m FROM app_user;
+			CREATE TYPE kept.mood AS ENUM ('ok');
+			CREATE TYPE closed.mood AS ENUM ('ok');
+			GRANT USAGE ON TYPE closed.mood TO PUBLIC;
+			CREATE DOMAIN closed.positive AS INT;
+			GRANT USAGE ON DOMAIN closed.positive TO PUBLIC;
+			CREATE TYPE closed.pair AS (a INT);
+			GRANT USAGE ON TYPE closed.pair TO PUBLIC;
+			CREATE FUNCTION kept.f() RETURNS INT LANGUAGE sql RETURN 1;
+			CREATE PROCEDURE closed.p() LANGUAGE sql BEGIN ATOMIC SELECT 1; END;
+			GRANT EXECUTE ON PROCEDURE closed.p() TO PUBLIC;
+		`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate, diff.MigrationHazardTypeHasUntrackableDependencies},
+	},
+	{
+		// PostgreSQL adds the schema's rule to the database-wide one, so opened.f is born open to PUBLIC and
+		// public.f is not. The plan has nothing to correct on either.
+		name:         `A database-wide and a schema rule add up for a new function`,
+		roles:        []string{"app_user"},
+		oldSchemaDDL: []string{`CREATE SCHEMA opened; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES IN SCHEMA opened GRANT EXECUTE ON ROUTINES TO PUBLIC; ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON ROUTINES TO app_user;`},
+		newSchemaDDL: []string{`
+			CREATE SCHEMA opened;
+			ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
+			ALTER DEFAULT PRIVILEGES IN SCHEMA opened GRANT EXECUTE ON ROUTINES TO PUBLIC;
+			ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON ROUTINES TO app_user;
+			CREATE FUNCTION opened.f() RETURNS INT LANGUAGE sql RETURN 1;
+			CREATE FUNCTION public.f() RETURNS INT LANGUAGE sql RETURN 1;
+		`},
+		expectedPlanDDL: []string{
+			`SET check_function_bodies = off`,
+			`CREATE OR REPLACE FUNCTION opened.f()
+ RETURNS integer
+ LANGUAGE sql
+RETURN 1
+`,
+			`ALTER FUNCTION "opened"."f"() OWNER TO "postgres"`,
+			`CREATE OR REPLACE FUNCTION public.f()
+ RETURNS integer
+ LANGUAGE sql
+RETURN 1
+`,
+			`RESET check_function_bodies`,
+			`ALTER FUNCTION "public"."f"() OWNER TO "postgres"`,
+		},
+	},
+	{
+		// The function is created by the role that applies the plan, also when it is handed to other_role.
+		name:         `A database-wide rule of another role does not apply to a new function`,
+		roles:        []string{"other_role"},
+		oldSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES FOR ROLE other_role REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES FOR ROLE other_role REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE FUNCTION one() RETURNS INT LANGUAGE sql RETURN 1; REVOKE EXECUTE ON FUNCTION one() FROM PUBLIC; ALTER FUNCTION one() OWNER TO other_role;`},
+		expectedPlanDDL: []string{
+			`SET check_function_bodies = off`,
+			`CREATE OR REPLACE FUNCTION public.one()
+ RETURNS integer
+ LANGUAGE sql
+RETURN 1
+`,
+			`RESET check_function_bodies`,
+			`ALTER FUNCTION "public"."one"() OWNER TO "other_role"`,
+			`REVOKE EXECUTE ON FUNCTION "public"."one"() FROM PUBLIC`,
+		},
+	},
+	{
+		name:  `A new schema starts from the rule of its owner`,
+		roles: []string{"app_user", "other_role"},
+		oldSchemaDDL: []string{`
+			ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO app_user;
+			ALTER DEFAULT PRIVILEGES FOR ROLE other_role GRANT USAGE ON SCHEMAS TO PUBLIC;
+		`},
+		newSchemaDDL: []string{`
+			ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO app_user;
+			ALTER DEFAULT PRIVILEGES FOR ROLE other_role GRANT USAGE ON SCHEMAS TO PUBLIC;
+			CREATE SCHEMA theirs AUTHORIZATION other_role;
+			REVOKE USAGE ON SCHEMA theirs FROM PUBLIC;
+			GRANT USAGE ON SCHEMA theirs TO app_user;
+		`},
+		expectedPlanDDL: []string{
+			`CREATE SCHEMA "theirs" AUTHORIZATION "other_role"`,
+			`REVOKE USAGE ON SCHEMA "theirs" FROM PUBLIC`,
+			`GRANT USAGE ON SCHEMA "theirs" TO "app_user"`,
+		},
+	},
+	{
+		name:         `A default privilege for the role a new table is handed to is not taken from its owner`,
+		roles:        []string{"other_role"},
+		oldSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO other_role;`},
+		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO other_role; CREATE TABLE theirs(id INT); ALTER TABLE theirs OWNER TO other_role;`},
+		expectedPlanDDL: []string{
+			`CREATE TABLE "public"."theirs" (
+	"id" integer
+)`,
+			`ALTER TABLE "public"."theirs" OWNER TO "other_role"`,
+		},
+	},
+	{
+		name:                      `Refuse default privileges that take a privilege from their own role`,
+		oldSchemaDDL:              []string{``},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `default privileges of role "postgres" on TABLES take TRUNCATE from the role itself`,
+	},
+	{
+		name:                      `Refuse a new table under default privileges that take a privilege from their own role`,
+		oldSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres;`},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres; CREATE TABLE full_access(id INT); GRANT ALL ON full_access TO postgres;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `default privileges of role "postgres" on TABLES take TRUNCATE from the role itself`,
+	},
+	{
+		name:            `Default privileges that take a privilege from their own role on both sides give an empty plan`,
+		oldSchemaDDL:    []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres;`},
+		newSchemaDDL:    []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres;`},
+		expectEmptyPlan: true,
+	},
+	{
+		// The functions of the extension are born without what the rule takes away, on both sides.
+		name:                `A new extension is created under the database-wide default privileges`,
+		oldSchemaDDL:        []string{``},
+		newSchemaDDL:        []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE EXTENSION btree_gist;`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		// PostgreSQL never gives an ACL to array types and row types, whatever the rules are.
+		name:                `A new extension with types is created under the default privileges declared before it`,
+		oldSchemaDDL:        []string{``},
+		newSchemaDDL:        []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC; CREATE EXTENSION hstore;`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:         `A new extension with types and views is created under a rule the database has`,
+		oldSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;`},
+		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC; CREATE EXTENSION hstore; CREATE EXTENSION pg_stat_statements;`},
+	},
+	{
+		// The script of the extension revokes EXECUTE on one of its functions and grants SELECT on its views.
+		name:                `A new extension whose script sets privileges is created under a rule that does not touch what it grants`,
+		oldSchemaDDL:        []string{``},
+		newSchemaDDL:        []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE EXTENSION pg_stat_statements;`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:                      `Refuse a new extension declared before the default privileges`,
+		oldSchemaDDL:              []string{``},
+		newSchemaDDL:              []string{`CREATE EXTENSION btree_gist; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `extension "btree_gist": the target creates it before default privileges that would change the privileges of its objects`,
+	},
+	{
+		name:                      `Refuse a new extension declared between two rules`,
+		oldSchemaDDL:              []string{``},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE EXTENSION hstore; ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `extension "hstore": the target creates it before default privileges`,
+	},
+	{
+		name:                      `Refuse a new extension whose script sets privileges when the target declares it before the default privileges`,
+		roles:                     []string{"app_user"},
+		oldSchemaDDL:              []string{``},
+		newSchemaDDL:              []string{`CREATE EXTENSION pg_stat_statements; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `privileges of view public.pg_stat_statements of extension "pg_stat_statements"`,
+	},
+	{
+		name:                      `Refuse a new extension with a privilege that the default privileges give and the target revokes`,
+		oldSchemaDDL:              []string{``},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC; CREATE EXTENSION pg_stat_statements; REVOKE SELECT ON pg_stat_statements FROM PUBLIC;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `extension "pg_stat_statements": the target creates it before default privileges`,
+	},
+	{
+		name:                      `Refuse default privileges that an existing extension whose script sets privileges does not follow`,
+		roles:                     []string{"app_user"},
+		oldSchemaDDL:              []string{`CREATE EXTENSION pg_stat_statements;`},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user; CREATE EXTENSION pg_stat_statements;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `privileges of view public.pg_stat_statements of extension "pg_stat_statements"`,
+	},
+	{
+		name:                      `Refuse a grant back to PUBLIC on a function of a new extension`,
+		oldSchemaDDL:              []string{``},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE EXTENSION btree_gist; GRANT EXECUTE ON FUNCTION gbtreekey4_in(cstring) TO PUBLIC;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `extension "btree_gist": the target creates it before default privileges`,
+	},
+	{
+		name:         `Add default privileges beside extensions that the target declares before them`,
+		roles:        []string{"app_user"},
+		oldSchemaDDL: []string{`CREATE EXTENSION btree_gist; CREATE EXTENSION pg_stat_statements;`},
+		newSchemaDDL: []string{`CREATE EXTENSION btree_gist; CREATE EXTENSION pg_stat_statements; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user;`},
+		expectedPlanDDL: []string{
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`,
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" GRANT SELECT ON TABLES TO "app_user"`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:            `An extension older than the default privileges on both sides gives an empty plan`,
+		oldSchemaDDL:    []string{`CREATE EXTENSION hstore; CREATE EXTENSION pg_stat_statements; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC;`},
+		newSchemaDDL:    []string{`CREATE EXTENSION hstore; CREATE EXTENSION pg_stat_statements; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC;`},
+		expectEmptyPlan: true,
+	},
+	{
+		name:                `Update an extension whose new version sets privileges on new objects`,
+		oldSchemaDDL:        []string{`CREATE EXTENSION pg_stat_statements VERSION '1.8';`},
+		newSchemaDDL:        []string{`CREATE EXTENSION pg_stat_statements VERSION '1.9';`},
+		expectedPlanDDL:     []string{`ALTER EXTENSION "pg_stat_statements" UPDATE TO "1.9"`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeExtensionVersionUpgrade},
+	},
+	{
+		// The rule is not applied to functions that exist: in the target they are closed to PUBLIC, and here open.
+		name:                      `Refuse database-wide default privileges that an existing extension does not follow`,
+		oldSchemaDDL:              []string{`CREATE EXTENSION btree_gist;`},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE EXTENSION btree_gist;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `of extension "btree_gist"`,
+	},
+	{
+		name:                `A plan limited to a schema keeps the database-wide default privileges and starts new objects from them`,
+		oldSchemaDDL:        []string{`CREATE SCHEMA app; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC;`},
+		newSchemaDDL:        []string{`CREATE SCHEMA app; CREATE TABLE app.secret(id INT);`},
+		planOpts:            []diff.PlanOpt{diff.WithIncludeSchemas("app")},
+		expectedDBSchemaDDL: []string{`CREATE SCHEMA app; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC; CREATE TABLE app.secret(id INT); REVOKE ALL ON app.secret FROM PUBLIC;`},
+		expectedPlanDDL: []string{
+			`CREATE TABLE "app"."secret" (
+	"id" integer
+)`,
+			`ALTER TABLE "app"."secret" OWNER TO "postgres"`,
+			`REVOKE SELECT ON "app"."secret" FROM PUBLIC`,
 		},
 	},
 	{

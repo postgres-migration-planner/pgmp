@@ -24,6 +24,13 @@ func refuseUnmodelledChanges(diff schemaDiff) error {
 	refuse := func(object schema.UnmodelledObject, reason string) {
 		refusals = append(refusals, fmt.Sprintf("%s: %s", object.Name, reason))
 	}
+	for _, extension := range diff.extensionDiffs.adds {
+		if extension.PrecedesDefaultPrivileges {
+			refusals = append(refusals, fmt.Sprintf("extension %s: the target creates it before default privileges "+
+				"that would change the privileges of its objects, or changes these by hand. %s",
+				extension.EscapedName, declareDefaultPrivilegesFirst))
+		}
+	}
 	for _, old := range diff.old.UnmodelledObjects {
 		goesWithItsHolder := old.PartOf != nil && planned.dropped.includes(*old.PartOf)
 		if used, ok := planned.droppedUnder(old, goesWithItsHolder); ok {
@@ -31,6 +38,9 @@ func refuseUnmodelledChanges(diff schemaDiff) error {
 			continue
 		}
 		new, isInTarget := newByName[old.Name]
+		if planned.setByUpdate(old) && (!isInTarget || planned.setByUpdate(new)) {
+			continue
+		}
 		switch {
 		case !isInTarget && !goesWithItsHolder:
 			refuse(old, "the current schema has it and the target does not. Remove it by hand, or add it to the target")
@@ -41,15 +51,23 @@ func refuseUnmodelledChanges(diff schemaDiff) error {
 			}
 			refuse(old, fmt.Sprintf("its %s is not the same in the current schema and in the target. Change it by hand on one side",
 				strings.Join(names, ", ")))
-		case isInTarget && new.PartOf != nil && planned.created.includes(*new.PartOf):
+		case isInTarget && new.PartOf != nil && !new.ComesWithPartOf && planned.created.includes(*new.PartOf):
 			refuse(old, fmt.Sprintf("the plan would lose it when it re-creates %s. %s", new.PartOf, takeOffBothSides))
 		}
 	}
 	for _, new := range diff.new.UnmodelledObjects {
-		if _, isInCurrent := oldByName[new.Name]; isInCurrent {
+		if _, isInCurrent := oldByName[new.Name]; isInCurrent || planned.setByUpdate(new) {
 			continue
 		}
 		if new.PartOf != nil && planned.created.includes(*new.PartOf) {
+			if new.ComesWithPartOf {
+				continue
+			}
+			if new.PartOf.Kind == schema.ObjectReferenceKindExtension {
+				refuse(new, fmt.Sprintf("the target has it and the plan that creates %s cannot be sure to give it. %s",
+					new.PartOf, declareDefaultPrivilegesFirst))
+				continue
+			}
 			refuse(new, fmt.Sprintf("the target has it and the plan creates %s without it. "+
 				"Leave it out of the target, apply the plan, then add it by hand and to the target", new.PartOf))
 			continue
@@ -65,6 +83,12 @@ func refuseUnmodelledChanges(diff schemaDiff) error {
 }
 
 const takeOffBothSides = "Remove it by hand and leave it out of the target, apply the plan, then add it back to both"
+
+// declareDefaultPrivilegesFirst says what to do about an extension the plan creates whose objects have
+// other privileges in the target. PostgreSQL does not record whether the default privileges, the script
+// of the extension or a statement after it gave them.
+const declareDefaultPrivilegesFirst = "Declare the default privileges before the extension. If they already are, its objects " +
+	"have privileges of their own: create the extension and set them by hand, then plan again"
 
 // differingKeys returns the names of what differs between two definitions, which are JSON objects. A
 // value is never part of it: it can be a hash of credentials.
@@ -122,6 +146,15 @@ type plannedReferences struct {
 	created referenceSet
 	// retyped are the columns whose type or collation the plan changes.
 	retyped referenceSet
+	// updated are the extensions whose version the plan changes, when no default privileges are around:
+	// only their scripts then decide the privileges of their objects.
+	updated referenceSet
+}
+
+// setByUpdate reports whether the object is a privilege that the script of an extension sets and the
+// plan runs that script.
+func (p plannedReferences) setByUpdate(object schema.UnmodelledObject) bool {
+	return object.ComesWithPartOf && p.updated[*object.PartOf]
 }
 
 // droppedUnder returns an object that the unmodelled one uses and the plan takes from under it.
@@ -146,6 +179,7 @@ func newPlannedReferences(diff schemaDiff) plannedReferences {
 		dropped: make(referenceSet),
 		created: make(referenceSet),
 		retyped: make(referenceSet),
+		updated: make(referenceSet),
 	}
 	addPlannedReferences(p, diff.tableDiffs, objectReferences[schema.Table](schema.ObjectReferenceKindRelation))
 	addPlannedReferences(p, diff.viewDiff, objectReferences[schema.View](schema.ObjectReferenceKindRelation))
@@ -171,6 +205,13 @@ func newPlannedReferences(diff schemaDiff) plannedReferences {
 		return []schema.ObjectReference{constraintReference(t.OwningTable, t.EscapedName)}
 	})
 
+	hasDefaultPrivileges := len(diff.old.DefaultPrivileges)+len(diff.old.DefaultPrivilegesOutsideFilter)+
+		len(diff.new.DefaultPrivileges)+len(diff.new.DefaultPrivilegesOutsideFilter) > 0
+	for _, d := range diff.extensionDiffs.alters {
+		if d.old.Version != d.new.Version && !hasDefaultPrivileges {
+			p.updated[schema.ObjectReference{Kind: schema.ObjectReferenceKindExtension, Name: d.new.SchemaQualifiedName}] = true
+		}
+	}
 	for _, d := range diff.triggerDiffs.alters {
 		// A changed constraint trigger is dropped and created again (see triggerSQLVertexGenerator).
 		if d.old.GetTriggerDefStmt != d.new.GetTriggerDefStmt && (d.old.IsConstraint || d.new.IsConstraint) {

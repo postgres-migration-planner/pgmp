@@ -15,25 +15,18 @@ type functionSQLVertexGenerator struct {
 	// keptCheckConstraints maps a function's name to the check constraints that call it and that the
 	// plan keeps without validating their rows (see keptCheckConstraintsByFunction).
 	keptCheckConstraints map[string][]string
-	// defaultPrivileges are the new schema's default privileges; they are part of the ACL a
-	// newly created function comes out of CREATE with.
-	defaultPrivileges []schema.DefaultPrivilege
-	// applyingRole is the role the plan runs as; a default privilege scoped to another role
-	// does not affect a function the plan creates.
-	applyingRole string
+	startingPrivileges   startingPrivileges
 }
 
 func newFunctionSqlVertexGenerator(
 	functionsInNewSchemaByName map[string]schema.Function,
 	keptCheckConstraints map[string][]string,
-	defaultPrivileges []schema.DefaultPrivilege,
-	applyingRole string,
+	startingPrivileges startingPrivileges,
 ) sqlVertexGenerator[schema.Function, functionDiff] {
 	return legacyToNewSqlVertexGenerator[schema.Function, functionDiff](&functionSQLVertexGenerator{
 		functionsInNewSchemaByName: functionsInNewSchemaByName,
 		keptCheckConstraints:       keptCheckConstraints,
-		defaultPrivileges:          defaultPrivileges,
-		applyingRole:               applyingRole,
+		startingPrivileges:         startingPrivileges,
 	})
 }
 
@@ -67,12 +60,8 @@ func (f *functionSQLVertexGenerator) addStatements(function schema.Function, wit
 	if !withPrivileges {
 		return stmts, nil
 	}
-	privilegeStmts, err := exactPrivilegeStatements(
-		newFunctionPrivilegeSQLVertexGenerator(function.SchemaQualifiedName),
-		function.Privileges,
-		createTimePrivileges(f.defaultPrivileges, f.applyingRole, "FUNCTIONS", function.SchemaName,
-			classDefaultRoutineExecute),
-	)
+	privilegeStmts, err := f.startingPrivileges.statementsToReach(function.Privileges, newFunctionPrivilegeSQLVertexGenerator(function.SchemaQualifiedName),
+		createdObject{objectType: "FUNCTIONS", schemaName: function.SchemaName, owner: function.Owner})
 	if err != nil {
 		return nil, fmt.Errorf("generating function privilege statements: %w", err)
 	}

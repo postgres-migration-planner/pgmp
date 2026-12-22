@@ -20,6 +20,9 @@ type UnmodelledObject struct {
 	// PartOf is the modelled object that takes this one along when it is dropped, and that starts
 	// without it when it is created. Nil for an object that stands on its own.
 	PartOf *ObjectReference
+	// ComesWithPartOf is whether creating PartOf brings this one along: the privileges of an extension's
+	// object that its script and the default privileges of the database are sure to give it.
+	ComesWithPartOf bool
 	// DependsOn are the objects this one uses. PostgreSQL refuses to drop them while it exists.
 	DependsOn []ObjectReference
 }
@@ -81,10 +84,16 @@ func (r ObjectReference) String() string {
 	}
 }
 
-func (s *schemaFetcher) fetchUnmodelledObjects(ctx context.Context) ([]UnmodelledObject, error) {
+type fetchedUnmodelledObjects struct {
+	objects []UnmodelledObject
+	// extensionsBeforeDefaultPrivileges are the ones Extension.PrecedesDefaultPrivileges is set for.
+	extensionsBeforeDefaultPrivileges []ObjectReference
+}
+
+func (s *schemaFetcher) fetchUnmodelledObjects(ctx context.Context) (fetchedUnmodelledObjects, error) {
 	conn, release, err := s.pinnedConnection(ctx)
 	if err != nil {
-		return nil, err
+		return fetchedUnmodelledObjects{}, err
 	}
 	defer release()
 
@@ -92,10 +101,10 @@ func (s *schemaFetcher) fetchUnmodelledObjects(ctx context.Context) ([]Unmodelle
 	// takes ten times as long as running them.
 	var jit string
 	if err := conn.QueryRowContext(ctx, "SELECT pg_catalog.current_setting('jit')").Scan(&jit); err != nil {
-		return nil, fmt.Errorf("reading the jit setting: %w", err)
+		return fetchedUnmodelledObjects{}, fmt.Errorf("reading the jit setting: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, "SET SESSION jit = off"); err != nil {
-		return nil, fmt.Errorf("turning jit off: %w", err)
+		return fetchedUnmodelledObjects{}, fmt.Errorf("turning jit off: %w", err)
 	}
 	defer func() {
 		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "SET SESSION jit = "+EscapeLiteral(jit))
@@ -103,10 +112,10 @@ func (s *schemaFetcher) fetchUnmodelledObjects(ctx context.Context) ([]Unmodelle
 
 	rows, err := queries.New(conn).GetUnmodelledObjects(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("GetUnmodelledObjects: %w", err)
+		return fetchedUnmodelledObjects{}, fmt.Errorf("GetUnmodelledObjects: %w", err)
 	}
 
-	var objects []UnmodelledObject
+	var fetched fetchedUnmodelledObjects
 	for _, row := range rows {
 		// An object of the database rather than of a schema has an empty schema name: it is read
 		// unless the read is limited to given schemas.
@@ -115,35 +124,51 @@ func (s *schemaFetcher) fetchUnmodelledObjects(ctx context.Context) ([]Unmodelle
 		}
 		object := UnmodelledObject{Name: row.ObjectName, Definition: row.Definition}
 		if row.PartOf != "" {
-			reference, err := parseJSONObjectReference(row.PartOf)
+			partOf, err := parseJSONObjectReference(row.PartOf)
 			if err != nil {
-				return nil, fmt.Errorf("parsing what %s is part of: %w", row.ObjectName, err)
+				return fetchedUnmodelledObjects{}, fmt.Errorf("parsing what %s is part of: %w", row.ObjectName, err)
 			}
+			if partOf.PrecedesDefaultPrivileges {
+				fetched.extensionsBeforeDefaultPrivileges = append(fetched.extensionsBeforeDefaultPrivileges, partOf.reference())
+				continue
+			}
+			reference := partOf.reference()
 			object.PartOf = &reference
+			object.ComesWithPartOf = partOf.ComesWithIt
 		}
 		for _, val := range row.DependsOn {
-			reference, err := parseJSONObjectReference(val)
+			used, err := parseJSONObjectReference(val)
 			if err != nil {
-				return nil, fmt.Errorf("parsing what %s uses: %w", row.ObjectName, err)
+				return fetchedUnmodelledObjects{}, fmt.Errorf("parsing what %s uses: %w", row.ObjectName, err)
 			}
-			object.DependsOn = append(object.DependsOn, reference)
+			object.DependsOn = append(object.DependsOn, used.reference())
 		}
-		objects = append(objects, object)
+		fetched.objects = append(fetched.objects, object)
 	}
-	return objects, nil
+	return fetched, nil
 }
 
-func parseJSONObjectReference(val string) (ObjectReference, error) {
-	var r struct {
-		Kind              ObjectReferenceKind `json:"kind"`
-		Schema            string              `json:"schema"`
-		Name              string              `json:"name"`
-		IdentityArguments string              `json:"identity_arguments"`
-		Part              string              `json:"part"`
-	}
+// jsonObjectReference is how GetUnmodelledObjects names an object another one is part of or uses.
+type jsonObjectReference struct {
+	Kind              ObjectReferenceKind `json:"kind"`
+	Schema            string              `json:"schema"`
+	Name              string              `json:"name"`
+	IdentityArguments string              `json:"identity_arguments"`
+	Part              string              `json:"part"`
+	// ComesWithIt and PrecedesDefaultPrivileges are set for an extension only.
+	ComesWithIt               bool `json:"comes_with_it"`
+	PrecedesDefaultPrivileges bool `json:"precedes_default_privileges"`
+}
+
+func parseJSONObjectReference(val string) (jsonObjectReference, error) {
+	var r jsonObjectReference
 	if err := json.Unmarshal([]byte(val), &r); err != nil {
-		return ObjectReference{}, fmt.Errorf("json.Unmarshal(%q, object reference): %w", val, err)
+		return jsonObjectReference{}, fmt.Errorf("json.Unmarshal(%q, object reference): %w", val, err)
 	}
+	return r, nil
+}
+
+func (r jsonObjectReference) reference() ObjectReference {
 	name := buildNameFromUnescaped(r.Name, r.Schema)
 	if r.Kind == ObjectReferenceKindFunction {
 		name = BuildProcName(r.Name, r.IdentityArguments, r.Schema)
@@ -152,5 +177,5 @@ func parseJSONObjectReference(val string) (ObjectReference, error) {
 	if r.Part != "" {
 		reference.EscapedPart = EscapeIdentifier(r.Part)
 	}
-	return reference, nil
+	return reference
 }

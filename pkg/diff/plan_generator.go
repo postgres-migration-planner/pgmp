@@ -364,6 +364,12 @@ func setSchemaForEmptyDatabase(ctx context.Context, emptyDb *tempdb.Database, ta
 	// The generator has no statement for the objects the model does not hold, and a plan that changes one
 	// is refused before it is validated, so the schema is rebuilt without them.
 	startingSchema.UnmodelledObjects, targetSchema.UnmodelledObjects = nil, nil
+	// Statements about privileges are skipped here, so the default privileges decide nothing.
+	targetSchema.DefaultPrivileges, targetSchema.DefaultPrivilegesOutsideFilter = nil, nil
+	targetSchema.Extensions = slices.Clone(targetSchema.Extensions)
+	for i := range targetSchema.Extensions {
+		targetSchema.Extensions[i].PrecedesDefaultPrivileges = false
+	}
 
 	statements, err := generateMigrationStatements(startingSchema, targetSchema, &planOptions{})
 	if err != nil {
@@ -388,7 +394,7 @@ func schemaFromTempDb(ctx context.Context, db *tempdb.Database, plan *planOption
 // domain, routine, and default privileges).
 // This is used during plan validation because privilege statements are skipped (roles don't exist in temp DB).
 func clearSkippedPrivileges(s schema.Schema) schema.Schema {
-	s.DefaultPrivileges = nil
+	s.DefaultPrivileges, s.DefaultPrivilegesOutsideFilter = nil, nil
 
 	sequences := make([]schema.Sequence, len(s.Sequences))
 	for i, seq := range s.Sequences {

@@ -13,12 +13,7 @@ import (
 // with dependencies on (table) columns that use this enum. It is much easier to implement this as a sqlGenerator for
 // now.
 type enumSQLGenerator struct {
-	// defaultPrivileges are the new schema's default privileges; they are part of the ACL a
-	// newly created enum comes out of CREATE with.
-	defaultPrivileges []schema.DefaultPrivilege
-	// applyingRole is the role the plan runs as; a default privilege scoped to another role
-	// does not affect an enum the plan creates.
-	applyingRole string
+	startingPrivileges startingPrivileges
 }
 
 func (e *enumSQLGenerator) Add(enum schema.Enum) ([]Statement, error) {
@@ -35,12 +30,8 @@ func (e *enumSQLGenerator) Add(enum schema.Enum) ([]Statement, error) {
 	}
 	stmts = append(stmts, commentDDLForAdd(commentTargetType(enum.SchemaQualifiedName), enum.Description)...)
 	stmts = append(stmts, ownerDDLForAdd(ownershipTarget("TYPE", enum.SchemaQualifiedName), enum.Owner)...)
-	privilegeStmts, err := exactPrivilegeStatements(
-		newTypePrivilegeSQLVertexGenerator(enum.SchemaQualifiedName, "TYPE"),
-		enum.Privileges,
-		createTimePrivileges(e.defaultPrivileges, e.applyingRole, "TYPES", enum.SchemaName,
-			classDefaultTypeUsage),
-	)
+	privilegeStmts, err := e.startingPrivileges.statementsToReach(enum.Privileges, newTypePrivilegeSQLVertexGenerator(enum.SchemaQualifiedName, "TYPE"),
+		createdObject{objectType: "TYPES", schemaName: enum.SchemaName, owner: enum.Owner})
 	if err != nil {
 		return nil, fmt.Errorf("generating enum privilege statements: %w", err)
 	}

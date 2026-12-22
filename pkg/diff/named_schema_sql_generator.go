@@ -8,7 +8,9 @@ import (
 
 // namedSchemaSQLGenerator generates SQL statements for named schemas. It's much easier to make this a SQLGenerator
 // rather than SQLVertexGenerator and setup the dependency for each schema entity that may depend on the named schema.
-type namedSchemaSQLGenerator struct{}
+type namedSchemaSQLGenerator struct {
+	startingPrivileges startingPrivileges
+}
 
 func (n *namedSchemaSQLGenerator) Add(s schema.NamedSchema) ([]Statement, error) {
 	stmts := []Statement{{
@@ -18,17 +20,18 @@ func (n *namedSchemaSQLGenerator) Add(s schema.NamedSchema) ([]Statement, error)
 	}}
 	stmts = append(stmts, commentDDLForAdd(commentTargetSchema(s.Name), s.Description)...)
 
-	privilegeGenerator := &schemaPrivilegeSQLGenerator{schemaName: s.Name}
-	for _, privilege := range s.Privileges {
-		addPrivilegeStmts, err := privilegeGenerator.Add(privilege)
-		if err != nil {
-			return nil, fmt.Errorf("generating add schema privilege statements for privilege %s: %w", privilege.GetName(), err)
-		}
-		// Remove hazards from statements since the schema is brand new.
-		stmts = append(stmts, stripMigrationHazards(addPrivilegeStmts...)...)
+	privilegeStmts, err := n.startingPrivileges.statementsToReach(schemaPrivilegesOfOthers(s),
+		legacyToNewSqlVertexGenerator[schema.Privilege, privilegeDiff](newSchemaPrivilegeSQLGenerator(s.Name)),
+		createdObject{objectType: "SCHEMAS", owner: s.Owner})
+	if err != nil {
+		return nil, fmt.Errorf("generating schema privilege statements: %w", err)
 	}
+	return append(stmts, privilegeStmts...), nil
+}
 
-	return stmts, nil
+func newSchemaPrivilegeSQLGenerator(schemaName string) *privilegeSQLVertexGenerator {
+	name := schema.SchemaQualifiedName{EscapedName: schema.EscapeIdentifier(schemaName)}
+	return &privilegeSQLVertexGenerator{objType: "schema_privilege", objName: name, sqlTarget: "SCHEMA " + name.EscapedName}
 }
 
 func buildCreateSchemaDDL(s schema.NamedSchema) string {
@@ -48,8 +51,7 @@ func (n *namedSchemaSQLGenerator) Delete(s schema.NamedSchema) ([]Statement, err
 }
 
 func (n *namedSchemaSQLGenerator) Alter(diff namedSchemaDiff) ([]Statement, error) {
-	privilegeGenerator := &schemaPrivilegeSQLGenerator{schemaName: diff.new.Name}
-	privilegeStatements, err := diff.privilegesDiff.resolveToSQLGroupedByEffect(privilegeGenerator)
+	privilegeStatements, err := diff.privilegesDiff.resolveToSQLGroupedByEffect(newSchemaPrivilegeSQLGenerator(diff.new.Name))
 	if err != nil {
 		return nil, fmt.Errorf("resolving schema privilege sql: %w", err)
 	}

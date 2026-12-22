@@ -95,11 +95,7 @@ func (o oldAndNew[S]) GetOld() S {
 type (
 	namedSchemaDiff struct {
 		oldAndNew[schema.NamedSchema]
-		privilegesDiff listDiff[schema.SchemaPrivilege, schemaPrivilegeDiff]
-	}
-
-	schemaPrivilegeDiff struct {
-		oldAndNew[schema.SchemaPrivilege]
+		privilegesDiff listDiff[schema.Privilege, privilegeDiff]
 	}
 
 	defaultPrivilegeDiff struct {
@@ -250,17 +246,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		old.NamedSchemas,
 		new.NamedSchemas,
 		func(old, new schema.NamedSchema, _, _ int) (namedSchemaDiff, bool, error) {
-			oldPrivileges := filterSchemaOwnerPrivileges(old.Privileges, old.Owner)
-			newPrivileges := filterSchemaOwnerPrivileges(new.Privileges, new.Owner)
-			privilegesDiff, err := diffLists(
-				oldPrivileges,
-				newPrivileges,
-				func(old, new schema.SchemaPrivilege, _, _ int) (schemaPrivilegeDiff, bool, error) {
-					// Recreate the privilege if IsGrantable changes
-					recreate := old.IsGrantable != new.IsGrantable
-					return schemaPrivilegeDiff{oldAndNew[schema.SchemaPrivilege]{old: old, new: new}}, recreate, nil
-				},
-			)
+			privilegesDiff, err := buildPrivilegeDiffs(schemaPrivilegesOfOthers(old), schemaPrivilegesOfOthers(new))
 			if err != nil {
 				return namedSchemaDiff{}, false, fmt.Errorf("diffing schema privileges: %w", err)
 			}
@@ -281,8 +267,8 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		old.DefaultPrivileges,
 		new.DefaultPrivileges,
 		func(old, new schema.DefaultPrivilege, _, _ int) (defaultPrivilegeDiff, bool, error) {
-			// Re-create the privilege if IsGrantable changes: there is no ALTER for it.
-			recreate := old.IsGrantable != new.IsGrantable
+			// Re-create the privilege if its grant option changes: there is no ALTER for it.
+			recreate := old.Effect != new.Effect
 			return defaultPrivilegeDiff{oldAndNew[schema.DefaultPrivilege]{old: old, new: new}}, recreate, nil
 		})
 	if err != nil {
@@ -624,19 +610,16 @@ func refusePartitionedTables(schemas ...schema.Schema) error {
 	return nil
 }
 
-func filterSchemaOwnerPrivileges(privileges []schema.SchemaPrivilege, owner string) []schema.SchemaPrivilege {
-	if owner == "" {
-		return privileges
-	}
-
-	var filtered []schema.SchemaPrivilege
-	for _, privilege := range privileges {
-		if privilege.Grantee == owner && (privilege.Privilege == "USAGE" || privilege.Privilege == "CREATE") {
-			continue
+// schemaPrivilegesOfOthers returns the privileges on a schema without the ones of its owner, which are
+// never planned.
+func schemaPrivilegesOfOthers(s schema.NamedSchema) []schema.Privilege {
+	var privileges []schema.Privilege
+	for _, p := range s.Privileges {
+		if s.Owner == "" || p.Grantee != s.Owner {
+			privileges = append(privileges, schema.Privilege(p))
 		}
-		filtered = append(filtered, privilege)
 	}
-	return filtered
+	return privileges
 }
 
 func buildTableDiff(oldTable, newTable schema.Table, _, _ int) (diff tableDiff, requiresRecreation bool, err error) {
@@ -836,7 +819,11 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	deletedMaterializedViewsByName := buildSchemaObjByNameMap(diff.materializedViewDiffs.deletes)
 	addedMaterializedViewsByName := buildSchemaObjByNameMap(diff.materializedViewDiffs.adds)
 
-	namedSchemaStatements, err := diff.namedSchemaDiffs.resolveToSQLGroupedByEffect(&namedSchemaSQLGenerator{})
+	startingPrivileges := newStartingPrivileges(diff.old, diff.new)
+
+	namedSchemaStatements, err := diff.namedSchemaDiffs.resolveToSQLGroupedByEffect(&namedSchemaSQLGenerator{
+		startingPrivileges: startingPrivileges,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("resolving named schema sql statements: %w", err)
 	}
@@ -855,8 +842,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		tablesInNewSchemaByName: tablesInNewSchemaByName,
 		tableDiffsByName:        buildDiffByNameMap[schema.Table, tableDiff](diff.tableDiffs.alters),
 		droppedRelationsByName:  buildDroppedRelationsByName(diff),
-		defaultPrivileges:       diff.new.DefaultPrivileges,
-		applyingRole:            diff.old.ApplyingRole,
+		startingPrivileges:      startingPrivileges,
 		serverVersionNum:        diff.old.ServerVersionNum,
 		addedFunctionNames:      addedFunctionNames,
 		droppedFunctionNames:    droppedFunctions,
@@ -890,7 +876,12 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	}
 	partialGraph = concatPartialGraphs(partialGraph, tableContractGraph)
 
-	defaultPrivilegeStatements, err := diff.defaultPrivilegeDiffs.resolveToSQLGroupedByEffect(&defaultPrivilegeSQLGenerator{})
+	rulesForSchemas, otherRules := splitDefaultPrivilegeDiffs(diff.defaultPrivilegeDiffs)
+	schemaDefaultPrivilegeStatements, err := defaultPrivilegeStatements(rulesForSchemas)
+	if err != nil {
+		return nil, fmt.Errorf("resolving default privilege sql statements for schemas: %w", err)
+	}
+	otherDefaultPrivilegeStatements, err := defaultPrivilegeStatements(otherRules)
 	if err != nil {
 		return nil, fmt.Errorf("resolving default privilege sql statements: %w", err)
 	}
@@ -901,8 +892,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	}
 
 	enumStatements, err := diff.enumDiffs.resolveToSQLGroupedByEffect(&enumSQLGenerator{
-		defaultPrivileges: diff.new.DefaultPrivileges,
-		applyingRole:      diff.old.ApplyingRole,
+		startingPrivileges: startingPrivileges,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("resolving enum diff: %w", err)
@@ -963,8 +953,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	sequenceGenerator := legacyToNewSqlVertexGenerator[schema.Sequence, sequenceDiff](&sequenceSQLVertexGenerator{
 		deletedTablesByName: deletedTablesByName,
 		tableDiffsByName:    buildDiffByNameMap[schema.Table, tableDiff](diff.tableDiffs.alters),
-		defaultPrivileges:   diff.new.DefaultPrivileges,
-		applyingRole:        diff.old.ApplyingRole,
+		startingPrivileges:  startingPrivileges,
 	})
 	sequencesPartialGraph, err := generatePartialGraph(sequenceGenerator, diff.sequenceDiffs)
 	if err != nil {
@@ -1003,7 +992,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	partialGraph = concatPartialGraphs(partialGraph, compositeTypesPartialGraph)
 
 	functionGenerator := newFunctionSqlVertexGenerator(functionsInNewSchemaByName, keptCheckConstraintsByFunction(diff.tableDiffs, diff.new.Functions),
-		diff.new.DefaultPrivileges, diff.old.ApplyingRole)
+		startingPrivileges)
 	functionsPartialGraph, err := generatePartialGraph(functionGenerator, diff.functionDiffs)
 	if err != nil {
 		return nil, fmt.Errorf("resolving function diff: %w", err)
@@ -1017,7 +1006,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	}
 	partialGraph = concatPartialGraphs(partialGraph, functionDependentsGraph)
 
-	procedureGenerator := newProcedureSqlVertexGenerator(diff.new, diff.old.ApplyingRole)
+	procedureGenerator := newProcedureSqlVertexGenerator(diff.new, startingPrivileges)
 	proceduresPartialGraph, err := generatePartialGraph(procedureGenerator, diff.proceduresDiffs)
 	if err != nil {
 		return nil, fmt.Errorf("resolving procedure diff: %w", err)
@@ -1031,14 +1020,14 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	}
 	partialGraph = concatPartialGraphs(partialGraph, triggersPartialGraph)
 
-	viewGenerator := newViewSQLVertexGenerator(diff.new.DefaultPrivileges, diff.old.ApplyingRole)
+	viewGenerator := newViewSQLVertexGenerator(startingPrivileges)
 	viewPartialGraph, err := generatePartialGraph(viewGenerator, diff.viewDiff)
 	if err != nil {
 		return nil, fmt.Errorf("resolving view diff: %w", err)
 	}
 	partialGraph = concatPartialGraphs(partialGraph, viewPartialGraph)
 
-	materializedViewGenerator := newMaterializedViewSQLVertexGenerator(diff.new.DefaultPrivileges, diff.old.ApplyingRole)
+	materializedViewGenerator := newMaterializedViewSQLVertexGenerator(startingPrivileges)
 	materializedViewPartialGraph, err := generatePartialGraph(materializedViewGenerator, diff.materializedViewDiffs)
 	if err != nil {
 		return nil, fmt.Errorf("resolving materialized view diff: %w", err)
@@ -1062,15 +1051,12 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	// Initially to support views, we will leverage a very naive ordering, where we delete, add, alter. This will
 	// ensure that (1) no dependencies are dropped before the views are dropped (will lead to an error), and (2)
 	// that all dependencies exist before the view is created.
+	// Default privileges only affect objects created after them, so they change before anything they
+	// apply to is created: the ones for schemas first of all, and the others once every schema exists.
+	statements = append(statements, schemaDefaultPrivilegeStatements...)
 	statements = append(statements, namedSchemaStatements.Adds...)
 	statements = append(statements, namedSchemaStatements.Alters...)
-	// Default privileges only affect objects created after them, so all of them are resolved
-	// before the graph statements create anything, and after every schema exists. Revokes come
-	// first so that a privilege whose grant option changed (a revoke plus a grant) ends up
-	// granted.
-	statements = append(statements, defaultPrivilegeStatements.Deletes...)
-	statements = append(statements, defaultPrivilegeStatements.Alters...)
-	statements = append(statements, defaultPrivilegeStatements.Adds...)
+	statements = append(statements, otherDefaultPrivilegeStatements...)
 	statements = append(statements, extensionStatements.Adds...)
 	statements = append(statements, extensionStatements.Alters...)
 	statements = append(statements, enumStatements.Adds...)
@@ -1270,12 +1256,7 @@ type tableSQLVertexGenerator struct {
 	// droppedRelationsByName holds every table, view and materialized view the plan drops,
 	// re-created ones included: the relations whose delete vertex actually runs a DROP.
 	droppedRelationsByName map[string]bool
-	// defaultPrivileges are the new schema's default privileges; they are part of the ACL a
-	// newly created table comes out of CREATE with.
-	defaultPrivileges []schema.DefaultPrivilege
-	// applyingRole is the role the plan runs as; a default privilege scoped to another role
-	// does not affect a table the plan creates.
-	applyingRole string
+	startingPrivileges     startingPrivileges
 	// serverVersionNum is the version of the server the plan runs on.
 	serverVersionNum int
 	// addedFunctionNames holds the names of the functions the plan creates, including functions
@@ -1387,11 +1368,8 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 		stmts = append(stmts, stripMigrationHazards(forceRLSForTable(table))...)
 	}
 
-	privilegeStmts, err := exactPrivilegeStatements(
-		newPrivilegeSQLVertexGenerator(table.SchemaQualifiedName),
-		table.Privileges,
-		createTimePrivileges(t.defaultPrivileges, t.applyingRole, "TABLES", table.SchemaName),
-	)
+	privilegeStmts, err := t.startingPrivileges.statementsToReach(table.Privileges, newPrivilegeSQLVertexGenerator(table.SchemaQualifiedName),
+		createdObject{objectType: "TABLES", schemaName: table.SchemaName, owner: table.Owner})
 	if err != nil {
 		return nil, fmt.Errorf("generating table privilege statements: %w", err)
 	}
@@ -3487,12 +3465,7 @@ func (f *foreignKeyConstraintSQLVertexGenerator) GetDeleteDependencies(con schem
 type sequenceSQLVertexGenerator struct {
 	deletedTablesByName map[string]schema.Table
 	tableDiffsByName    map[string]tableDiff
-	// defaultPrivileges are the new schema's default privileges; they are part of the ACL a
-	// newly created sequence comes out of CREATE with.
-	defaultPrivileges []schema.DefaultPrivilege
-	// applyingRole is the role the plan runs as; a default privilege scoped to another role
-	// does not affect a sequence the plan creates.
-	applyingRole string
+	startingPrivileges  startingPrivileges
 }
 
 func (s *sequenceSQLVertexGenerator) Add(seq schema.Sequence) ([]Statement, error) {
@@ -3512,14 +3485,10 @@ func (s *sequenceSQLVertexGenerator) Add(seq schema.Sequence) ([]Statement, erro
 }
 
 // createPrivilegeStatements plans the privileges a newly created sequence comes out of CREATE
-// with. A sequence has no class default; the schema's default privileges for sequences are the
-// grants the create leaves behind.
+// with.
 func (s *sequenceSQLVertexGenerator) createPrivilegeStatements(seq schema.Sequence) ([]Statement, error) {
-	privilegeStmts, err := exactPrivilegeStatements(
-		newPrivilegeSQLVertexGenerator(seq.SchemaQualifiedName),
-		seq.Privileges,
-		createTimePrivileges(s.defaultPrivileges, s.applyingRole, "SEQUENCES", seq.SchemaName),
-	)
+	privilegeStmts, err := s.startingPrivileges.statementsToReach(seq.Privileges, newPrivilegeSQLVertexGenerator(seq.SchemaQualifiedName),
+		createdObject{objectType: "SEQUENCES", schemaName: seq.SchemaName, owner: seq.RoleOwner})
 	if err != nil {
 		return nil, fmt.Errorf("generating sequence privilege statements: %w", err)
 	}

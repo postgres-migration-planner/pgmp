@@ -274,15 +274,15 @@ var (
 			-- Validate default privileges of filtered schemas are filtered out
 			ALTER DEFAULT PRIVILEGES IN SCHEMA schema_filtered_1
 				GRANT SELECT ON TABLES TO some_role_1;
-			-- Validate database-wide default privileges are out of scope
 			ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO some_role_1;
+			ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
 
 			-- Add column privileges to test they are fetched correctly
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
 			GRANT UPDATE (content) ON schema_2.foo TO some_role_2 WITH GRANT OPTION;
 		`},
-			expectedHash:           "72872081e6e9ae92",
-			expectedHashBeforePG15: "b6e6d85639afacf",
+			expectedHash:           "fc882a2d3c74f733",
+			expectedHashBeforePG15: "bfbbe25308661238",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -290,9 +290,13 @@ var (
 					postgresOwnedSchema("schema_2"),
 				},
 				DefaultPrivileges: []DefaultPrivilege{
-					{TargetRole: "postgres", SchemaName: "schema_1", ObjectType: "SEQUENCES", Grantee: "some_role_2", Privilege: "USAGE", IsGrantable: true},
-					{TargetRole: "postgres", SchemaName: "schema_1", ObjectType: "TABLES", Grantee: "some_role_1", Privilege: "SELECT"},
-					{TargetRole: "postgres", SchemaName: "schema_2", ObjectType: "FUNCTIONS", Grantee: "", Privilege: "EXECUTE"},
+					{TargetRole: "postgres", SchemaName: "schema_1", ObjectType: "SEQUENCES", Grantee: "some_role_2", Privilege: "USAGE", Effect: DefaultPrivilegeGrantedWithGrantOption},
+					{TargetRole: "postgres", SchemaName: "schema_1", ObjectType: "TABLES", Grantee: "some_role_1", Privilege: "SELECT", Effect: DefaultPrivilegeGranted},
+					{TargetRole: "postgres", SchemaName: "schema_2", ObjectType: "FUNCTIONS", Grantee: "", Privilege: "EXECUTE", Effect: DefaultPrivilegeGranted},
+				},
+				DefaultPrivilegesOutsideFilter: []DefaultPrivilege{
+					{TargetRole: "postgres", ObjectType: "TABLES", Grantee: "some_role_1", Privilege: "SELECT", Effect: DefaultPrivilegeGranted},
+					{TargetRole: "postgres", ObjectType: "FUNCTIONS", Grantee: "", Privilege: "EXECUTE", Effect: DefaultPrivilegeTakenAway},
 				},
 				Extensions: []Extension{
 					{
@@ -300,16 +304,36 @@ var (
 							SchemaName:  "schema_1",
 							EscapedName: EscapeIdentifier("pg_trgm"),
 						},
-						Version:     "1.6",
-						Description: "text similarity measurement and index searching based on trigrams",
+						Version:                   "1.6",
+						Description:               "text similarity measurement and index searching based on trigrams",
+						PrecedesDefaultPrivileges: true,
 					},
 					{
 						SchemaQualifiedName: SchemaQualifiedName{
 							SchemaName:  "public",
 							EscapedName: EscapeIdentifier("pg_stat_statements"),
 						},
-						Version:     "1.9",
-						Description: "track planning and execution statistics of all SQL statements executed",
+						Version:                   "1.9",
+						Description:               "track planning and execution statistics of all SQL statements executed",
+						PrecedesDefaultPrivileges: true,
+					},
+				},
+				UnmodelledObjects: []UnmodelledObject{
+					{
+						Name:            `privileges of function public.pg_stat_statements_reset(pg_catalog.oid,pg_catalog.oid,bigint) of extension "pg_stat_statements"`,
+						Definition:      `{"definition": {"privileges": [["PUBLIC", "EXECUTE", false, false]]}}`,
+						PartOf:          &ObjectReference{Kind: ObjectReferenceKindExtension, Name: SchemaQualifiedName{SchemaName: "public", EscapedName: `"pg_stat_statements"`}},
+						ComesWithPartOf: true,
+					},
+					{
+						Name:       `privileges of view public.pg_stat_statements of extension "pg_stat_statements"`,
+						Definition: `{"definition": {"privileges": [["PUBLIC", "SELECT", false, true]]}}`,
+						PartOf:     &ObjectReference{Kind: ObjectReferenceKindExtension, Name: SchemaQualifiedName{SchemaName: "public", EscapedName: `"pg_stat_statements"`}},
+					},
+					{
+						Name:       `privileges of view public.pg_stat_statements_info of extension "pg_stat_statements"`,
+						Definition: `{"definition": {"privileges": [["PUBLIC", "SELECT", false, true]]}}`,
+						PartOf:     &ObjectReference{Kind: ObjectReferenceKindExtension, Name: SchemaQualifiedName{SchemaName: "public", EscapedName: `"pg_stat_statements"`}},
 					},
 				},
 				Enums: []Enum{

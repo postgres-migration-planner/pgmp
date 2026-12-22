@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -67,23 +68,26 @@ type Schema struct {
 	// ServerVersionNum is the version of the server the schema was read from (`server_version_num`):
 	// it decides which statements a plan may use. It describes the server, not the schema, so it is
 	// left out of the schema hash.
-	ServerVersionNum      int `hash:"ignore"`
-	NamedSchemas          []NamedSchema
-	DefaultPrivileges     []DefaultPrivilege
-	Extensions            []Extension
-	Enums                 []Enum
-	CompositeTypes        []CompositeType
-	Domains               []Domain
-	Tables                []Table
-	Indexes               []Index
-	ExtendedStatistics    []ExtendedStatistics
-	ForeignKeyConstraints []ForeignKeyConstraint
-	Sequences             []Sequence
-	Functions             []Function
-	Procedures            []Procedure
-	Triggers              []Trigger
-	Views                 []View
-	MaterializedViews     []MaterializedView
+	ServerVersionNum  int `hash:"ignore"`
+	NamedSchemas      []NamedSchema
+	DefaultPrivileges []DefaultPrivilege
+	// DefaultPrivilegesOutsideFilter are the database-wide default privileges when the read is limited
+	// to given schemas: a plan does not change them, and a new object starts from them all the same.
+	DefaultPrivilegesOutsideFilter []DefaultPrivilege `hash:"ignore"`
+	Extensions                     []Extension
+	Enums                          []Enum
+	CompositeTypes                 []CompositeType
+	Domains                        []Domain
+	Tables                         []Table
+	Indexes                        []Index
+	ExtendedStatistics             []ExtendedStatistics
+	ForeignKeyConstraints          []ForeignKeyConstraint
+	Sequences                      []Sequence
+	Functions                      []Function
+	Procedures                     []Procedure
+	Triggers                       []Trigger
+	Views                          []View
+	MaterializedViews              []MaterializedView
 	// UnmodelledObjects is everything read from the database that no other field holds.
 	UnmodelledObjects []UnmodelledObject
 }
@@ -98,6 +102,7 @@ func (s Schema) Normalize() Schema {
 	}
 	s.NamedSchemas = normNamedSchemas
 	s.DefaultPrivileges = sortSchemaObjectsByName(s.DefaultPrivileges)
+	s.DefaultPrivilegesOutsideFilter = sortSchemaObjectsByName(s.DefaultPrivilegesOutsideFilter)
 	s.Extensions = sortSchemaObjectsByName(s.Extensions)
 	for i := range s.Enums {
 		s.Enums[i].Privileges = sortSchemaObjectsByName(s.Enums[i].Privileges)
@@ -346,25 +351,32 @@ func (p SchemaPrivilege) GetName() string {
 	return fmt.Sprintf("%s:%s", grantee, p.Privilege)
 }
 
-// DefaultPrivilege is one privilege of an `ALTER DEFAULT PRIVILEGES ... IN SCHEMA ...` rule,
-// i.e. one aclitem of one schema-scoped `pg_default_acl` row.
-//
-// Database-wide default privileges (`ALTER DEFAULT PRIVILEGES` without `IN SCHEMA`) are out of
-// scope: they are not attached to any schema, so a schema-scoped declarative source cannot
-// express them.
+// DefaultPrivilegeEffect is what a default privilege does to the privileges a new object starts with.
+type DefaultPrivilegeEffect string
+
+const (
+	DefaultPrivilegeGranted                DefaultPrivilegeEffect = "granted"
+	DefaultPrivilegeGrantedWithGrantOption DefaultPrivilegeEffect = "granted with grant option"
+	// DefaultPrivilegeTakenAway is a privilege PostgreSQL gives by default and a database-wide rule
+	// does not, such as EXECUTE of PUBLIC on a function. A rule of a schema cannot take one away.
+	DefaultPrivilegeTakenAway DefaultPrivilegeEffect = "taken away"
+)
+
+// DefaultPrivilege is one privilege of an `ALTER DEFAULT PRIVILEGES` rule. A rule of a schema adds
+// grants. A database-wide rule replaces what PostgreSQL gives by default, and each privilege is one
+// difference between the two.
 type DefaultPrivilege struct {
 	// TargetRole is the role whose newly created objects the rule applies to (`FOR ROLE`).
 	TargetRole string
-	// SchemaName is the schema the rule is scoped to (`IN SCHEMA`).
+	// SchemaName is the schema the rule is scoped to (`IN SCHEMA`). Empty means database-wide.
 	SchemaName string
-	// ObjectType is the object class the rule applies to: TABLES, SEQUENCES, FUNCTIONS or TYPES.
+	// ObjectType is the object class the rule applies to (see defaultACLObjectTypes).
 	ObjectType string
 	// Grantee is the role that receives the privilege. Empty string means PUBLIC.
 	Grantee string
 	// Privilege is the type of privilege, e.g. SELECT, USAGE, EXECUTE.
 	Privilege string
-	// IsGrantable indicates if the grantee can grant this privilege to others (WITH GRANT OPTION).
-	IsGrantable bool
+	Effect    DefaultPrivilegeEffect
 }
 
 func (p DefaultPrivilege) GetName() string {
@@ -382,6 +394,8 @@ var defaultACLObjectTypes = map[string]string{
 	"S": "SEQUENCES",
 	"f": "FUNCTIONS",
 	"T": "TYPES",
+	"n": "SCHEMAS",
+	"L": "LARGE OBJECTS",
 }
 
 type Extension struct {
@@ -389,6 +403,10 @@ type Extension struct {
 	Version string
 	// Description is the comment attached to the extension (pg_description). Empty means no comment.
 	Description string
+	// PrecedesDefaultPrivileges is whether an object of the extension has what PostgreSQL gives a new one
+	// where the default privileges of the database give something else: the extension was created before
+	// them, or the privilege was changed by hand.
+	PrecedesDefaultPrivileges bool `hash:"ignore"`
 }
 
 type Enum struct {
@@ -1302,7 +1320,7 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		return Schema{}, fmt.Errorf("starting named schemas future: %w", err)
 	}
 
-	defaultPrivilegesFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() ([]DefaultPrivilege, error) {
+	defaultPrivilegesFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() (fetchedDefaultPrivileges, error) {
 		return s.fetchDefaultPrivileges(ctx)
 	})
 	if err != nil {
@@ -1377,7 +1395,7 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		return Schema{}, fmt.Errorf("starting extended statistics future: %w", err)
 	}
 
-	unmodelledObjectsFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() ([]UnmodelledObject, error) {
+	unmodelledObjectsFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() (fetchedUnmodelledObjects, error) {
 		return s.fetchUnmodelledObjects(ctx)
 	})
 	if err != nil {
@@ -1478,9 +1496,13 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		return Schema{}, fmt.Errorf("getting extended statistics: %w", err)
 	}
 
-	unmodelledObjects, err := unmodelledObjectsFuture.Get(ctx)
+	unmodelled, err := unmodelledObjectsFuture.Get(ctx)
 	if err != nil {
 		return Schema{}, fmt.Errorf("getting unmodelled objects: %w", err)
+	}
+	for i := range extensions {
+		extensions[i].PrecedesDefaultPrivileges = slices.Contains(unmodelled.extensionsBeforeDefaultPrivileges,
+			ObjectReference{Kind: ObjectReferenceKindExtension, Name: extensions[i].SchemaQualifiedName})
 	}
 
 	fkCons, err := fkConsFuture.Get(ctx)
@@ -1529,10 +1551,13 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 	}
 
 	return Schema{
-		ApplyingRole:          applyingRole,
-		ServerVersionNum:      int(serverVersionNum),
-		NamedSchemas:          schemas,
-		DefaultPrivileges:     defaultPrivileges,
+		ApplyingRole:      applyingRole,
+		ServerVersionNum:  int(serverVersionNum),
+		NamedSchemas:      schemas,
+		DefaultPrivileges: defaultPrivileges.planned,
+
+		DefaultPrivilegesOutsideFilter: defaultPrivileges.outsideFilter,
+
 		Extensions:            extensions,
 		Enums:                 enums,
 		CompositeTypes:        compositeTypes,
@@ -1547,49 +1572,49 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		Triggers:              triggers,
 		Views:                 views,
 		MaterializedViews:     materializedViews,
-		UnmodelledObjects:     unmodelledObjects,
+		UnmodelledObjects:     unmodelled.objects,
 	}, nil
 }
 
-func (s *schemaFetcher) fetchDefaultPrivileges(ctx context.Context) ([]DefaultPrivilege, error) {
+type fetchedDefaultPrivileges struct {
+	planned, outsideFilter []DefaultPrivilege
+}
+
+func (s *schemaFetcher) fetchDefaultPrivileges(ctx context.Context) (fetchedDefaultPrivileges, error) {
 	rawPrivileges, err := s.q.GetDefaultPrivileges(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("GetDefaultPrivileges: %w", err)
+		return fetchedDefaultPrivileges{}, fmt.Errorf("GetDefaultPrivileges: %w", err)
 	}
 
-	var privileges []DefaultPrivilege
+	var privileges fetchedDefaultPrivileges
 	for _, rawPrivilege := range rawPrivileges {
 		objectType, ok := defaultACLObjectTypes[rawPrivilege.ObjectType]
 		if !ok {
-			return nil, fmt.Errorf("unknown pg_default_acl object type %q", rawPrivilege.ObjectType)
+			return fetchedDefaultPrivileges{}, fmt.Errorf("unknown pg_default_acl object type %q", rawPrivilege.ObjectType)
 		}
 
-		// sqlc types ACLEXPLODE's is_grantable as interface{}.
-		isGrantable := false
-		if b, ok := rawPrivilege.IsGrantable.(bool); ok {
-			isGrantable = b
+		privilege := DefaultPrivilege{
+			TargetRole: rawPrivilege.TargetRole,
+			SchemaName: rawPrivilege.SchemaName,
+			ObjectType: objectType,
+			Grantee:    rawPrivilege.Grantee,
+			Privilege:  rawPrivilege.Privilege,
+			Effect:     DefaultPrivilegeGranted,
+		}
+		switch {
+		case rawPrivilege.IsTakenAway:
+			privilege.Effect = DefaultPrivilegeTakenAway
+		case rawPrivilege.IsGrantable:
+			privilege.Effect = DefaultPrivilegeGrantedWithGrantOption
 		}
 
-		privileges = append(privileges, DefaultPrivilege{
-			TargetRole:  rawPrivilege.TargetRole,
-			SchemaName:  rawPrivilege.SchemaName,
-			ObjectType:  objectType,
-			Grantee:     rawPrivilege.Grantee,
-			Privilege:   rawPrivilege.Privilege,
-			IsGrantable: isGrantable,
-		})
+		switch {
+		case s.nameFilter(SchemaQualifiedName{SchemaName: privilege.SchemaName, EscapedName: EscapeIdentifier(privilege.SchemaName)}):
+			privileges.planned = append(privileges.planned, privilege)
+		case privilege.SchemaName == "":
+			privileges.outsideFilter = append(privileges.outsideFilter, privilege)
+		}
 	}
-
-	privileges = filterSliceByName(
-		privileges,
-		func(p DefaultPrivilege) SchemaQualifiedName {
-			return SchemaQualifiedName{
-				SchemaName:  p.SchemaName,
-				EscapedName: EscapeIdentifier(p.SchemaName),
-			}
-		},
-		s.nameFilter,
-	)
 
 	return privileges, nil
 }

@@ -59,12 +59,12 @@ from being validated. See
 **Other**
 
 - Privileges revoked from an object's own owner.
-- Privileges changed on what PostgreSQL ships in `pg_catalog` or an extension
-  brings, such as `REVOKE EXECUTE ON FUNCTION pg_catalog.pg_sleep(float8) FROM
-  PUBLIC`. They are compared with the ones PostgreSQL or the extension gave
-  (`pg_init_privs`).
-- Database-wide default privileges (`ALTER DEFAULT PRIVILEGES` without
-  `IN SCHEMA`).
+- Privileges changed on what PostgreSQL ships in `pg_catalog`, such as `REVOKE
+  EXECUTE ON FUNCTION pg_catalog.pg_sleep(float8) FROM PUBLIC`. They are compared
+  with the ones PostgreSQL gave (`pg_init_privs`).
+- Privileges of an extension's objects, whether its script, the default privileges
+  or a statement of yours gave them. When a plan creates the extension, the ones
+  that its script and the default privileges are sure to give come with it.
 - Publications, and the tables and schemas in them.
 - Event triggers.
 - Foreign-data wrappers, foreign servers and user mappings. Their options can
@@ -74,7 +74,7 @@ from being validated. See
 - Security labels, and `DEPENDS ON EXTENSION`.
 
 An object that belongs to an extension is the extension's and is not reported,
-except for changed privileges on it.
+except for its privileges.
 
 ### When a plan reaches one of these through another object
 
@@ -97,8 +97,8 @@ except for changed privileges on it.
 A schema with a publication, an event trigger or anything else of the list above
 is planned from an empty database in two steps:
 
-1. Add by hand what needs nothing of the schema, such as an empty publication or
-   database-wide default privileges. Leave the rest out of the target.
+1. Add by hand what needs nothing of the schema, such as an empty publication.
+   Leave the rest out of the target.
 2. Apply the plan. Then add the rest by hand, put it back in the target and plan
    again. The plan is empty when nothing is missing.
 
@@ -122,9 +122,9 @@ see
 ### Limiting what is read
 
 `--exclude-schema` leaves out what belongs to a schema. Publications, event
-triggers, casts, languages, foreign servers, database-wide default privileges
-and privileges on what PostgreSQL ships belong to no schema; they are left out
-when the plan is limited with `--include-schema`.
+triggers, casts, languages, foreign servers and privileges on what PostgreSQL
+ships belong to no schema; they are left out when the plan is limited with
+`--include-schema`.
 
 ## Not compared
 
