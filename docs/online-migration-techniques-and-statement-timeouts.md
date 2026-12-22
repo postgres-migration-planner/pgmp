@@ -18,22 +18,62 @@ temporary name, the new one is built concurrently under the old name, and only
 then is the old one dropped. Queries that use the index always have an index
 behind them, even while the new one is being built.
 
-The exception is a unique index or constraint that reads a column whose values
-the plan changes, by a new type, a new collation or a new generation
-expression. It is dropped before the change, and a replaced one is missing until
-the new one is built: queries do without it, and nothing enforces uniqueness in
-between. PostgreSQL rebuilds the indexes of such a column in the statement that
-changes it, and two rows whose new values are equal would fail the old index.
-An index reads its key and included columns and every column its predicate or
-its expressions name.
+**An old index that new values can break goes first.** PostgreSQL rebuilds an
+index in the statement that changes the values of a column it reads: a new type,
+a new collation or a new generation expression. On rows, the old index can refuse
+the new values, and that statement fails. So a dropped or replaced index goes
+before the change when:
+
+- it is unique, or belongs to an `EXCLUDE` constraint, and the change can make
+  two different values equal (`numeric` to `integer`, a shorter `varchar`, a new
+  generation expression);
+- its expression or predicate reads the column, and it is not unique or the
+  change can make different values equal.
+
+A replaced one is then missing until the new one is built. When it enforced
+uniqueness, nothing does so in between, and its drop carries a `CORRECTNESS`
+hazard. If the change itself fails, for example by its statement timeout, the
+table stays without the index; plan again to continue.
+
+It stays, and is replaced online, when nothing can go wrong:
+
+- the change keeps different values different: a longer `varchar`, `text`, a
+  wider integer, `numeric` with at least as many decimals, another collation that
+  PostgreSQL ships;
+- the index only includes the column (`INCLUDE`), or is not unique and has the
+  column as a plain key.
+
+**When the plan cannot tell, a unique index stays.** That is a cast from or to a
+type that is not PostgreSQL's own, a collation of your own, or a cast that keeps
+values different under an expression, a predicate or an `EXCLUDE` constraint. The
+type change then carries a `CORRECTNESS` hazard that names the index. If the
+index refuses the new values, the statement fails and changes nothing. Dropping
+the index first would let duplicate rows in instead. When you know that values
+become equal, drop the index by hand before you plan. A primary key goes first in
+any case.
 
 **Prioritized index builds.** Building new indexes comes before dropping old
-ones, with the exception above and that of an index that reads a column the plan
-drops: it is dropped before the column.
+ones, except an old index that new values can break, and an index that reads a
+column the plan drops: it is dropped before the column.
 
 **Primary keys and unique constraints.** The unique index is built
 concurrently first. The constraint is then attached to it
 (`ADD CONSTRAINT … USING INDEX`), which is quick.
+
+**`EXCLUDE` constraints, and keys `WITHOUT OVERLAPS`, have no online way.**
+PostgreSQL can neither attach one to an index built before nor add it `NOT
+VALID`. `ADD CONSTRAINT` locks the table while the index is built and every row
+is checked, and carries an `ACQUIRES_ACCESS_EXCLUSIVE_LOCK` hazard. Its statement
+timeout is the usual 3 seconds, so on a large table it fails instead of holding
+the lock; raise it with `--statement-timeout-modifier`. A changed constraint is
+added under its name before the old one is dropped, so the table is never without
+one, unless the old one has to go first: it is a primary key, it reads a column
+the plan drops, or new values can break it.
+
+**The replica identity moves before its old index goes.** When it moves to
+another index, or its index is replaced, the new index is built first, then
+becomes the replica identity, and only then is the old one dropped. The exception
+is an index that has to go before the table changes, such as a primary key.
 
 **Online constraints.** Check constraints and foreign keys are added as
 `NOT VALID` and then validated (`VALIDATE CONSTRAINT`), which takes a weaker

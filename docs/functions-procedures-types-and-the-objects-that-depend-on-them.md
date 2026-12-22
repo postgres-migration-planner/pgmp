@@ -31,7 +31,7 @@ re-creates dependents around a change that cannot be made in place.
 When a function has to be dropped and created again, these objects that call
 it are re-created around it, with their grants, owners, comments and other
 state: views, materialized views, SQL-standard function bodies, policies,
-column defaults and triggers. Four kinds are not, and the plan is refused
+column defaults, triggers and extended statistics. Four kinds are not, and the plan is refused
 instead; see
 [Migrations the tool refuses](migrations-the-tool-refuses-and-the-limits-of-ordering-and-re-creation.md).
 

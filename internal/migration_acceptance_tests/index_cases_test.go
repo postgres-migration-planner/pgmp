@@ -711,6 +711,7 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeIndexDropped,
 			diff.MigrationHazardTypeIndexBuild,
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeCorrectness,
 		},
 	},
 	{
@@ -1030,6 +1031,166 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
 			diff.MigrationHazardTypeIndexBuild,
 			diff.MigrationHazardTypeIndexDropped,
+		},
+	},
+	{
+		name: "Replace a unique index of a varchar column that gets longer",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, code VARCHAR(10));
+            CREATE UNIQUE INDEX foobar_key ON foobar (code);
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, code VARCHAR(20));
+            CREATE UNIQUE INDEX foobar_key ON foobar (code) INCLUDE (id);
+		`},
+		expectedPlanDDL: []string{
+			`ALTER INDEX "public"."foobar_key" RENAME TO "pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw"`,
+			`ALTER TABLE "public"."foobar" ALTER COLUMN "code" SET DATA TYPE character varying(20) COLLATE "pg_catalog"."default" using "code"::character varying(20)`,
+			`ANALYZE "public"."foobar" ("code")`,
+			`CREATE UNIQUE INDEX CONCURRENTLY foobar_key ON public.foobar USING btree (code) INCLUDE (id)`,
+			`DROP INDEX CONCURRENTLY "public"."pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw"`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeIndexBuild,
+			diff.MigrationHazardTypeIndexDropped,
+		},
+	},
+	{
+		name: "Replace a unique index of an integer column that gets wider",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, amount INT);
+            CREATE UNIQUE INDEX foobar_key ON foobar (amount);
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, amount BIGINT);
+            CREATE UNIQUE INDEX foobar_key ON foobar (amount) INCLUDE (id);
+		`},
+		expectedPlanDDL: []string{
+			`ALTER INDEX "public"."foobar_key" RENAME TO "pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw"`,
+			`ALTER TABLE "public"."foobar" ALTER COLUMN "amount" SET DATA TYPE bigint using "amount"::bigint`,
+			`ANALYZE "public"."foobar" ("amount")`,
+			`CREATE UNIQUE INDEX CONCURRENTLY foobar_key ON public.foobar USING btree (amount) INCLUDE (id)`,
+			`DROP INDEX CONCURRENTLY "public"."pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw"`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeIndexBuild,
+			diff.MigrationHazardTypeIndexDropped,
+		},
+	},
+	{
+		name: "Replace a unique index that only includes a column whose values change",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, amount NUMERIC);
+            CREATE UNIQUE INDEX foobar_key ON foobar (id) INCLUDE (amount);
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, amount INT);
+            CREATE UNIQUE INDEX foobar_key ON foobar (id);
+		`},
+		expectedPlanDDL: []string{
+			`ALTER INDEX "public"."foobar_key" RENAME TO "pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw"`,
+			`ALTER TABLE "public"."foobar" ALTER COLUMN "amount" SET DATA TYPE integer using "amount"::integer`,
+			`ANALYZE "public"."foobar" ("amount")`,
+			`CREATE UNIQUE INDEX CONCURRENTLY foobar_key ON public.foobar USING btree (id)`,
+			`DROP INDEX CONCURRENTLY "public"."pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw"`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeIndexBuild,
+			diff.MigrationHazardTypeIndexDropped,
+		},
+	},
+	{
+		name: "Name the time without uniqueness when a replaced unique index goes first",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, amount NUMERIC);
+            CREATE UNIQUE INDEX foobar_key ON foobar (amount);
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, amount INT);
+            CREATE UNIQUE INDEX foobar_key ON foobar (amount) INCLUDE (id);
+		`},
+		expectedPlanDDL: []string{
+			`ALTER INDEX "public"."foobar_key" RENAME TO "pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw"`,
+			`DROP INDEX CONCURRENTLY "public"."pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw"`,
+			`ALTER TABLE "public"."foobar" ALTER COLUMN "amount" SET DATA TYPE integer using "amount"::integer`,
+			`ANALYZE "public"."foobar" ("amount")`,
+			`CREATE UNIQUE INDEX CONCURRENTLY foobar_key ON public.foobar USING btree (amount) INCLUDE (id)`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeIndexBuild,
+			diff.MigrationHazardTypeIndexDropped,
+			diff.MigrationHazardTypeCorrectness,
+		},
+	},
+	{
+		name: "Name the time without uniqueness when a primary key whose values change is replaced",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT NOT NULL, amount NUMERIC, CONSTRAINT foobar_key PRIMARY KEY (amount));
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT NOT NULL, amount INT NOT NULL, CONSTRAINT foobar_key PRIMARY KEY (amount, id));
+		`},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeIndexBuild,
+			diff.MigrationHazardTypeIndexDropped,
+			diff.MigrationHazardTypeCorrectness,
+		},
+	},
+	{
+		name: "Drop a unique index of a column whose values change",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, amount NUMERIC);
+            CREATE UNIQUE INDEX foobar_key ON foobar (amount);
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, amount INT);
+		`},
+		expectedPlanDDL: []string{
+			`DROP INDEX CONCURRENTLY "public"."foobar_key"`,
+			`ALTER TABLE "public"."foobar" ALTER COLUMN "amount" SET DATA TYPE integer using "amount"::integer`,
+			`ANALYZE "public"."foobar" ("amount")`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeIndexDropped,
+		},
+	},
+	{
+		name: "Keep a unique index and name the risk when the plan cannot tell what a cast does",
+		oldSchemaDDL: []string{`
+            CREATE TYPE mood AS ENUM ('sad', 'happy');
+            CREATE TABLE foobar(id INT, code mood);
+            CREATE UNIQUE INDEX foobar_key ON foobar (code);
+		`},
+		newSchemaDDL: []string{`
+            CREATE TYPE mood AS ENUM ('sad', 'happy');
+            CREATE TABLE foobar(id INT, code TEXT);
+            CREATE UNIQUE INDEX foobar_key ON foobar (code) INCLUDE (id);
+		`},
+		expectedPlanDDL: []string{
+			`ALTER INDEX "public"."foobar_key" RENAME TO "pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw"`,
+			`ALTER TABLE "public"."foobar" ALTER COLUMN "code" SET DATA TYPE text COLLATE "pg_catalog"."default" using "code"::text`,
+			`ANALYZE "public"."foobar" ("code")`,
+			`CREATE UNIQUE INDEX CONCURRENTLY foobar_key ON public.foobar USING btree (code) INCLUDE (id)`,
+			`DROP INDEX CONCURRENTLY "public"."pgmp_tmpidx_foobar_key_EBESExQVRheYGRobHB0eHw"`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeIndexBuild,
+			diff.MigrationHazardTypeIndexDropped,
+			diff.MigrationHazardTypeCorrectness,
 		},
 	},
 	{

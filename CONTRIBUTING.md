@@ -53,8 +53,12 @@ before the work is done.
 3. Read it in `internal/schema`, with tests.
 4. Add the diff in `buildSchemaDiff` (`pkg/diff/sql_generator.go`).
 5. Generate its SQL in `pkg/diff`.
-6. Add acceptance tests.
-7. Say in `docs/` what it does and what it refuses.
+6. Take it out of the `GetUnmodelledObjects` query, which names what the model
+   does not hold so that a plan refuses to change it. That query is for objects
+   without a generator. A property that one `ALTER` statement sets belongs to the
+   model of its object and is planned from there; do not add one to the query.
+7. Add acceptance tests.
+8. Say in `docs/` what it does and what it refuses.
 
 ## The documentation site
 

@@ -73,6 +73,7 @@ var typePrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedPlanDDL: []string{
 			`CREATE DOMAIN "public"."foo" AS integer`,
+			`ALTER DOMAIN "public"."foo" OWNER TO "postgres"`,
 			`GRANT USAGE ON DOMAIN "public"."foo" TO "app_user"`,
 		},
 	},
@@ -194,6 +195,7 @@ var typePrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		expectedPlanDDL: []string{
 			`DROP DOMAIN "public"."foo"`,
 			`CREATE DOMAIN "public"."foo" AS bigint`,
+			`ALTER DOMAIN "public"."foo" OWNER TO "postgres"`,
 			`GRANT USAGE ON DOMAIN "public"."foo" TO "app_user"`,
 		},
 	},

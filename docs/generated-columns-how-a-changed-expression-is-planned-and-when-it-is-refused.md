@@ -28,8 +28,9 @@ locked. The change of a virtual `NOT NULL` column carries it too, because
 PostgreSQL reads every row to check the new expression. A nullable virtual
 column changes without a hazard.
 
-A unique index that reads the column and that the plan drops or replaces is
-dropped before the change; see "Online index replacement" in
+A dropped or replaced index that is unique, or whose expression or predicate
+reads the column, is dropped before the change; see "An old index that new values
+can break goes first" in
 [Online migration techniques](online-migration-techniques-and-statement-timeouts.md#techniques).
 
 ## When the plan is refused

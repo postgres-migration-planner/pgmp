@@ -92,6 +92,7 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			"COMMENT ON TYPE \"public\".\"pair\" IS 'pair of values'",
 			"COMMENT ON COLUMN \"public\".\"pair\".\"a\" IS 'the first value'",
 			"COMMENT ON COLUMN \"public\".\"pair\".\"b\" IS 'the second value''s label'",
+			`ALTER TYPE "public"."pair" OWNER TO "postgres"`,
 		},
 	},
 	{
@@ -207,10 +208,12 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 	"metric_code" text COLLATE "pg_catalog"."default",
 	"round_id" bigint
 )`,
+			`ALTER TYPE "casino_wager_stats"."peak_candidate_row" OWNER TO "postgres"`,
 			`CREATE TYPE "casino_wager_stats"."peak_source_row" AS (
 	"id" bigint,
 	"round_id" bigint
 )`,
+			`ALTER TYPE "casino_wager_stats"."peak_source_row" OWNER TO "postgres"`,
 			"SET check_function_bodies = off",
 			"CREATE OR REPLACE FUNCTION casino_wager_stats.project_peak_candidates(p_peak_sources casino_wager_stats.peak_source_row[])\n RETURNS SETOF casino_wager_stats.peak_candidate_row\n LANGUAGE sql\n STABLE\nAS $function$SELECT 'payout'::text AS metric_code, source$.round_id FROM pg_catalog.unnest(p_peak_sources) AS source$$function$\n",
 			`ALTER FUNCTION "casino_wager_stats"."project_peak_candidates"(p_peak_sources casino_wager_stats.peak_source_row[]) OWNER TO "postgres"`,

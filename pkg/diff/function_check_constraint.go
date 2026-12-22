@@ -31,7 +31,7 @@ type checkConstraintReplacement struct {
 //
 // A changed constraint is changed whole, its DROP immediately followed by its ADD, so the table is
 // not left without it while other statements run. Exception: a constraint whose old expression calls
-// a function the plan drops, or reads a column whose values the plan changes (valueChangedColumnNames),
+// a function the plan drops, or reads a column whose values the plan changes (columnValueChanges),
 // is dropped before that, and its ADD follows on its own.
 type tableCheckConstraintChanges struct {
 	// own are changed among the table's own statements.
@@ -45,9 +45,12 @@ type tableCheckConstraintChanges struct {
 }
 
 func buildTableCheckConstraintChanges(diff tableDiff, droppedFunctions map[string]bool) tableCheckConstraintChanges {
-	valueChangedColumns := valueChangedColumnNames(diff)
+	valueChanges := columnValueChanges(diff)
 	readsValueChangedColumn := func(con schema.CheckConstraint) bool {
-		return slices.ContainsFunc(con.KeyColumns, func(column string) bool { return valueChangedColumns[column] })
+		return slices.ContainsFunc(con.KeyColumns, func(column string) bool {
+			_, changes := valueChanges[column]
+			return changes
+		})
 	}
 	addedByName := buildSchemaObjByNameMap(diff.checkConstraintDiff.adds)
 

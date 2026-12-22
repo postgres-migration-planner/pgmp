@@ -491,7 +491,9 @@ var domainAcceptanceTestCases = []acceptanceTestCase{
 		// The domain must exist before the composite type that is typed with it.
 		expectedPlanDDL: []string{
 			`CREATE DOMAIN "public"."purpose_code" AS text`,
+			`ALTER DOMAIN "public"."purpose_code" OWNER TO "postgres"`,
 			"CREATE TYPE \"public\".\"outbound_call\" AS (\n\t\"purpose_code\" purpose_code COLLATE \"pg_catalog\".\"default\",\n\t\"attempt_no\" smallint\n)",
+			`ALTER TYPE "public"."outbound_call" OWNER TO "postgres"`,
 		},
 	},
 	{
@@ -569,7 +571,9 @@ var domainAcceptanceTestCases = []acceptanceTestCase{
 			`DROP TYPE "public"."outbound_call"`,
 			`DROP DOMAIN "public"."purpose_code"`,
 			`CREATE DOMAIN "public"."purpose_code" AS character varying(32)`,
+			`ALTER DOMAIN "public"."purpose_code" OWNER TO "postgres"`,
 			"CREATE TYPE \"public\".\"outbound_call\" AS (\n\t\"purpose_code\" purpose_code COLLATE \"pg_catalog\".\"default\",\n\t\"attempt_no\" smallint\n)",
+			`ALTER TYPE "public"."outbound_call" OWNER TO "postgres"`,
 		},
 	},
 	{

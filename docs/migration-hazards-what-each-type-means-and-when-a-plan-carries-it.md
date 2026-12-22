@@ -6,7 +6,7 @@ refuses to run a plan that carries a hazard you did not allow.
 
 A hazard-free statement is one the tool has no warning for. That is not a
 guarantee: see
-[What a plan does not see](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md)
+[What a plan does not change](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md)
 for a rewrite the plan cannot predict.
 
 ## The twelve types
@@ -25,6 +25,8 @@ A statement locks out reads and writes for a time that grows with the data:
   expression of a virtual `NOT NULL` column);
 - adding a `NOT NULL` or a check constraint to a domain (every table that uses
   it is scanned);
+- adding an `EXCLUDE` constraint, or a primary key or unique constraint
+  `WITHOUT OVERLAPS`;
 - dropping an index without `CONCURRENTLY`.
 
 #### `ACQUIRES_SHARE_LOCK`
@@ -47,8 +49,15 @@ dropped because it becomes a view.
 
 #### `CORRECTNESS`
 
-The result may differ from what you expect without any error:
+What the statement does depends on your rows or on what else uses the database,
+and the plan cannot check that:
 
+- the drop of a unique index or constraint before the values of its columns
+  change: until the new one is built, duplicate rows are accepted and
+  `ON CONFLICT` on those columns fails;
+- a type change under a unique index that the new values might not satisfy: the
+  statement then fails and changes nothing (for both, see
+  [Online migration techniques](online-migration-techniques-and-statement-timeouts.md#techniques));
 - a change of replica identity, which changes what logical replication sends;
 - a function replaced under a check constraint that calls it, whose stored rows
   are not rechecked (see
@@ -78,8 +87,10 @@ carries it too, on the drop of the old index.
 
 #### `IMPACTS_DATABASE_PERFORMANCE`
 
-A statement that reads many rows without blocking: the `ANALYZE` that follows
-a column type, collation or stored generated expression change.
+- A statement that reads many rows without blocking: the `ANALYZE` that follows
+  a column type, collation or stored generated expression change.
+- A statement after which queries may be planned worse: dropping extended
+  statistics, also when they are created again.
 
 ### Access and other changes
 

@@ -63,3 +63,43 @@ func TestUniqueIndexOfAColumnWhoseTypeChangesOnRows(t *testing.T) {
 		})
 	}
 }
+
+// TestIndexThatFailsOnNewValuesOnRows changes 0.4 to 0. An old index that divides by the amount cannot be
+// built over that, so the test proves that it is dropped before the type changes, although it is not unique.
+func TestIndexThatFailsOnNewValuesOnRows(t *testing.T) {
+	for _, tc := range []struct{ name, old, new string }{
+		{
+			name: "a dropped index whose expression reads the column",
+			old:  `CREATE INDEX foobar_idx ON foobar ((10 / amount));`,
+		},
+		{
+			name: "a dropped index whose predicate reads the column",
+			old:  `CREATE INDEX foobar_idx ON foobar (id) WHERE 10 / amount > 1;`,
+		},
+		{
+			name: "a replaced index whose expression reads the column",
+			old:  `CREATE INDEX foobar_idx ON foobar ((10 / amount));`,
+			new:  `CREATE INDEX foobar_idx ON foobar ((10 / nullif(amount, 0)));`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			migrateRows(t,
+				[]string{`CREATE TABLE foobar(id INT, amount NUMERIC);` + tc.old, `INSERT INTO foobar VALUES (1, 0.4);`},
+				[]string{`CREATE TABLE foobar(id INT, amount INT);` + tc.new},
+			)
+		})
+	}
+}
+
+// TestExcludeConstraintOfAColumnWhoseTypeChangesOnRows is the same for a constraint whose index PostgreSQL
+// does not mark as unique.
+func TestExcludeConstraintOfAColumnWhoseTypeChangesOnRows(t *testing.T) {
+	const extension = `CREATE EXTENSION btree_gist;`
+	migrateRows(t,
+		[]string{
+			extension + `CREATE TABLE foobar(id INT, amount NUMERIC, CONSTRAINT foobar_key EXCLUDE USING gist (amount WITH =));`,
+			`INSERT INTO foobar VALUES (1, 1.1), (2, 1.2);`,
+		},
+		[]string{extension + `CREATE TABLE foobar(id INT, amount INT, CONSTRAINT foobar_key EXCLUDE USING gist (id WITH =, amount WITH =));`},
+	)
+}

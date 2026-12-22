@@ -2,10 +2,20 @@
 
 Where a migration cannot be planned safely, the tool stops with an error that
 names the object, instead of producing a plan that fails later or loses data.
-This page lists those cases. For what the plan cannot see at all, read
-[What a plan does not see](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md).
+This page lists those cases.
 
 ## Refused: no plan is produced
+
+**A change to something no statement is planned for.** The tool reads objects
+and properties it cannot create or change, such as rules, aggregates and a
+column's storage. A plan that would have to change one, or would lose one on
+the way, is refused and names each of them. What they are, when that happens and
+what to do then:
+[What a plan does not change](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md).
+
+**A check constraint that is `NOT ENFORCED`** (PostgreSQL 18), added, removed
+or changed to or from enforced. A foreign key that is `NOT ENFORCED` is
+planned.
 
 **Partitioned tables and their partitions.** A plan against a schema that
 contains a partitioned table or one of its partitions fails with
@@ -22,7 +32,7 @@ re-created (a changed result type or a removed parameter default, for
 instance). PostgreSQL refuses to drop a function while anything calls it. These
 objects are re-created around it, with their grants, owners, comments and other
 state: views, materialized views, SQL-standard function bodies, policies, column
-defaults and triggers. These four are deliberately not:
+defaults, triggers and extended statistics. These four are deliberately not:
 
 - a table check constraint,
 - a generated column,
@@ -43,14 +53,14 @@ The plan is refused, naming the column, when PostgreSQL cannot do that:
 
 - on PostgreSQL 16 and earlier;
 - for a virtual column of a table that has a check constraint before the plan;
+- for a virtual column of a table that a publication names (`FOR TABLE`; `FOR
+  ALL TABLES` and `FOR TABLES IN SCHEMA` do not prevent it);
 - when the column's type changes;
 - when a column becomes generated, stops being generated, or changes between
   stored and virtual.
 
 Re-creating the column would take every index, constraint, view, routine,
-policy and grant on it along. PostgreSQL also refuses to change a virtual column
-of a table in a publication; the plan does not see publications, so that fails
-when the plan is applied.
+policy and grant on it along.
 
 **An identity column whose sequence has a name of its own** (`SEQUENCE NAME`).
 The plan does not name the sequence, so validation fails.

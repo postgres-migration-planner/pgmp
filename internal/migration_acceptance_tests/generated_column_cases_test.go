@@ -241,6 +241,43 @@ var virtualColumnCases = []acceptanceTestCase{
 		expectedPlanErrorContains: `column "has_ended" of table "public"."foobar"`,
 	},
 	{
+		name: "Refuse to change the expression of a virtual column of a table that a publication names",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT PRIMARY KEY, bar INT GENERATED ALWAYS AS (id + 1) VIRTUAL);
+            CREATE PUBLICATION news FOR TABLE foobar;
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT PRIMARY KEY, bar INT GENERATED ALWAYS AS (id + 2) VIRTUAL);
+            CREATE PUBLICATION news FOR TABLE foobar;
+		`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `column "bar" of table "public"."foobar": PostgreSQL does not support SET EXPRESSION for a virtual column of a table that a publication names`,
+	},
+	{
+		name: "Change the expression of a virtual column of a table that is published with all tables",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT PRIMARY KEY, bar INT GENERATED ALWAYS AS (id + 1) VIRTUAL);
+            CREATE PUBLICATION news FOR ALL TABLES;
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT PRIMARY KEY, bar INT GENERATED ALWAYS AS (id + 2) VIRTUAL);
+            CREATE PUBLICATION news FOR ALL TABLES;
+		`},
+		expectedPlanDDL: []string{`ALTER TABLE "public"."foobar" ALTER COLUMN "bar" SET EXPRESSION AS ((id + 2))`},
+	},
+	{
+		name: "Change the expression of a virtual column of a table that is published with its schema",
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT PRIMARY KEY, bar INT GENERATED ALWAYS AS (id + 1) VIRTUAL);
+            CREATE PUBLICATION news FOR TABLES IN SCHEMA public;
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT PRIMARY KEY, bar INT GENERATED ALWAYS AS (id + 2) VIRTUAL);
+            CREATE PUBLICATION news FOR TABLES IN SCHEMA public;
+		`},
+		expectedPlanDDL: []string{`ALTER TABLE "public"."foobar" ALTER COLUMN "bar" SET EXPRESSION AS ((id + 2))`},
+	},
+	{
 		name:                      "Refuse to make a virtual column a stored one",
 		oldSchemaDDL:              []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id * 2) VIRTUAL);`},
 		newSchemaDDL:              []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id * 2) STORED);`},

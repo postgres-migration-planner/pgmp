@@ -281,8 +281,8 @@ var (
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
 			GRANT UPDATE (content) ON schema_2.foo TO some_role_2 WITH GRANT OPTION;
 		`},
-			expectedHash:           "74f7e663db63c747",
-			expectedHashBeforePG15: "c846aec9bf865e5f",
+			expectedHash:           "72872081e6e9ae92",
+			expectedHashBeforePG15: "b6e6d85639afacf",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -406,7 +406,7 @@ var (
 							{ColumnName: "content", Grantee: "some_role_1", Privilege: "SELECT", IsGrantable: false},
 							{ColumnName: "content", Grantee: "some_role_2", Privilege: "UPDATE", IsGrantable: true},
 						},
-						ReplicaIdentity: ReplicaIdentityIndex,
+						ReplicaIdentity: ReplicaIdentityUsingIndex("some_unique_idx"),
 						RLSEnabled:      true,
 					},
 					{
@@ -503,7 +503,7 @@ var (
 						OwningRelName:   SchemaQualifiedName{SchemaName: "schema_2", EscapedName: "\"foo\""},
 						OwningRelKind:   RelKindOrdinaryTable,
 						Name:            "foo_pkey",
-						Columns:         []string{"id", "version"},
+						Columns:         keyColumns("id", "version"),
 						IsUnique:        true,
 						Constraint:      &IndexConstraint{Type: PkIndexConstraintType, EscapedConstraintName: "\"foo_pkey\"", ConstraintDef: "PRIMARY KEY (id, version)", IsLocal: true},
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_pkey ON schema_2.foo USING btree (id, version)",
@@ -512,14 +512,14 @@ var (
 						OwningRelName:   SchemaQualifiedName{SchemaName: "schema_2", EscapedName: "\"foo\""},
 						OwningRelKind:   RelKindOrdinaryTable,
 						Name:            "some_idx",
-						Columns:         []string{"author", "created_at"},
+						Columns:         keyColumns("author", "created_at"),
 						GetIndexDefStmt: "CREATE INDEX some_idx ON schema_2.foo USING btree (created_at DESC, author)",
 					},
 					{
 						OwningRelName:   SchemaQualifiedName{SchemaName: "schema_2", EscapedName: "\"foo\""},
 						OwningRelKind:   RelKindOrdinaryTable,
 						Name:            "some_unique_idx",
-						Columns:         []string{"content"},
+						Columns:         keyColumns("content"),
 						IsUnique:        true,
 						GetIndexDefStmt: "CREATE UNIQUE INDEX some_unique_idx ON schema_2.foo USING btree (content)",
 					},
@@ -527,7 +527,7 @@ var (
 						OwningRelName:   SchemaQualifiedName{SchemaName: "schema_2", EscapedName: "\"foo\""},
 						OwningRelKind:   RelKindOrdinaryTable,
 						Name:            "some_gin_idx",
-						Columns:         []string{"author"},
+						Columns:         keyColumns("author"),
 						GetIndexDefStmt: "CREATE INDEX some_gin_idx ON schema_2.foo USING gin (author schema_1.gin_trgm_ops)",
 					},
 					{
@@ -536,11 +536,8 @@ var (
 							SchemaName:  "schema_1",
 							EscapedName: "\"foo_fk\"",
 						},
-						OwningRelKind: RelKindOrdinaryTable,
-						Columns: []string{
-							"id",
-							"version",
-						},
+						OwningRelKind:   RelKindOrdinaryTable,
+						Columns:         keyColumns("id", "version"),
 						GetIndexDefStmt: "CREATE INDEX some_idx ON schema_1.foo_fk USING btree (id, version)",
 					},
 				},
@@ -709,8 +706,8 @@ var (
 			ALTER TABLE foo_fk_1 ADD CONSTRAINT foo_fk_1_fk FOREIGN KEY (author, content) REFERENCES foo_1 (author, content)
 				NOT VALID;
 		`},
-			expectedHash:           "4b4a2c774ea814c8",
-			expectedHashBeforePG15: "16b43b9fdcc3d943",
+			expectedHash:           "1a9e174a36a91fba",
+			expectedHashBeforePG15: "1f0840a43ec1f274",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -853,53 +850,53 @@ var (
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo\""},
 						OwningRelKind: RelKindPartitionedTable,
-						Name:          "foo_pkey", Columns: []string{"author", "id"}, IsUnique: true,
+						Name:          "foo_pkey", Columns: keyColumns("author", "id"), IsUnique: true,
 						Constraint:      &IndexConstraint{Type: PkIndexConstraintType, EscapedConstraintName: "\"foo_pkey\"", ConstraintDef: "PRIMARY KEY (author, id)", IsLocal: true},
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_pkey ON ONLY public.foo USING btree (author, id)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo\""},
 						OwningRelKind: RelKindPartitionedTable,
-						Name:          "some_partitioned_idx", Columns: []string{"author"},
+						Name:          "some_partitioned_idx", Columns: keyColumns("author"),
 						GetIndexDefStmt: "CREATE INDEX some_partitioned_idx ON ONLY public.foo USING hash (author)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo\""},
 						OwningRelKind: RelKindPartitionedTable,
-						Name:          "some_unique_partitioned_idx", Columns: []string{"author", "created_at"}, IsUnique: true,
+						Name:          "some_unique_partitioned_idx", Columns: keyColumns("author", "created_at"), IsUnique: true,
 						GetIndexDefStmt: "CREATE UNIQUE INDEX some_unique_partitioned_idx ON ONLY public.foo USING btree (author, created_at DESC)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo\""},
 						OwningRelKind: RelKindPartitionedTable,
-						Name:          "some_invalid_idx", Columns: []string{"author", "genre"}, IsInvalid: true, IsUnique: false,
+						Name:          "some_invalid_idx", Columns: keyColumns("author", "genre"), IsInvalid: true, IsUnique: false,
 						GetIndexDefStmt: "CREATE INDEX some_invalid_idx ON ONLY public.foo USING btree (author, genre)",
 					},
 					// foo_1 indexes
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_1\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_1_author_idx", Columns: []string{"author"},
+						Name:          "foo_1_author_idx", Columns: keyColumns("author"),
 						ParentIdx:       &SchemaQualifiedName{SchemaName: "public", EscapedName: "\"some_partitioned_idx\""},
 						GetIndexDefStmt: "CREATE INDEX foo_1_author_idx ON public.foo_1 USING hash (author)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_1\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_1_author_created_at_idx", Columns: []string{"author", "created_at"}, IsUnique: true,
+						Name:          "foo_1_author_created_at_idx", Columns: keyColumns("author", "created_at"), IsUnique: true,
 						ParentIdx:       &SchemaQualifiedName{SchemaName: "public", EscapedName: "\"some_unique_partitioned_idx\""},
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_1_author_created_at_idx ON public.foo_1 USING btree (author, created_at DESC)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_1\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_1_local_idx", Columns: []string{"author", "content"}, IsUnique: true,
+						Name:          "foo_1_local_idx", Columns: keyColumns("author", "content"), IsUnique: true,
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_1_local_idx ON public.foo_1 USING btree (author, content)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_1\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_1_pkey", Columns: []string{"author", "id"}, IsUnique: true,
+						Name:          "foo_1_pkey", Columns: keyColumns("author", "id"), IsUnique: true,
 						ParentIdx:       &SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_pkey\""},
 						Constraint:      &IndexConstraint{Type: PkIndexConstraintType, EscapedConstraintName: "\"foo_1_pkey\"", ConstraintDef: "PRIMARY KEY (author, id)"},
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_1_pkey ON public.foo_1 USING btree (author, id)",
@@ -908,27 +905,27 @@ var (
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_2\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_2_author_idx", Columns: []string{"author"},
+						Name:          "foo_2_author_idx", Columns: keyColumns("author"),
 						ParentIdx:       &SchemaQualifiedName{SchemaName: "public", EscapedName: "\"some_partitioned_idx\""},
 						GetIndexDefStmt: "CREATE INDEX foo_2_author_idx ON public.foo_2 USING hash (author)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_2\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_2_author_created_at_idx", Columns: []string{"author", "created_at"}, IsUnique: true,
+						Name:          "foo_2_author_created_at_idx", Columns: keyColumns("author", "created_at"), IsUnique: true,
 						ParentIdx:       &SchemaQualifiedName{SchemaName: "public", EscapedName: "\"some_unique_partitioned_idx\""},
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_2_author_created_at_idx ON public.foo_2 USING btree (author, created_at DESC)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_2\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_2_local_idx", Columns: []string{"author", "id"}, IsUnique: true,
+						Name:          "foo_2_local_idx", Columns: keyColumns("author", "id"), IsUnique: true,
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_2_local_idx ON public.foo_2 USING btree (author DESC, id)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_2\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_2_pkey", Columns: []string{"author", "id"}, IsUnique: true,
+						Name:          "foo_2_pkey", Columns: keyColumns("author", "id"), IsUnique: true,
 						ParentIdx:       &SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_pkey\""},
 						Constraint:      &IndexConstraint{Type: PkIndexConstraintType, EscapedConstraintName: "\"foo_2_pkey\"", ConstraintDef: "PRIMARY KEY (author, id)"},
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_2_pkey ON public.foo_2 USING btree (author, id)",
@@ -937,27 +934,27 @@ var (
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_3\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_3_author_idx", Columns: []string{"author"},
+						Name:          "foo_3_author_idx", Columns: keyColumns("author"),
 						ParentIdx:       &SchemaQualifiedName{SchemaName: "public", EscapedName: "\"some_partitioned_idx\""},
 						GetIndexDefStmt: "CREATE INDEX foo_3_author_idx ON public.foo_3 USING hash (author)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_3\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_3_author_created_at_idx", Columns: []string{"author", "created_at"}, IsUnique: true,
+						Name:          "foo_3_author_created_at_idx", Columns: keyColumns("author", "created_at"), IsUnique: true,
 						ParentIdx:       &SchemaQualifiedName{SchemaName: "public", EscapedName: "\"some_unique_partitioned_idx\""},
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_3_author_created_at_idx ON public.foo_3 USING btree (author, created_at DESC)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_3\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_3_local_idx", Columns: []string{"author", "created_at"}, IsUnique: true,
+						Name:          "foo_3_local_idx", Columns: keyColumns("author", "created_at"), IsUnique: true,
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_3_local_idx ON public.foo_3 USING btree (author, created_at)",
 					},
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_3\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_3_pkey", Columns: []string{"author", "id"}, IsUnique: true,
+						Name:          "foo_3_pkey", Columns: keyColumns("author", "id"), IsUnique: true,
 						ParentIdx:       &SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_pkey\""},
 						Constraint:      &IndexConstraint{Type: PkIndexConstraintType, EscapedConstraintName: "\"foo_3_pkey\"", ConstraintDef: "PRIMARY KEY (author, id)"},
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_3_pkey ON public.foo_3 USING btree (author, id)",
@@ -1087,7 +1084,7 @@ var (
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo_1\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_1_pkey", Columns: []string{"author", "id"}, IsUnique: true,
+						Name:          "foo_1_pkey", Columns: keyColumns("author", "id"), IsUnique: true,
 						Constraint:      &IndexConstraint{Type: PkIndexConstraintType, EscapedConstraintName: "\"foo_1_pkey\"", ConstraintDef: "PRIMARY KEY (author, id)", IsLocal: true},
 						GetIndexDefStmt: "CREATE UNIQUE INDEX foo_1_pkey ON public.foo_1 USING btree (author, id)",
 					},
@@ -1234,7 +1231,7 @@ var (
 					{
 						OwningRelName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo\""},
 						OwningRelKind: RelKindOrdinaryTable,
-						Name:          "foo_value_idx", Columns: []string{"renamed_value"},
+						Name:          "foo_value_idx", Columns: keyColumns("renamed_value"),
 						GetIndexDefStmt: "CREATE INDEX foo_value_idx ON public.foo USING btree (renamed_value)",
 					},
 				},
@@ -1261,7 +1258,7 @@ var (
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
 						CheckConstraints: nil,
-						ReplicaIdentity:  "d",
+						ReplicaIdentity:  ReplicaIdentityDefault,
 						ParentTable:      &SchemaQualifiedName{SchemaName: "schema_filtered_1", EscapedName: "\"foobar\""},
 						ForValues:        "FOR VALUES IN ('1')",
 					},
@@ -1288,7 +1285,7 @@ var (
 						Columns: []Column{
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
-						ReplicaIdentity: "d",
+						ReplicaIdentity: ReplicaIdentityDefault,
 						PartitionKeyDef: "LIST (id)",
 					},
 				},
@@ -1314,7 +1311,7 @@ var (
 						Columns: []Column{
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
-						ReplicaIdentity: "d",
+						ReplicaIdentity: ReplicaIdentityDefault,
 						PartitionKeyDef: "LIST (id)",
 					},
 					{
@@ -1323,7 +1320,7 @@ var (
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
 						CheckConstraints: nil,
-						ReplicaIdentity:  "d",
+						ReplicaIdentity:  ReplicaIdentityDefault,
 						ParentTable:      &SchemaQualifiedName{SchemaName: "schema_1", EscapedName: "\"foobar\""},
 						ForValues:        "FOR VALUES IN ('1')",
 					},
@@ -1348,8 +1345,8 @@ var (
 				CREATE TYPE pg_temp.color AS ENUM ('red', 'green', 'blue');
 			`},
 			// Assert empty schema hash, since we want to validate specifically that this hash is deterministic
-			expectedHash:           "88672a4b111c43a5",
-			expectedHashBeforePG15: "868ef452ba32df31",
+			expectedHash:           "45f615bc7f54511b",
+			expectedHashBeforePG15: "aabdbebaa612451",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -1617,6 +1614,16 @@ func fillDefaultObjectOwners(s Schema) Schema {
 			s.Enums[i].Owner = "postgres"
 		}
 	}
+	for i := range s.CompositeTypes {
+		if s.CompositeTypes[i].Owner == "" {
+			s.CompositeTypes[i].Owner = "postgres"
+		}
+	}
+	for i := range s.Domains {
+		if s.Domains[i].Owner == "" {
+			s.Domains[i].Owner = "postgres"
+		}
+	}
 	for i := range s.Tables {
 		if s.Tables[i].Owner == "" {
 			s.Tables[i].Owner = "postgres"
@@ -1743,4 +1750,13 @@ func TestTriggerDefStmtToCreateOrReplace(t *testing.T) {
 			}
 		})
 	}
+}
+
+// keyColumns are the columns of an index that has them all as keys.
+func keyColumns(names ...string) []IndexColumn {
+	var columns []IndexColumn
+	for _, name := range names {
+		columns = append(columns, IndexColumn{Name: name, Read: IndexColumnReadKey})
+	}
+	return columns
 }

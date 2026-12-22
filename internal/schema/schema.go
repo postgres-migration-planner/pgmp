@@ -43,6 +43,11 @@ func (o SchemaQualifiedName) GetName() string {
 	return o.GetFQEscapedName()
 }
 
+// GetSchemaQualifiedName returns the name itself, for the objects that embed it.
+func (o SchemaQualifiedName) GetSchemaQualifiedName() SchemaQualifiedName {
+	return o
+}
+
 // GetFQEscapedName gets the fully-qualified, escaped name of the schema object, including the schema name
 func (o SchemaQualifiedName) GetFQEscapedName() string {
 	return fmt.Sprintf("%s.%s", EscapeIdentifier(o.SchemaName), o.EscapedName)
@@ -71,6 +76,7 @@ type Schema struct {
 	Domains               []Domain
 	Tables                []Table
 	Indexes               []Index
+	ExtendedStatistics    []ExtendedStatistics
 	ForeignKeyConstraints []ForeignKeyConstraint
 	Sequences             []Sequence
 	Functions             []Function
@@ -78,6 +84,8 @@ type Schema struct {
 	Triggers              []Trigger
 	Views                 []View
 	MaterializedViews     []MaterializedView
+	// UnmodelledObjects is everything read from the database that no other field holds.
+	UnmodelledObjects []UnmodelledObject
 }
 
 // Normalize normalizes the schema (alphabetically sorts tables and columns in tables).
@@ -126,6 +134,12 @@ func (s Schema) Normalize() Schema {
 	s.Tables = normTables
 
 	s.Indexes = sortSchemaObjectsByName(s.Indexes)
+	var normExtendedStatistics []ExtendedStatistics
+	for _, stats := range sortSchemaObjectsByName(s.ExtendedStatistics) {
+		stats.DependsOnFunctions = sortSchemaObjectsByName(stats.DependsOnFunctions)
+		normExtendedStatistics = append(normExtendedStatistics, stats)
+	}
+	s.ExtendedStatistics = normExtendedStatistics
 	s.ForeignKeyConstraints = sortSchemaObjectsByName(s.ForeignKeyConstraints)
 
 	var normSequences []Sequence
@@ -168,6 +182,8 @@ func (s Schema) Normalize() Schema {
 		normMaterializedViews = append(normMaterializedViews, normalizeMaterializedView(mv))
 	}
 	s.MaterializedViews = normMaterializedViews
+
+	s.UnmodelledObjects = sortSchemaObjectsByName(s.UnmodelledObjects)
 
 	return s
 }
@@ -259,14 +275,43 @@ func (s Schema) Hash() (string, error) {
 	return fmt.Sprintf("%x", hashVal), nil
 }
 
+// ReplicaIdentity is what follows REPLICA IDENTITY in the statement that sets it.
 type ReplicaIdentity string
 
 const (
-	ReplicaIdentityDefault ReplicaIdentity = "d"
-	ReplicaIdentityNothing ReplicaIdentity = "n"
-	ReplicaIdentityFull    ReplicaIdentity = "f"
-	ReplicaIdentityIndex   ReplicaIdentity = "i"
+	ReplicaIdentityDefault ReplicaIdentity = "DEFAULT"
+	ReplicaIdentityNothing ReplicaIdentity = "NOTHING"
+	ReplicaIdentityFull    ReplicaIdentity = "FULL"
 )
+
+// ReplicaIdentityUsingIndex is the replica identity that is an index of the table.
+func ReplicaIdentityUsingIndex(indexName string) ReplicaIdentity {
+	return ReplicaIdentity("USING INDEX " + EscapeIdentifier(indexName))
+}
+
+// IsIndex reports whether the replica identity is an index.
+func (r ReplicaIdentity) IsIndex() bool {
+	return strings.HasPrefix(string(r), "USING INDEX ")
+}
+
+// buildReplicaIdentity reads pg_class.relreplident and the index marked as the table's replica identity.
+func buildReplicaIdentity(relreplident, indexName string) (ReplicaIdentity, error) {
+	switch relreplident {
+	case "d":
+		return ReplicaIdentityDefault, nil
+	case "n":
+		return ReplicaIdentityNothing, nil
+	case "f":
+		return ReplicaIdentityFull, nil
+	case "i":
+		if indexName == "" {
+			// The index was dropped, which PostgreSQL treats as NOTHING.
+			return ReplicaIdentityNothing, nil
+		}
+		return ReplicaIdentityUsingIndex(indexName), nil
+	}
+	return "", fmt.Errorf("unknown replica identity %q", relreplident)
+}
 
 // NamedSchema represents a schema in the database. We call it NamedSchema to distinguish it from the Postgres Database
 // schema
@@ -380,6 +425,8 @@ func (a CompositeTypeAttribute) GetName() string {
 // pg_class entry of relkind != 'c' and are filtered out by GetCompositeTypes.
 type CompositeType struct {
 	SchemaQualifiedName
+	// Owner is the role that owns the type.
+	Owner      string
 	Attributes []CompositeTypeAttribute
 	// Privileges are the type's ACL rows (pg_type.typacl), including PUBLIC's class-default
 	// USAGE. Keeping the default row distinguishes "PUBLIC keeps USAGE" from "PUBLIC's USAGE
@@ -420,6 +467,8 @@ func (c DomainConstraint) GetName() string {
 // Domain represents a user-defined domain (`CREATE DOMAIN foo AS numeric CHECK (VALUE > 0)`).
 type Domain struct {
 	SchemaQualifiedName
+	// Owner is the role that owns the domain.
+	Owner string
 	// BaseType is the underlying type formatted by `pg_catalog.format_type`, including the
 	// type modifier, e.g. `numeric(10,2)`.
 	BaseType string
@@ -458,8 +507,10 @@ type Table struct {
 	ColumnPrivileges []ColumnPrivilege
 	IsUnlogged       bool
 	ReplicaIdentity  ReplicaIdentity
-	RLSEnabled       bool
-	RLSForced        bool
+	// IsNamedByPublication is whether a publication names the table, rather than all tables or its schema.
+	IsNamedByPublication bool
+	RLSEnabled           bool
+	RLSForced            bool
 
 	// Options represents key value map of table storage parameters, i.e., pg_class.reloptions.
 	// Empty means the table has no storage parameters of its own.
@@ -558,9 +609,12 @@ type (
 	}
 
 	Column struct {
-		Name      string
-		Type      string
-		Collation SchemaQualifiedName
+		Name string
+		Type string
+		// HasUserDefinedType is whether the type is not one PostgreSQL ships: an enum, a domain or a type
+		// of an extension, for example.
+		HasUserDefinedType bool
+		Collation          SchemaQualifiedName
 		// If the column has a default value, this will be a SQL string representing that value.
 		// Examples:
 		//   ''::text
@@ -639,13 +693,19 @@ type (
 	RelKind             string
 
 	// IndexConstraint informally represents a constraint that is always 1:1 with an index, i.e.,
-	// primary and unique constraints. It's easiest to just treat these like a property of the index rather than
+	// primary, unique and exclusion constraints. It's easiest to just treat these like a property of the index rather than
 	// a separate entity
 	IndexConstraint struct {
 		Type                  IndexConstraintType
 		EscapedConstraintName string
-		ConstraintDef         string
-		IsLocal               bool
+		// ConstraintDef is the output of pg_get_constraintdef, with every nested OR and AND kept
+		// nested (keepNestedChains)
+		ConstraintDef string
+		IsLocal       bool
+		// CreatesItsIndex is whether PostgreSQL creates the index only with the constraint: it can
+		// be neither built before nor attached. That is an EXCLUDE constraint, and a primary key or
+		// a unique constraint WITHOUT OVERLAPS.
+		CreatesItsIndex bool
 		// Description is the comment attached to the constraint (pg_description). Empty means no comment.
 		Description string
 	}
@@ -658,9 +718,8 @@ type (
 		OwningRelName SchemaQualifiedName
 		// OwningRelKind is the relkind of the owning relation.
 		OwningRelKind RelKind
-		// Columns are the columns the index reads, sorted by name: its key and included columns and the ones
-		// only its expressions or its predicate name. An expression of the whole row reads every column.
-		Columns   []string
+		// Columns are the columns the index reads, sorted by name.
+		Columns   []IndexColumn
 		IsInvalid bool
 		IsUnique  bool
 
@@ -704,6 +763,37 @@ func (i Index) GetSchemaQualifiedName() SchemaQualifiedName {
 
 func (i Index) IsPk() bool {
 	return i.Constraint != nil && i.Constraint.Type == PkIndexConstraintType
+}
+
+// IndexColumn is a column that an index reads.
+type IndexColumn struct {
+	Name string
+	Read IndexColumnRead
+}
+
+// IndexColumnRead is how an index reads a column. A column read in more than one way has the last of them.
+type IndexColumnRead string
+
+const (
+	// IndexColumnReadIncluded is a column the index only stores (INCLUDE).
+	IndexColumnReadIncluded IndexColumnRead = "included"
+	// IndexColumnReadKey is a column the index compares.
+	IndexColumnReadKey IndexColumnRead = "key"
+	// IndexColumnReadExpression is a column that an expression or the predicate of the index names. An
+	// expression of the whole row names every column.
+	IndexColumnReadExpression IndexColumnRead = "expression"
+)
+
+// EnforcesUniqueness reports whether the index refuses rows because of other rows: it is unique, or it
+// belongs to an EXCLUDE constraint, whose index PostgreSQL does not mark as unique.
+func (i Index) EnforcesUniqueness() bool {
+	return i.IsUnique || i.IsCreatedByItsConstraint()
+}
+
+// IsCreatedByItsConstraint reports whether PostgreSQL creates the index only with its constraint (see
+// IndexConstraint.CreatesItsIndex).
+func (i Index) IsCreatedByItsConstraint() bool {
+	return i.Constraint != nil && i.Constraint.CreatesItsIndex
 }
 
 type CheckConstraint struct {
@@ -756,9 +846,10 @@ type (
 		MinValue   int64
 		CacheSize  int64
 		Cycle      bool
+		IsUnlogged bool
 		// IsIdentity reports that PostgreSQL created the sequence for an identity column. Its
-		// lifecycle follows that column: the table's declaration creates and drops it, so the
-		// sequence generator plans only its privileges.
+		// lifecycle follows that column: the table's declaration creates and drops it, so only its
+		// privileges and its persistence are planned.
 		IsIdentity bool
 		// Privileges are the sequence's ACL rows (pg_class.relacl), excluding the owner's
 		// implicit grants.
@@ -1279,6 +1370,20 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		return Schema{}, fmt.Errorf("starting indexes future: %w", err)
 	}
 
+	extendedStatisticsFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() ([]ExtendedStatistics, error) {
+		return s.fetchExtendedStatistics(ctx)
+	})
+	if err != nil {
+		return Schema{}, fmt.Errorf("starting extended statistics future: %w", err)
+	}
+
+	unmodelledObjectsFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() ([]UnmodelledObject, error) {
+		return s.fetchUnmodelledObjects(ctx)
+	})
+	if err != nil {
+		return Schema{}, fmt.Errorf("starting unmodelled objects future: %w", err)
+	}
+
 	fkConsFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() ([]ForeignKeyConstraint, error) {
 		return s.fetchForeignKeyCons(ctx)
 	})
@@ -1368,6 +1473,16 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		return Schema{}, fmt.Errorf("getting indexes: %w", err)
 	}
 
+	extendedStatistics, err := extendedStatisticsFuture.Get(ctx)
+	if err != nil {
+		return Schema{}, fmt.Errorf("getting extended statistics: %w", err)
+	}
+
+	unmodelledObjects, err := unmodelledObjectsFuture.Get(ctx)
+	if err != nil {
+		return Schema{}, fmt.Errorf("getting unmodelled objects: %w", err)
+	}
+
 	fkCons, err := fkConsFuture.Get(ctx)
 	if err != nil {
 		return Schema{}, fmt.Errorf("getting foreign key constraints: %w", err)
@@ -1424,6 +1539,7 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		Domains:               domains,
 		Tables:                tables,
 		Indexes:               indexes,
+		ExtendedStatistics:    extendedStatistics,
 		ForeignKeyConstraints: fkCons,
 		Sequences:             sequences,
 		Functions:             functions,
@@ -1431,6 +1547,7 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		Triggers:              triggers,
 		Views:                 views,
 		MaterializedViews:     materializedViews,
+		UnmodelledObjects:     unmodelledObjects,
 	}, nil
 }
 
@@ -1623,6 +1740,7 @@ func (s *schemaFetcher) fetchCompositeTypes(ctx context.Context, privilegesByNam
 			}
 			ct = &CompositeType{
 				SchemaQualifiedName: name,
+				Owner:               row.OwnerName,
 				Privileges:          privilegesByName[name.GetFQEscapedName()],
 				Description:         row.Description,
 			}
@@ -1750,6 +1868,7 @@ func (s *schemaFetcher) fetchDomains(ctx context.Context, privilegesByName map[s
 				SchemaName:  rawDomain.DomainSchemaName,
 				EscapedName: EscapeIdentifier(rawDomain.DomainName),
 			},
+			Owner:              rawDomain.OwnerName,
 			BaseType:           rawDomain.BaseType,
 			IsNotNull:          rawDomain.IsNotNull,
 			Default:            keepNestedChains(rawDomain.DefaultValue),
@@ -1954,6 +2073,7 @@ func (s *schemaFetcher) buildTable(
 		columns = append(columns, Column{
 			Name:                      column.ColumnName,
 			Type:                      column.ColumnType,
+			HasUserDefinedType:        column.HasUserDefinedType,
 			Collation:                 collation,
 			IsNullable:                !column.IsNotNull,
 			HasMissingValOptimization: column.HasMissingValOptimization,
@@ -1995,6 +2115,10 @@ func (s *schemaFetcher) buildTable(
 	if len(options) > 0 {
 		tableOptions = options
 	}
+	replicaIdentity, err := buildReplicaIdentity(table.ReplicaIdentity, table.ReplicaIdentityIndexName)
+	if err != nil {
+		return Table{}, fmt.Errorf("table (%q): %w", table.TableName, err)
+	}
 	return Table{
 		SchemaQualifiedName:     schemaQualifiedName,
 		Owner:                   table.Owner,
@@ -2007,7 +2131,8 @@ func (s *schemaFetcher) buildTable(
 		Privileges:              privilegesByTable[schemaQualifiedName.GetFQEscapedName()],
 		ColumnPrivileges:        columnPrivilegesByTable[schemaQualifiedName.GetFQEscapedName()],
 		IsUnlogged:              table.IsUnlogged,
-		ReplicaIdentity:         ReplicaIdentity(table.ReplicaIdentity),
+		ReplicaIdentity:         replicaIdentity,
+		IsNamedByPublication:    table.IsNamedByPublication,
 		RLSEnabled:              table.RlsEnabled,
 		RLSForced:               table.RlsForced,
 
@@ -2120,13 +2245,19 @@ func (s *schemaFetcher) buildIndex(rawIndex queries.GetIndexesRow) (Index, error
 		return Index{}, fmt.Errorf("parsing the functions index %q calls: %w", rawIndex.IndexName, err)
 	}
 
+	var columns []IndexColumn
+	for i, name := range rawIndex.ColumnNames {
+		columns = append(columns, IndexColumn{Name: name, Read: IndexColumnRead(rawIndex.ColumnReads[i])})
+	}
+
 	var indexConstraint *IndexConstraint
 	if rawIndex.ConstraintName != "" {
 		indexConstraint = &IndexConstraint{
 			Type:                  IndexConstraintType(rawIndex.ConstraintType),
 			EscapedConstraintName: EscapeIdentifier(rawIndex.ConstraintName),
-			ConstraintDef:         rawIndex.ConstraintDef,
+			ConstraintDef:         keepNestedChains(rawIndex.ConstraintDef),
 			IsLocal:               rawIndex.ConstraintIsLocal,
+			CreatesItsIndex:       rawIndex.ConstraintCreatesItsIndex,
 			Description:           rawIndex.ConstraintDescription,
 		}
 	}
@@ -2146,7 +2277,7 @@ func (s *schemaFetcher) buildIndex(rawIndex queries.GetIndexesRow) (Index, error
 		},
 		OwningRelKind:   RelKind(rawIndex.OwningTableRelkind),
 		Name:            rawIndex.IndexName,
-		Columns:         rawIndex.ColumnNames,
+		Columns:         columns,
 		GetIndexDefStmt: GetIndexDefStatement(keepNestedChains(rawIndex.DefStmt)),
 		IsInvalid:       !rawIndex.IndexIsValid,
 		IsUnique:        rawIndex.IndexIsUnique,
@@ -2235,6 +2366,7 @@ func (s *schemaFetcher) fetchSequences(ctx context.Context) ([]Sequence, error) 
 			MinValue:    rawSeq.MinValue,
 			CacheSize:   rawSeq.CacheSize,
 			Cycle:       rawSeq.IsCycle,
+			IsUnlogged:  rawSeq.IsUnlogged,
 			IsIdentity:  rawSeq.DependencyType == "i",
 			Privileges:  privileges,
 			Description: rawSeq.Description,

@@ -174,7 +174,7 @@ export default defineConfig({
         items: [
           { text: 'What is refused', link: doc('migrations-the-tool-refuses-and-the-limits-of-ordering-and-re-creation') },
           {
-            text: 'What is not seen',
+            text: 'What is not planned',
             link: doc('what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold'),
           },
         ],

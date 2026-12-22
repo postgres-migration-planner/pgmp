@@ -253,22 +253,6 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name:         "Create table with index replica identity",
-		oldSchemaDDL: nil,
-		newSchemaDDL: []string{
-			`
-            CREATE TABLE foobar(
-                id INT PRIMARY KEY,
-                foobar TEXT NOT NULL
-            );
-            CREATE UNIQUE INDEX some_idx ON foobar(foobar);
-            ALTER TABLE foobar REPLICA IDENTITY USING INDEX some_idx;
-			`,
-		},
-
-		expectedPlanErrorIs: diff.ErrNotImplemented,
-	},
-	{
 		name: "Drop table",
 		oldSchemaDDL: []string{
 			`
@@ -385,9 +369,8 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeCorrectness,
+			diff.MigrationHazardTypeIndexBuild,
 		},
-
-		expectedPlanErrorIs: diff.ErrNotImplemented,
 	},
 	{
 		name: "Enable RLS",
@@ -524,6 +507,7 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeIndexDropped,
 			diff.MigrationHazardTypeIndexBuild,
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeCorrectness,
 		},
 	},
 	{

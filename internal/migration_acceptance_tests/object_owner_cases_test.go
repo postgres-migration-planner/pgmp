@@ -68,6 +68,44 @@ var objectOwnerAcceptanceTestCases = []acceptanceTestCase{
 		expectedPlanDDL:     []string{`ALTER PROCEDURE "public"."owner_work"() OWNER TO "owner_b"`},
 	},
 	{
+		name:  "Change domain owner",
+		roles: []string{"owner_a", "owner_b"},
+		oldSchemaDDL: []string{`
+			CREATE DOMAIN owner_amount AS int;
+			ALTER DOMAIN owner_amount OWNER TO owner_a;
+		`},
+		newSchemaDDL: []string{`
+			CREATE DOMAIN owner_amount AS int;
+			ALTER DOMAIN owner_amount OWNER TO owner_b;
+		`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+		expectedPlanDDL:     []string{`ALTER DOMAIN "public"."owner_amount" OWNER TO "owner_b"`},
+	},
+	{
+		name:  "Change composite type owner",
+		roles: []string{"owner_a", "owner_b"},
+		oldSchemaDDL: []string{`
+			CREATE TYPE owner_pair AS (a int, b int);
+			ALTER TYPE owner_pair OWNER TO owner_a;
+		`},
+		newSchemaDDL: []string{`
+			CREATE TYPE owner_pair AS (a int, b int);
+			ALTER TYPE owner_pair OWNER TO owner_b;
+		`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+		expectedPlanDDL:     []string{`ALTER TYPE "public"."owner_pair" OWNER TO "owner_b"`},
+	},
+	{
+		name:  "Create a domain and a composite type with their owner",
+		roles: []string{"owner_a"},
+		newSchemaDDL: []string{`
+			CREATE DOMAIN owner_amount AS int;
+			ALTER DOMAIN owner_amount OWNER TO owner_a;
+			CREATE TYPE owner_pair AS (a int, b int);
+			ALTER TYPE owner_pair OWNER TO owner_a;
+		`},
+	},
+	{
 		name:  "Change enum owner",
 		roles: []string{"owner_a", "owner_b"},
 		oldSchemaDDL: []string{`
