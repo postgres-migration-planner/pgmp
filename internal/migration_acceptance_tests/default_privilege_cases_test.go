@@ -348,12 +348,11 @@ var defaultPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
 	},
 	{
-		name:         `Take away what PostgreSQL gives PUBLIC and the owner by default`,
+		name:         `Take away what PostgreSQL gives PUBLIC by default`,
 		oldSchemaDDL: []string{``},
-		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC; ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres;`},
+		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;`},
 		expectedPlanDDL: []string{
 			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`,
-			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" REVOKE TRUNCATE ON TABLES FROM "postgres"`,
 			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" REVOKE USAGE ON TYPES FROM PUBLIC`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
@@ -499,16 +498,24 @@ RETURN 1
 		},
 	},
 	{
-		name:         `A new table gives its owner back what a database-wide rule takes from the role that creates it`,
-		oldSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres;`},
-		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres; CREATE TABLE full_access(id INT); GRANT ALL ON full_access TO postgres;`},
-		expectedPlanDDL: []string{
-			`CREATE TABLE "public"."full_access" (
-	"id" integer
-)`,
-			`ALTER TABLE "public"."full_access" OWNER TO "postgres"`,
-			`GRANT TRUNCATE ON "public"."full_access" TO "postgres"`,
-		},
+		name:                      `Refuse default privileges that take a privilege from their own role`,
+		oldSchemaDDL:              []string{``},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `default privileges of role "postgres" on TABLES take TRUNCATE from the role itself`,
+	},
+	{
+		name:                      `Refuse a new table under default privileges that take a privilege from their own role`,
+		oldSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres;`},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres; CREATE TABLE full_access(id INT); GRANT ALL ON full_access TO postgres;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `default privileges of role "postgres" on TABLES take TRUNCATE from the role itself`,
+	},
+	{
+		name:            `Default privileges that take a privilege from their own role on both sides give an empty plan`,
+		oldSchemaDDL:    []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres;`},
+		newSchemaDDL:    []string{`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM postgres;`},
+		expectEmptyPlan: true,
 	},
 	{
 		// The functions of the extension are born without what the rule takes away, on both sides.
@@ -518,18 +525,91 @@ RETURN 1
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
 	},
 	{
-		// In the target the functions of the extension are open to PUBLIC, because the rule came later.
-		name:                `A new extension is created before default privileges that its objects do not follow`,
+		// PostgreSQL never gives an ACL to array types and row types, whatever the rules are.
+		name:                `A new extension with types is created under the default privileges declared before it`,
 		oldSchemaDDL:        []string{``},
-		newSchemaDDL:        []string{`CREATE SCHEMA tools; CREATE EXTENSION btree_gist SCHEMA tools; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		newSchemaDDL:        []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC; CREATE EXTENSION hstore;`},
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
 	},
 	{
-		name:                      `Refuse a new extension that the target creates before default privileges the database has`,
-		oldSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		name:         `A new extension with types and views is created under a rule the database has`,
+		oldSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;`},
+		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC; CREATE EXTENSION hstore; CREATE EXTENSION pg_stat_statements;`},
+	},
+	{
+		// The script of the extension revokes EXECUTE on one of its functions and grants SELECT on its views.
+		name:                `A new extension whose script sets privileges is created under a rule that does not touch what it grants`,
+		oldSchemaDDL:        []string{``},
+		newSchemaDDL:        []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE EXTENSION pg_stat_statements;`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:                      `Refuse a new extension declared before the default privileges`,
+		oldSchemaDDL:              []string{``},
 		newSchemaDDL:              []string{`CREATE EXTENSION btree_gist; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
 		expectedPlanErrorIs:       diff.ErrNotImplemented,
-		expectedPlanErrorContains: `extension "btree_gist"`,
+		expectedPlanErrorContains: `extension "btree_gist": the target creates it before default privileges that would change the privileges of its objects`,
+	},
+	{
+		name:                      `Refuse a new extension declared between two rules`,
+		oldSchemaDDL:              []string{``},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE EXTENSION hstore; ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `extension "hstore": the target creates it before default privileges`,
+	},
+	{
+		name:                      `Refuse a new extension whose script sets privileges when the target declares it before the default privileges`,
+		roles:                     []string{"app_user"},
+		oldSchemaDDL:              []string{``},
+		newSchemaDDL:              []string{`CREATE EXTENSION pg_stat_statements; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `privileges of view public.pg_stat_statements of extension "pg_stat_statements"`,
+	},
+	{
+		name:                      `Refuse a new extension with a privilege that the default privileges give and the target revokes`,
+		oldSchemaDDL:              []string{``},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC; CREATE EXTENSION pg_stat_statements; REVOKE SELECT ON pg_stat_statements FROM PUBLIC;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `extension "pg_stat_statements": the target creates it before default privileges`,
+	},
+	{
+		name:                      `Refuse default privileges that an existing extension whose script sets privileges does not follow`,
+		roles:                     []string{"app_user"},
+		oldSchemaDDL:              []string{`CREATE EXTENSION pg_stat_statements;`},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user; CREATE EXTENSION pg_stat_statements;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `privileges of view public.pg_stat_statements of extension "pg_stat_statements"`,
+	},
+	{
+		name:                      `Refuse a grant back to PUBLIC on a function of a new extension`,
+		oldSchemaDDL:              []string{``},
+		newSchemaDDL:              []string{`ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE EXTENSION btree_gist; GRANT EXECUTE ON FUNCTION gbtreekey4_in(cstring) TO PUBLIC;`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `extension "btree_gist": the target creates it before default privileges`,
+	},
+	{
+		name:         `Add default privileges beside extensions that the target declares before them`,
+		roles:        []string{"app_user"},
+		oldSchemaDDL: []string{`CREATE EXTENSION btree_gist; CREATE EXTENSION pg_stat_statements;`},
+		newSchemaDDL: []string{`CREATE EXTENSION btree_gist; CREATE EXTENSION pg_stat_statements; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user;`},
+		expectedPlanDDL: []string{
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`,
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" GRANT SELECT ON TABLES TO "app_user"`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:            `An extension older than the default privileges on both sides gives an empty plan`,
+		oldSchemaDDL:    []string{`CREATE EXTENSION hstore; CREATE EXTENSION pg_stat_statements; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC;`},
+		newSchemaDDL:    []string{`CREATE EXTENSION hstore; CREATE EXTENSION pg_stat_statements; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC;`},
+		expectEmptyPlan: true,
+	},
+	{
+		name:                `Update an extension whose new version sets privileges on new objects`,
+		oldSchemaDDL:        []string{`CREATE EXTENSION pg_stat_statements VERSION '1.8';`},
+		newSchemaDDL:        []string{`CREATE EXTENSION pg_stat_statements VERSION '1.9';`},
+		expectedPlanDDL:     []string{`ALTER EXTENSION "pg_stat_statements" UPDATE TO "1.9"`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeExtensionVersionUpgrade},
 	},
 	{
 		// The rule is not applied to functions that exist: in the target they are closed to PUBLIC, and here open.
