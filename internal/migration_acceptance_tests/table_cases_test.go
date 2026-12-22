@@ -507,6 +507,7 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeIndexDropped,
 			diff.MigrationHazardTypeIndexBuild,
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeCorrectness,
 		},
 	},
 	{

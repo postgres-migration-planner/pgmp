@@ -609,9 +609,12 @@ type (
 	}
 
 	Column struct {
-		Name      string
-		Type      string
-		Collation SchemaQualifiedName
+		Name string
+		Type string
+		// HasUserDefinedType is whether the type is not one PostgreSQL ships: an enum, a domain or a type
+		// of an extension, for example.
+		HasUserDefinedType bool
+		Collation          SchemaQualifiedName
 		// If the column has a default value, this will be a SQL string representing that value.
 		// Examples:
 		//   ''::text
@@ -715,9 +718,10 @@ type (
 		OwningRelName SchemaQualifiedName
 		// OwningRelKind is the relkind of the owning relation.
 		OwningRelKind RelKind
-		Columns       []string
-		IsInvalid     bool
-		IsUnique      bool
+		// Columns are the columns the index reads, sorted by name.
+		Columns   []IndexColumn
+		IsInvalid bool
+		IsUnique  bool
 
 		Constraint *IndexConstraint
 
@@ -759,6 +763,31 @@ func (i Index) GetSchemaQualifiedName() SchemaQualifiedName {
 
 func (i Index) IsPk() bool {
 	return i.Constraint != nil && i.Constraint.Type == PkIndexConstraintType
+}
+
+// IndexColumn is a column that an index reads.
+type IndexColumn struct {
+	Name string
+	Read IndexColumnRead
+}
+
+// IndexColumnRead is how an index reads a column. A column read in more than one way has the last of them.
+type IndexColumnRead string
+
+const (
+	// IndexColumnReadIncluded is a column the index only stores (INCLUDE).
+	IndexColumnReadIncluded IndexColumnRead = "included"
+	// IndexColumnReadKey is a column the index compares.
+	IndexColumnReadKey IndexColumnRead = "key"
+	// IndexColumnReadExpression is a column that an expression or the predicate of the index names. An
+	// expression of the whole row names every column.
+	IndexColumnReadExpression IndexColumnRead = "expression"
+)
+
+// EnforcesUniqueness reports whether the index refuses rows because of other rows: it is unique, or it
+// belongs to an EXCLUDE constraint, whose index PostgreSQL does not mark as unique.
+func (i Index) EnforcesUniqueness() bool {
+	return i.IsUnique || i.IsCreatedByItsConstraint()
 }
 
 // IsCreatedByItsConstraint reports whether PostgreSQL creates the index only with its constraint (see
@@ -2044,6 +2073,7 @@ func (s *schemaFetcher) buildTable(
 		columns = append(columns, Column{
 			Name:                      column.ColumnName,
 			Type:                      column.ColumnType,
+			HasUserDefinedType:        column.HasUserDefinedType,
 			Collation:                 collation,
 			IsNullable:                !column.IsNotNull,
 			HasMissingValOptimization: column.HasMissingValOptimization,
@@ -2215,6 +2245,11 @@ func (s *schemaFetcher) buildIndex(rawIndex queries.GetIndexesRow) (Index, error
 		return Index{}, fmt.Errorf("parsing the functions index %q calls: %w", rawIndex.IndexName, err)
 	}
 
+	var columns []IndexColumn
+	for i, name := range rawIndex.ColumnNames {
+		columns = append(columns, IndexColumn{Name: name, Read: IndexColumnRead(rawIndex.ColumnReads[i])})
+	}
+
 	var indexConstraint *IndexConstraint
 	if rawIndex.ConstraintName != "" {
 		indexConstraint = &IndexConstraint{
@@ -2242,7 +2277,7 @@ func (s *schemaFetcher) buildIndex(rawIndex queries.GetIndexesRow) (Index, error
 		},
 		OwningRelKind:   RelKind(rawIndex.OwningTableRelkind),
 		Name:            rawIndex.IndexName,
-		Columns:         rawIndex.ColumnNames,
+		Columns:         columns,
 		GetIndexDefStmt: GetIndexDefStatement(keepNestedChains(rawIndex.DefStmt)),
 		IsInvalid:       !rawIndex.IndexIsValid,
 		IsUnique:        rawIndex.IndexIsUnique,

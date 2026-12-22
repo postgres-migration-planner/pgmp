@@ -55,7 +55,7 @@ var (
 				Indexes: []schema.Index{
 					{
 						OwningRelName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar\""},
-						Name:          "some_idx", Columns: []string{"foo", "bar"},
+						Name:          "some_idx", Columns: keyColumns("foo", "bar"),
 						GetIndexDefStmt: "CREATE INDEX some_idx ON public.foobar USING btree (foo, bar)",
 						IsUnique:        true, IsInvalid: true,
 					},
@@ -78,7 +78,7 @@ var (
 
 					{
 						OwningRelName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar\""},
-						Name:          "some_idx", Columns: []string{"foo", "bar"},
+						Name:          "some_idx", Columns: keyColumns("foo", "bar"),
 						GetIndexDefStmt: "CREATE INDEX some_idx ON public.foobar USING btree (foo, bar)",
 						IsUnique:        true,
 					},
@@ -168,14 +168,14 @@ var (
 					{
 						OwningRelName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar\""},
 						// This index points to its child, which is wrong, but induces a loop
-						Name: "some_idx", Columns: []string{"foo", "bar"},
+						Name: "some_idx", Columns: keyColumns("foo", "bar"),
 						ParentIdx:       &schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar_1_some_idx\""},
 						GetIndexDefStmt: "CREATE INDEX some_idx ON ONLY public.foobar USING btree (foo, bar)",
 					},
 					// foobar_1 indexes
 					{
 						OwningRelName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar_1\""},
-						Name:          "foobar_1_some_idx", Columns: []string{"foo", "bar"},
+						Name:          "foobar_1_some_idx", Columns: keyColumns("foo", "bar"),
 						ParentIdx:       &schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"some_idx\""},
 						GetIndexDefStmt: "CREATE INDEX foobar_1_some_idx ON public.foobar_1 USING btree (foo, bar)",
 					},
@@ -212,14 +212,14 @@ var (
 					{
 						OwningRelName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar\""},
 						// This index points to its child, which is wrong, but induces a loop
-						Name: "some_idx", Columns: []string{"foo", "bar"},
+						Name: "some_idx", Columns: keyColumns("foo", "bar"),
 						ParentIdx:       &schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar_1_some_idx\""},
 						GetIndexDefStmt: "CREATE INDEX some_idx ON ONLY public.foobar USING btree (foo, bar)",
 					},
 					// foobar_1 indexes
 					{
 						OwningRelName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar_1\""},
-						Name:          "foobar_1_some_idx", Columns: []string{"foo", "bar"},
+						Name:          "foobar_1_some_idx", Columns: keyColumns("foo", "bar"),
 						ParentIdx:       &schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"some_idx\""},
 						GetIndexDefStmt: "CREATE INDEX foobar_1_some_idx ON public.foobar_1 USING btree (foo, bar)",
 					},
@@ -489,4 +489,13 @@ func buildIndexDroppedQueryPerfHazard() MigrationHazard {
 		Message: "Dropping this index means queries that use this index might perform worse because " +
 			"they will no longer will be able to leverage it.",
 	}
+}
+
+// keyColumns are the columns of an index that has them all as keys.
+func keyColumns(names ...string) []schema.IndexColumn {
+	var columns []schema.IndexColumn
+	for _, name := range names {
+		columns = append(columns, schema.IndexColumn{Name: name, Read: schema.IndexColumnReadKey})
+	}
+	return columns
 }
