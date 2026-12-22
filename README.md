@@ -116,8 +116,8 @@ Prohibited hazards in the following statements:
   domains.
 - Tables: columns, defaults, identity columns, generated columns (stored, and
   virtual on PostgreSQL 18), collations, nullability, type changes, logged and
-  unlogged tables, replica identity, storage parameters, row-level security
-  settings.
+  unlogged tables, replica identity (also `USING INDEX`), storage parameters,
+  row-level security settings.
 - Indexes (ordinary, unique, partial, expression, hash), primary keys and unique
   constraints (also `WITHOUT OVERLAPS`, on PostgreSQL 18), `EXCLUDE`
   constraints, check constraints, foreign keys.
@@ -133,6 +133,7 @@ Prohibited hazards in the following statements:
   enums, composite types and their attributes, domains, functions, procedures,
   triggers and policies.
 - Privileges, default privileges and ownership.
+- Every construct above, as SQL: [Supported SQL](#supported-sql).
 
 ### How it keeps the database online
 
@@ -338,3 +339,252 @@ pg-schema-diff by Stripe, Inc., used under the MIT license.
 PostgreSQL and Postgres are trademarks of the PostgreSQL Community Association
 of Canada. This project is not affiliated with or endorsed by it.
 <!-- #endregion license-and-origin -->
+
+## Supported SQL
+
+Everything in "What it manages", as SQL. It is one small shop schema, and
+PostgreSQL 18 is the server it is checked on: every release of PGMP plans it
+from an empty database, applies the plan and gets an empty plan the second
+time. Roles are not managed, so the two used here must exist already.
+
+<!-- #region supported-sql -->
+### Schemas, extensions and types
+
+```sql
+CREATE SCHEMA audit;
+CREATE EXTENSION btree_gist;
+
+CREATE TYPE order_status AS ENUM
+    ('open', 'paid', 'shipped');
+CREATE TYPE address AS (
+    street text,
+    city   text
+);
+CREATE DOMAIN email AS text
+    CHECK (VALUE LIKE '%@%');
+```
+
+### Sequences
+
+```sql
+CREATE SEQUENCE invoice_number
+    START 1000;
+CREATE UNLOGGED SEQUENCE scratch_ids;
+```
+
+### Tables
+
+```sql
+CREATE TABLE customers (
+    id       bigint GENERATED ALWAYS
+             AS IDENTITY PRIMARY KEY,
+    email    email NOT NULL UNIQUE,
+    name     text COLLATE "C" NOT NULL,
+    city     text,
+    postcode text,
+    ship_to  address
+);
+
+CREATE TABLE orders (
+    id        bigint GENERATED ALWAYS
+              AS IDENTITY PRIMARY KEY,
+    customer  bigint NOT NULL
+              REFERENCES customers (id),
+    status    order_status NOT NULL
+              DEFAULT 'open',
+    total     numeric(12, 2)
+              CHECK (total >= 0),
+    placed_at timestamptz NOT NULL
+              DEFAULT now(),
+    closed_at timestamptz,
+    with_vat  numeric(12, 2) GENERATED
+              ALWAYS AS (total * 1.2) STORED,
+    rounded   numeric(12) GENERATED
+              ALWAYS AS (round(total)) VIRTUAL
+) WITH (fillfactor = 80);
+
+CREATE UNLOGGED TABLE page_views (
+    id      serial PRIMARY KEY,
+    seen_at timestamptz,
+    path    text
+);
+
+ALTER TABLE customers REPLICA IDENTITY
+    USING INDEX customers_email_key;
+ALTER TABLE page_views
+    REPLICA IDENTITY FULL;
+```
+
+### Indexes and constraints
+
+```sql
+CREATE UNIQUE INDEX one_open_order
+    ON orders (customer)
+    WHERE closed_at IS NULL;
+CREATE INDEX customers_by_lower_email
+    ON customers (lower(email::text));
+CREATE INDEX orders_latest
+    ON orders (placed_at DESC);
+CREATE INDEX views_by_path
+    ON page_views USING hash (path);
+
+ALTER TABLE orders ADD CONSTRAINT
+    shipped_has_close_date CHECK
+    (status <> 'shipped'
+     OR closed_at IS NOT NULL);
+
+CREATE TABLE room_prices (
+    room  int,
+    valid daterange,
+    price numeric(8, 2) NOT NULL,
+    PRIMARY KEY
+        (room, valid WITHOUT OVERLAPS)
+);
+
+CREATE TABLE bookings (
+    id     serial PRIMARY KEY,
+    room   int NOT NULL,
+    during tstzrange NOT NULL,
+    EXCLUDE USING gist
+        (room WITH =, during WITH &&)
+);
+```
+
+### Extended statistics
+
+```sql
+CREATE STATISTICS city_postcode
+    (dependencies, ndistinct)
+    ON city, postcode FROM customers;
+ALTER STATISTICS city_postcode
+    SET STATISTICS 500;
+```
+
+### Functions, procedures and triggers
+
+```sql
+CREATE FUNCTION add_vat(amount numeric)
+RETURNS numeric LANGUAGE sql IMMUTABLE
+RETURN amount * 1.2;
+
+CREATE FUNCTION open_order_count()
+RETURNS bigint LANGUAGE sql
+BEGIN ATOMIC
+    SELECT count(*) FROM orders
+    WHERE closed_at IS NULL;
+END;
+
+CREATE PROCEDURE close_order(order_id bigint)
+LANGUAGE sql
+BEGIN ATOMIC
+    UPDATE orders SET closed_at = now()
+    WHERE id = order_id;
+END;
+
+CREATE FUNCTION stamp_close() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.status = 'shipped' THEN
+        NEW.closed_at := coalesce(
+            NEW.closed_at, now());
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER orders_stamp_close
+    BEFORE INSERT OR UPDATE ON orders
+    FOR EACH ROW
+    EXECUTE FUNCTION stamp_close();
+ALTER TABLE orders
+    DISABLE TRIGGER orders_stamp_close;
+
+CREATE FUNCTION check_customer()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RETURN NULL;
+END
+$$;
+
+CREATE CONSTRAINT TRIGGER orders_customer
+    AFTER INSERT ON orders
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
+    EXECUTE FUNCTION check_customer();
+```
+
+### Row-level security
+
+```sql
+ALTER TABLE orders
+    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE orders
+    FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY own_orders ON orders
+    FOR SELECT
+    USING (customer = current_setting(
+        'app.customer', true)::bigint);
+```
+
+### Views and materialized views
+
+```sql
+CREATE VIEW open_orders AS
+    SELECT id, customer, total
+    FROM orders
+    WHERE closed_at IS NULL;
+
+CREATE MATERIALIZED VIEW daily_totals AS
+    SELECT placed_at::date AS day,
+           sum(total) AS total
+    FROM orders
+    GROUP BY 1;
+CREATE UNIQUE INDEX daily_totals_day
+    ON daily_totals (day);
+```
+
+### Comments
+
+```sql
+COMMENT ON SCHEMA audit IS 'Audit trail';
+COMMENT ON TABLE orders IS 'Customer orders';
+COMMENT ON COLUMN orders.total
+    IS 'Before VAT';
+COMMENT ON INDEX one_open_order
+    IS 'One open order per customer';
+COMMENT ON CONSTRAINT
+    shipped_has_close_date ON orders
+    IS 'A shipped order is closed';
+COMMENT ON VIEW open_orders
+    IS 'Orders not yet closed';
+COMMENT ON FUNCTION add_vat(numeric)
+    IS 'Adds 20 percent';
+COMMENT ON TRIGGER orders_stamp_close
+    ON orders IS 'Closes shipped orders';
+COMMENT ON POLICY own_orders ON orders
+    IS 'A customer sees their orders';
+COMMENT ON TYPE order_status
+    IS 'Where an order is';
+```
+
+### Privileges and ownership
+
+The roles `shop_reader` and `shop_owner` must exist.
+
+```sql
+GRANT USAGE ON SCHEMA audit
+    TO shop_reader;
+GRANT SELECT ON orders, open_orders
+    TO shop_reader;
+GRANT SELECT (id, name) ON customers
+    TO shop_reader;
+GRANT EXECUTE ON FUNCTION add_vat(numeric)
+    TO shop_reader;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA audit
+    GRANT SELECT ON TABLES TO shop_reader;
+
+ALTER TABLE page_views OWNER TO shop_owner;
+```
+<!-- #endregion supported-sql -->

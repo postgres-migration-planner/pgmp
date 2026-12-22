@@ -59,6 +59,10 @@ before the work is done.
    model of its object and is planned from there; do not add one to the query.
 7. Add acceptance tests.
 8. Say in `docs/` what it does and what it refuses.
+9. Add the object to "What it manages" in the README, and its SQL to the
+   "Supported SQL" section. A test runs that SQL on PostgreSQL 18 (plan, apply,
+   plan again: the second plan must be empty), so a construct the tool refuses
+   or does not converge on cannot be listed there.
 
 ## The documentation site
 
