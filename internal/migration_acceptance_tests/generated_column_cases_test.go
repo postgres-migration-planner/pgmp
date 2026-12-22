@@ -1,15 +1,12 @@
 package migration_acceptance_tests
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/postgres-migration-planner/pgmp/pkg/diff"
-	"github.com/postgres-migration-planner/pgmp/pkg/log"
-	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -406,27 +403,10 @@ func TestChangedGenerationExpressionOnRows(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			db, err := pgEngine.CreateDatabase()
-			require.NoError(t, err)
-			defer db.DropDB()
-			pool, err := sql.Open("pgx", db.GetDSN())
-			require.NoError(t, err)
-			defer pool.Close()
-			require.NoError(t, applyDDL(db, []string{tc.old, fmt.Sprintf("INSERT INTO foobar(a) VALUES %s;", tc.rows)}))
-
-			tempDbFactory, err := tempdb.NewOnInstanceFactory(ctx, func(ctx context.Context, dbName string) (*sql.DB, error) {
-				return sql.Open("pgx", pgEngine.GetPostgresDatabaseConnOpts().With("dbname", dbName).ToDSN())
-			})
-			require.NoError(t, err)
-			defer tempDbFactory.Close()
-			plan, err := diff.Generate(ctx, diff.DBSchemaSource(pool), diff.DDLSchemaSource([]string{tc.new}),
-				diff.WithTempDbFactory(tempDbFactory), diff.WithLogger(log.SimpleLogger()))
-			require.NoError(t, err)
-			require.NoError(t, applyPlan(db, plan), prettySprintPlan(plan))
+			pool := migrateRows(t, []string{tc.old, fmt.Sprintf("INSERT INTO foobar(a) VALUES %s;", tc.rows)}, []string{tc.new})
 
 			var got sql.NullInt64
-			require.NoError(t, pool.QueryRowContext(ctx, "SELECT b FROM foobar ORDER BY a LIMIT 1").Scan(&got))
+			require.NoError(t, pool.QueryRow("SELECT b FROM foobar ORDER BY a LIMIT 1").Scan(&got))
 			assert.Equal(t, tc.want, got)
 		})
 	}

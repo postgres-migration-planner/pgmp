@@ -356,7 +356,9 @@ SELECT
     -- in their physical order; empty for an ordinary column. Where PostgreSQL
     -- records the reads depends on its version (14: dependencies of the column
     -- itself; 18: dependencies of its pg_attrdef row), so both are read.
-    pg_catalog.format_type(a.atttypid, a.atttypmod) AS column_type
+    pg_catalog.format_type(a.atttypid, a.atttypmod) AS column_type,
+    -- The lower identifiers are of what PostgreSQL ships.
+    a.atttypid >= 16384 AS has_user_defined_type
 FROM pg_catalog.pg_attribute AS a
 LEFT JOIN
     pg_catalog.pg_attrdef AS d
@@ -398,17 +400,8 @@ SELECT
     i.indisunique AS index_is_unique,
     COALESCE(parent_c.relname, '')::TEXT AS parent_index_name,
     COALESCE(parent_namespace.nspname, '')::TEXT AS parent_index_schema_name,
-    (
-        SELECT
-            ARRAY_AGG(
-                att.attname
-                ORDER BY indkey_ord.ord
-            )
-        FROM UNNEST(i.indkey) WITH ORDINALITY AS indkey_ord (attnum, ord)
-        INNER JOIN
-            pg_catalog.pg_attribute AS att
-            ON att.attrelid = table_c.oid AND indkey_ord.attnum = att.attnum
-    )::TEXT [] AS column_names,
+    index_columns.column_names,
+    index_columns.column_reads,
     COALESCE(
         pg_catalog.obj_description(c.oid, 'pg_class'), ''
     )::TEXT AS description,
@@ -458,6 +451,46 @@ LEFT JOIN
 LEFT JOIN
     pg_catalog.pg_namespace AS parent_namespace
     ON parent_c.relnamespace = parent_namespace.oid
+-- The columns the index reads, and how. The stored expressions and predicate
+-- name a column by its number, and the whole row, which reads every column, by
+-- number 0. pg_depend does not tell a key from an expression.
+CROSS JOIN
+    LATERAL (
+        SELECT
+            COALESCE(
+                ARRAY_AGG(
+                    att.attname
+                    ORDER BY att.attname
+                ), '{}'
+            )::TEXT [] AS column_names,
+            COALESCE(
+                ARRAY_AGG(
+                    CASE
+                        WHEN
+                            CONCAT(i.indexprs, i.indpred)
+                            ~ (':varattno (0|' || att.attnum || ') ')
+                            THEN 'expression'
+                        WHEN
+                            att.attnum = ANY(
+                                (i.indkey::INT2 [])[0:i.indnkeyatts - 1]
+                            )
+                            THEN 'key'
+                        ELSE 'included'
+                    END
+                    ORDER BY att.attname
+                ), '{}'
+            )::TEXT [] AS column_reads
+        FROM pg_catalog.pg_attribute AS att
+        WHERE
+            att.attrelid = i.indrelid
+            AND att.attnum > 0
+            AND NOT att.attisdropped
+            AND (
+                att.attnum = ANY(i.indkey::INT2 [])
+                OR CONCAT(i.indexprs, i.indpred)
+                ~ (':varattno (0|' || att.attnum || ') ')
+            )
+    ) AS index_columns
 WHERE
     table_namespace.nspname NOT IN ('pg_catalog', 'information_schema')
     AND table_namespace.nspname !~ '^pg_toast'

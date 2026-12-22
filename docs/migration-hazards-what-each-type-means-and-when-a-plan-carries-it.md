@@ -49,8 +49,15 @@ dropped because it becomes a view.
 
 #### `CORRECTNESS`
 
-The result may differ from what you expect without any error:
+What the statement does depends on your rows or on what else uses the database,
+and the plan cannot check that:
 
+- the drop of a unique index or constraint before the values of its columns
+  change: until the new one is built, duplicate rows are accepted and
+  `ON CONFLICT` on those columns fails;
+- a type change under a unique index that the new values might not satisfy: the
+  statement then fails and changes nothing (for both, see
+  [Online migration techniques](online-migration-techniques-and-statement-timeouts.md#techniques));
 - a change of replica identity, which changes what logical replication sends;
 - a function replaced under a check constraint that calls it, whose stored rows
   are not rechecked (see
