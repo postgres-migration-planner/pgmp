@@ -75,6 +75,12 @@ npm run preview --prefix site
 - The landing page takes the example, the install line and the footer from the
   README between `<!-- #region name -->` and `<!-- #endregion name -->`. Keep
   the markers when you edit those sections.
+- A table is for short values that fit a phone. Sentences, long code and
+  lists of options are not table cells: write one heading (or one list item)
+  per entry instead, so that each entry is also in "On this page" and has its
+  own link. Check every page at 390 px before a change that adds a table: a
+  page or an element other than a code block that is wider than the screen is
+  a defect. Code blocks may scroll inside themselves.
 - Write links between files as relative links to the `.md` file, as GitHub
   needs. A link to a missing page fails the build.
 - A push to `main` publishes the built site to

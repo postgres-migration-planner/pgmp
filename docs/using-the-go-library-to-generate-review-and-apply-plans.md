@@ -11,13 +11,13 @@ go get github.com/postgres-migration-planner/pgmp@latest
 Package documentation: <https://pkg.go.dev/github.com/postgres-migration-planner/pgmp>.
 `cmd/pgmp` is a complete example.
 
-| Package | What it holds |
-|---|---|
-| `pkg/diff` | `Generate`, the schema sources, the plan options, `Plan`, `Statement` and the hazard types. |
-| `pkg/tempdb` | The factory that creates temporary databases. |
-| `pkg/schema` | `GetSchemaHash`, for [drift detection](detecting-drift-between-a-database-and-its-declared-schema.md). |
-| `pkg/sqldb` | `Queryable`, the interface a database handle has to satisfy (`*sql.DB` or `*sql.Conn`). |
-| `pkg/log` | The `Logger` interface and a simple implementation. |
+The packages:
+
+- `pkg/diff`: `Generate`, the schema sources, the plan options, `Plan`, `Statement` and the hazard types.
+- `pkg/tempdb`: the factory that creates temporary databases.
+- `pkg/schema`: `GetSchemaHash`, for [drift detection](detecting-drift-between-a-database-and-its-declared-schema.md).
+- `pkg/sqldb`: `Queryable`, the interface a database handle has to satisfy (`*sql.DB` or `*sql.Conn`).
+- `pkg/log`: the `Logger` interface and a simple implementation.
 
 ## 1. Generate a plan
 
@@ -86,24 +86,24 @@ func main() {
 
 ### Schema sources
 
-| Function | Reads the schema from |
-|---|---|
-| `diff.DBSchemaSource(queryable)` | A live database. Give it a `*sql.DB` with a maximum number of connections set. |
-| `diff.DirSchemaSource(dirs)` | The `.sql` files under the directories. Needs a temporary database factory. |
-| `diff.DDLSchemaSource(statements)` | DDL strings. Needs a temporary database factory. |
+Each function reads the schema from a different place:
+
+- `diff.DBSchemaSource(queryable)`: a live database. Give it a `*sql.DB` with a maximum number of connections set.
+- `diff.DirSchemaSource(dirs)`: the `.sql` files under the directories. Needs a temporary database factory.
+- `diff.DDLSchemaSource(statements)`: DDL strings. Needs a temporary database factory.
 
 ### Plan options
 
-| Option | Effect |
-|---|---|
-| `WithTempDbFactory` | The factory for temporary databases. Required for DDL sources and for validation. |
-| `WithDataPackNewTables` | Pack the columns of new tables. |
-| `WithRespectColumnOrder` | Treat a change in the column order of an existing table as a change (refused). Default: ignored. |
-| `WithDoNotValidatePlan` | Skip [validation](how-a-plan-is-validated-against-a-temporary-database-and-what-validation-proves.md). |
-| `WithIncludeSchemas`, `WithExcludeSchemas` | Limit the schemas read. `WithGetSchemaOpts` takes the options of `pkg/schema`. |
-| `WithNoConcurrentIndexOps` | Create and drop indexes without `CONCURRENTLY`. |
-| `WithLogger` | Where non-fatal errors go. |
-| `WithRandReader` | Seeds the random names of temporary objects, so tests can be deterministic. |
+The options:
+
+- `WithTempDbFactory`: the factory for temporary databases. Required for DDL sources and for validation.
+- `WithDataPackNewTables`: pack the columns of new tables.
+- `WithRespectColumnOrder`: treat a change in the column order of an existing table as a change (refused). Default: ignored.
+- `WithDoNotValidatePlan`: skip [validation](how-a-plan-is-validated-against-a-temporary-database-and-what-validation-proves.md).
+- `WithIncludeSchemas`, `WithExcludeSchemas`: limit the schemas read. `WithGetSchemaOpts` takes the options of `pkg/schema`.
+- `WithNoConcurrentIndexOps`: create and drop indexes without `CONCURRENTLY`.
+- `WithLogger`: where non-fatal errors go.
+- `WithRandReader`: seeds the random names of temporary objects, so tests can be deterministic.
 
 ## 2. The plan
 

@@ -182,6 +182,7 @@ export default defineConfig({
     ],
     socialLinks: [{ icon: 'github', link: repository }],
     search: { provider: 'local' },
+    outline: { level: [2, 4] },
     footer: { message: footerParagraphs.join('<br>') },
   },
 })
