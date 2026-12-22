@@ -258,6 +258,10 @@ func generateMigrationStatementsRecreatingViews(
 		return nil, err
 	}
 
+	if err := refuseUnmodelledChanges(diff); err != nil {
+		return nil, err
+	}
+
 	if planOptions.dataPackNewTables {
 		// Instead of enabling ignoreChangesToColOrder by default, force the user to enable ignoreChangesToColOrder.
 		// This ensures the user knows what's going on behind-the-scenes
@@ -356,6 +360,10 @@ func setSchemaForEmptyDatabase(ctx context.Context, emptyDb *tempdb.Database, ta
 	if err != nil {
 		return fmt.Errorf("getting schema from empty database: %w", err)
 	}
+
+	// The generator has no statement for the objects the model does not hold, and a plan that changes one
+	// is refused before it is validated, so the schema is rebuilt without them.
+	startingSchema.UnmodelledObjects, targetSchema.UnmodelledObjects = nil, nil
 
 	statements, err := generateMigrationStatements(startingSchema, targetSchema, &planOptions{})
 	if err != nil {

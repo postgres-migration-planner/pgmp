@@ -281,8 +281,8 @@ var (
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
 			GRANT UPDATE (content) ON schema_2.foo TO some_role_2 WITH GRANT OPTION;
 		`},
-			expectedHash:           "b131eafda7550569",
-			expectedHashBeforePG15: "fad3e500e2c4ef12",
+			expectedHash:           "a339329deb3aee10",
+			expectedHashBeforePG15: "395cdde30ca28a66",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -406,7 +406,7 @@ var (
 							{ColumnName: "content", Grantee: "some_role_1", Privilege: "SELECT", IsGrantable: false},
 							{ColumnName: "content", Grantee: "some_role_2", Privilege: "UPDATE", IsGrantable: true},
 						},
-						ReplicaIdentity: ReplicaIdentityIndex,
+						ReplicaIdentity: ReplicaIdentityUsingIndex("some_unique_idx"),
 						RLSEnabled:      true,
 					},
 					{
@@ -709,8 +709,8 @@ var (
 			ALTER TABLE foo_fk_1 ADD CONSTRAINT foo_fk_1_fk FOREIGN KEY (author, content) REFERENCES foo_1 (author, content)
 				NOT VALID;
 		`},
-			expectedHash:           "4b4a2c774ea814c8",
-			expectedHashBeforePG15: "16b43b9fdcc3d943",
+			expectedHash:           "d01bde6f2432de2c",
+			expectedHashBeforePG15: "b03cb0ec37d2d229",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -1261,7 +1261,7 @@ var (
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
 						CheckConstraints: nil,
-						ReplicaIdentity:  "d",
+						ReplicaIdentity:  ReplicaIdentityDefault,
 						ParentTable:      &SchemaQualifiedName{SchemaName: "schema_filtered_1", EscapedName: "\"foobar\""},
 						ForValues:        "FOR VALUES IN ('1')",
 					},
@@ -1288,7 +1288,7 @@ var (
 						Columns: []Column{
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
-						ReplicaIdentity: "d",
+						ReplicaIdentity: ReplicaIdentityDefault,
 						PartitionKeyDef: "LIST (id)",
 					},
 				},
@@ -1314,7 +1314,7 @@ var (
 						Columns: []Column{
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
-						ReplicaIdentity: "d",
+						ReplicaIdentity: ReplicaIdentityDefault,
 						PartitionKeyDef: "LIST (id)",
 					},
 					{
@@ -1323,7 +1323,7 @@ var (
 							{Name: "id", Type: "character varying(255)", IsNullable: false, Size: -1, Collation: defaultCollation},
 						},
 						CheckConstraints: nil,
-						ReplicaIdentity:  "d",
+						ReplicaIdentity:  ReplicaIdentityDefault,
 						ParentTable:      &SchemaQualifiedName{SchemaName: "schema_1", EscapedName: "\"foobar\""},
 						ForValues:        "FOR VALUES IN ('1')",
 					},
@@ -1348,8 +1348,8 @@ var (
 				CREATE TYPE pg_temp.color AS ENUM ('red', 'green', 'blue');
 			`},
 			// Assert empty schema hash, since we want to validate specifically that this hash is deterministic
-			expectedHash:           "88672a4b111c43a5",
-			expectedHashBeforePG15: "868ef452ba32df31",
+			expectedHash:           "45f615bc7f54511b",
+			expectedHashBeforePG15: "aabdbebaa612451",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -1615,6 +1615,16 @@ func fillDefaultObjectOwners(s Schema) Schema {
 	for i := range s.Enums {
 		if s.Enums[i].Owner == "" {
 			s.Enums[i].Owner = "postgres"
+		}
+	}
+	for i := range s.CompositeTypes {
+		if s.CompositeTypes[i].Owner == "" {
+			s.CompositeTypes[i].Owner = "postgres"
+		}
+	}
+	for i := range s.Domains {
+		if s.Domains[i].Owner == "" {
+			s.Domains[i].Owner = "postgres"
 		}
 	}
 	for i := range s.Tables {

@@ -6,7 +6,7 @@ refuses to run a plan that carries a hazard you did not allow.
 
 A hazard-free statement is one the tool has no warning for. That is not a
 guarantee: see
-[What a plan does not see](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md)
+[What a plan does not change](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md)
 for a rewrite the plan cannot predict.
 
 ## The twelve types
@@ -25,6 +25,8 @@ A statement locks out reads and writes for a time that grows with the data:
   expression of a virtual `NOT NULL` column);
 - adding a `NOT NULL` or a check constraint to a domain (every table that uses
   it is scanned);
+- adding an `EXCLUDE` constraint, or a primary key or unique constraint
+  `WITHOUT OVERLAPS`;
 - dropping an index without `CONCURRENTLY`.
 
 #### `ACQUIRES_SHARE_LOCK`
@@ -78,8 +80,10 @@ carries it too, on the drop of the old index.
 
 #### `IMPACTS_DATABASE_PERFORMANCE`
 
-A statement that reads many rows without blocking: the `ANALYZE` that follows
-a column type, collation or stored generated expression change.
+- A statement that reads many rows without blocking: the `ANALYZE` that follows
+  a column type, collation or stored generated expression change.
+- A statement after which queries may be planned worse: dropping extended
+  statistics, also when they are created again.
 
 ### Access and other changes
 

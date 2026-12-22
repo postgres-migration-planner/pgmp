@@ -119,17 +119,19 @@ Prohibited hazards in the following statements:
   unlogged tables, replica identity, storage parameters, row-level security
   settings.
 - Indexes (ordinary, unique, partial, expression, hash), primary keys and unique
+  constraints (also `WITHOUT OVERLAPS`, on PostgreSQL 18), `EXCLUDE`
   constraints, check constraints, foreign keys.
-- Sequences: standalone, serial and identity.
+- Extended statistics (`CREATE STATISTICS`), with their statistics target.
+- Sequences: standalone, serial and identity, logged and unlogged.
 - Functions and procedures (SQL, PL/pgSQL and SQL-standard `BEGIN ATOMIC`
   bodies), triggers (including constraint triggers and their enabled state),
   row-level security policies.
 - Views and materialized views, with their indexes and populated state.
 - Comments (`COMMENT ON`) on schemas, extensions, tables and their columns,
-  views and materialized views and their columns, sequences, indexes, primary
-  key, unique, check and foreign key constraints, enums, composite types and
-  their attributes, domains, functions, procedures, triggers and policies. A
-  comment on a domain's constraint is not read.
+  views and materialized views and their columns, sequences, indexes, extended
+  statistics, primary key, unique, exclusion, check and foreign key constraints,
+  enums, composite types and their attributes, domains, functions, procedures,
+  triggers and policies.
 - Privileges, default privileges and ownership.
 
 ### How it keeps the database online
@@ -166,7 +168,9 @@ See [Online migration techniques and statement timeouts](docs/online-migration-t
   tables, types, functions, views and policies are created and dropped in an
   order PostgreSQL accepts.
 - **Refusals instead of guesses.** A migration that cannot be done safely is
-  refused with an error that names the object. See
+  refused with an error that names the object. That includes a difference in
+  something the tool reads but has no statement for, so an empty plan does not
+  hide one. See
   [Migrations the tool refuses](docs/migrations-the-tool-refuses-and-the-limits-of-ordering-and-re-creation.md).
 - **Plans that converge.** A definition PostgreSQL prints is read back so that
   the object created from it is the same object, and the next plan is empty. See
@@ -191,8 +195,8 @@ See [Privileges, default privileges and ownership](docs/privileges-default-privi
 ### Functions, views and types with their dependents
 
 - When a function has to be dropped and created again, the views,
-  materialized views, SQL-standard function bodies, policies, column defaults
-  and triggers that use it are re-created around it, keeping grants, owners and
+  materialized views, SQL-standard function bodies, policies, column defaults,
+  triggers and extended statistics that use it are re-created around it, keeping grants, owners and
   comments. A table check constraint, an index, a generated column or a domain
   check that calls it makes the plan refuse, and a procedure that calls it is
   not re-created, so the plan fails validation. A re-created composite type or
@@ -298,22 +302,27 @@ columns need 18.
 
 ## Limits
 
-- **An `EXCLUDE` constraint is planned as an ordinary index that enforces
-  nothing.** The constraint itself is not created.
-- **A check constraint that is `NOT ENFORCED` is planned as `NOT VALID`**,
-  which PostgreSQL enforces for new rows.
+- **A difference in what no statement is planned for is refused**: rules,
+  aggregates, a check constraint that is `NOT ENFORCED`, a column's storage,
+  compression and statistics target, the default of a view's column,
+  publications, event triggers, collations, privileges changed on what
+  PostgreSQL or an extension ships, and more. The error names each one and says
+  what to do. What is the same on both sides is not refused, but a plan cannot
+  be validated when a table or view needs, for example, your own collation or
+  aggregate.
+- **An `EXCLUDE` constraint, or a key `WITHOUT OVERLAPS`, is added under a
+  lock**, because PostgreSQL has no online way to add one.
 - **Partitioned tables and their partitions are refused.**
 - **Renaming** an object is a drop and an add.
 - A plan is applied statement by statement, not in one transaction. If a
   statement fails, the earlier ones stay applied.
-- **Not in the model** (never planned, never compared): roles, rules,
-  aggregates, extended statistics, publications, collations and event
-  triggers.
+- **Not compared**: roles, subscriptions, the database's own settings and
+  privileges, and the names of `NOT NULL` constraints.
 - Some migrations are refused or fail validation; the list is in the documents
   below.
 
 See [Migrations the tool refuses](docs/migrations-the-tool-refuses-and-the-limits-of-ordering-and-re-creation.md)
-and [What a plan does not see](docs/what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md).
+and [What a plan does not change](docs/what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md).
 
 ## Contributing
 

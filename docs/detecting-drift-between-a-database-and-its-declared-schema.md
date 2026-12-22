@@ -20,12 +20,15 @@ change by hand in production:
 - the enabled state of a trigger;
 - a check constraint or a foreign key that is `NOT VALID`.
 
+Drift in something the tool reads but has no statement for, such as a column's
+storage or a rule, makes `plan` fail with an error that names it.
+
 Run `plan` on a schedule, or in CI against a staging copy, and treat a
 non-empty plan as an alert. The exit status of `plan` is zero in both cases;
 read the output (`--output-format json` gives an empty `statements` list).
 
-What the schema model does not hold cannot drift visibly; see
-[What a plan does not see](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md).
+The few things that are not compared at all are listed in
+[What a plan does not change](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md).
 
 ## The schema hash: has the database changed since the plan?
 
@@ -47,8 +50,8 @@ if hash != plan.CurrentSchemaHash {
 Pass the same `GetSchemaOpt`s (`schema.WithIncludeSchemas`,
 `schema.WithExcludeSchemas`) that the plan used.
 
-The hash covers the schema model, including the populated state of
-materialized views. It does not cover the role that reads the schema or the
+The hash covers everything the tool reads, including the populated state of
+materialized views and what no statement is planned for. It does not cover the role that reads the schema or the
 server version, which describe the session and the server and not the schema.
 
 The command line prints the hash but does not compare it: `apply` generates the

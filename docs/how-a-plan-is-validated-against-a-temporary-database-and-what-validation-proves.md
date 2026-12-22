@@ -35,10 +35,13 @@ everything listed under "Only validation checks routine bodies" below.
   compared.
 - The printed text of a function or a view. Their canonical form is compared,
   because PostgreSQL does not always print a definition the same way twice.
-
-Validation sees only what the schema model holds. Objects the model does not
-hold are not compared; see
-[What a plan does not see](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md).
+- What no statement is planned for (rules, aggregates, a column's storage and
+  the rest of
+  [What a plan does not change](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md)).
+  The temporary database is rebuilt without these. A plan that would change one
+  is refused before validation starts. When something else in the schema needs
+  one, the rebuild fails and names the statement; see
+  [When validation cannot run](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md#when-validation-cannot-run).
 
 ## Only validation checks routine bodies
 
