@@ -95,11 +95,7 @@ func (o oldAndNew[S]) GetOld() S {
 type (
 	namedSchemaDiff struct {
 		oldAndNew[schema.NamedSchema]
-		privilegesDiff listDiff[schema.SchemaPrivilege, schemaPrivilegeDiff]
-	}
-
-	schemaPrivilegeDiff struct {
-		oldAndNew[schema.SchemaPrivilege]
+		privilegesDiff listDiff[schema.Privilege, privilegeDiff]
 	}
 
 	defaultPrivilegeDiff struct {
@@ -250,17 +246,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		old.NamedSchemas,
 		new.NamedSchemas,
 		func(old, new schema.NamedSchema, _, _ int) (namedSchemaDiff, bool, error) {
-			oldPrivileges := filterSchemaOwnerPrivileges(old.Privileges, old.Owner)
-			newPrivileges := filterSchemaOwnerPrivileges(new.Privileges, new.Owner)
-			privilegesDiff, err := diffLists(
-				oldPrivileges,
-				newPrivileges,
-				func(old, new schema.SchemaPrivilege, _, _ int) (schemaPrivilegeDiff, bool, error) {
-					// Recreate the privilege if IsGrantable changes
-					recreate := old.IsGrantable != new.IsGrantable
-					return schemaPrivilegeDiff{oldAndNew[schema.SchemaPrivilege]{old: old, new: new}}, recreate, nil
-				},
-			)
+			privilegesDiff, err := buildPrivilegeDiffs(schemaPrivilegesOfOthers(old), schemaPrivilegesOfOthers(new))
 			if err != nil {
 				return namedSchemaDiff{}, false, fmt.Errorf("diffing schema privileges: %w", err)
 			}
@@ -624,19 +610,16 @@ func refusePartitionedTables(schemas ...schema.Schema) error {
 	return nil
 }
 
-func filterSchemaOwnerPrivileges(privileges []schema.SchemaPrivilege, owner string) []schema.SchemaPrivilege {
-	if owner == "" {
-		return privileges
-	}
-
-	var filtered []schema.SchemaPrivilege
-	for _, privilege := range privileges {
-		if privilege.Grantee == owner && (privilege.Privilege == "USAGE" || privilege.Privilege == "CREATE") {
-			continue
+// schemaPrivilegesOfOthers returns the privileges on a schema without the ones of its owner, which are
+// never planned.
+func schemaPrivilegesOfOthers(s schema.NamedSchema) []schema.Privilege {
+	var privileges []schema.Privilege
+	for _, p := range s.Privileges {
+		if s.Owner == "" || p.Grantee != s.Owner {
+			privileges = append(privileges, schema.Privilege(p))
 		}
-		filtered = append(filtered, privilege)
 	}
-	return filtered
+	return privileges
 }
 
 func buildTableDiff(oldTable, newTable schema.Table, _, _ int) (diff tableDiff, requiresRecreation bool, err error) {
@@ -902,17 +885,6 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolving default privilege sql statements: %w", err)
 	}
-	earlyExtensions, err := extensionsBeforeDefaultPrivileges(diff)
-	if err != nil {
-		return nil, err
-	}
-	earlyExtensionStatements, err := (&listDiff[schema.Extension, extensionDiff]{adds: earlyExtensions}).resolveToSQLGroupedByEffect(&extensionSQLGenerator{})
-	if err != nil {
-		return nil, fmt.Errorf("resolving extensions created before default privileges: %w", err)
-	}
-	diff.extensionDiffs.adds = slices.DeleteFunc(slices.Clone(diff.extensionDiffs.adds), func(e schema.Extension) bool {
-		return e.PrecedesDefaultPrivileges
-	})
 
 	extensionStatements, err := diff.extensionDiffs.resolveToSQLGroupedByEffect(&extensionSQLGenerator{})
 	if err != nil {
@@ -1084,7 +1056,6 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	statements = append(statements, schemaDefaultPrivilegeStatements...)
 	statements = append(statements, namedSchemaStatements.Adds...)
 	statements = append(statements, namedSchemaStatements.Alters...)
-	statements = append(statements, earlyExtensionStatements.Adds...)
 	statements = append(statements, otherDefaultPrivilegeStatements...)
 	statements = append(statements, extensionStatements.Adds...)
 	statements = append(statements, extensionStatements.Alters...)

@@ -134,9 +134,8 @@ type createdObject struct {
 
 // at returns the privileges the object starts with. PostgreSQL takes the class default, replaced by
 // the database-wide rule of the role, and adds the rule of the schema. The privileges of the owner are
-// left out, because the owner is given all of them in the end. missingFromOwner are the ones a rule
-// takes from the role that creates the object, and that its new owner therefore lacks.
-func (s startingPrivileges) at(object createdObject) (held, missingFromOwner []schema.Privilege) {
+// left out: the owner has all of them, and a rule that takes one away is refused.
+func (s startingPrivileges) at(object createdObject) ([]schema.Privilege, error) {
 	owner := object.owner
 	if owner == "" {
 		owner = s.applyingRole
@@ -157,18 +156,18 @@ func (s startingPrivileges) at(object createdObject) (held, missingFromOwner []s
 			(rule.SchemaName != "" && rule.SchemaName != object.schemaName) {
 			continue
 		}
+		if err := refuseTakingFromOwnRole(rule); err != nil {
+			return nil, err
+		}
 		p := schema.Privilege{
 			Grantee:     rule.Grantee,
 			Privilege:   rule.Privilege,
 			IsGrantable: rule.Effect == schema.DefaultPrivilegeGrantedWithGrantOption,
 		}
-		switch {
-		case rule.Effect != schema.DefaultPrivilegeTakenAway:
-			grants = append(grants, p)
-		case rule.Grantee == creator:
-			missingFromOwner = append(missingFromOwner, schema.Privilege{Grantee: owner, Privilege: rule.Privilege})
-		default:
+		if rule.Effect == schema.DefaultPrivilegeTakenAway {
 			delete(heldByName, p.GetName())
+		} else {
+			grants = append(grants, p)
 		}
 	}
 	for _, p := range grants {
@@ -179,10 +178,11 @@ func (s startingPrivileges) at(object createdObject) (held, missingFromOwner []s
 		p.IsGrantable = p.IsGrantable || heldByName[p.GetName()].IsGrantable
 		heldByName[p.GetName()] = p
 	}
+	var held []schema.Privilege
 	for _, name := range slices.Sorted(maps.Keys(heldByName)) {
 		held = append(held, heldByName[name])
 	}
-	return held, missingFromOwner
+	return held, nil
 }
 
 // statementsToReach brings a newly created object from the privileges it starts with to the target's: a
@@ -194,7 +194,10 @@ func (s startingPrivileges) statementsToReach(
 	generator sqlVertexGenerator[schema.Privilege, privilegeDiff],
 	object createdObject,
 ) ([]Statement, error) {
-	held, missingFromOwner := s.at(object)
+	held, err := s.at(object)
+	if err != nil {
+		return nil, err
+	}
 	privilegesDiff, err := diffLists(held, targetPrivileges,
 		func(old, new schema.Privilege, _, _ int) (privilegeDiff, bool, error) {
 			// There is no ALTER for a grant option change: revoke the grant and grant it again.
@@ -213,9 +216,7 @@ func (s startingPrivileges) statementsToReach(
 		}
 		stmts = append(stmts, stripMigrationHazards(deletePartialGraph.statements()...)...)
 	}
-	// A target whose owner lacks a privilege is refused (refuseUnmodelledChanges), so here the owner has
-	// them all.
-	for _, p := range slices.Concat(missingFromOwner, privilegesDiff.adds) {
+	for _, p := range privilegesDiff.adds {
 		addPartialGraph, err := generator.Add(p)
 		if err != nil {
 			return nil, fmt.Errorf("generating grant statement for privilege %s: %w", p.GetName(), err)

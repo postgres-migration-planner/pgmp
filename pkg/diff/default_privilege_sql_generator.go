@@ -42,29 +42,10 @@ func defaultPrivilegeStatements(diffs listDiff[schema.DefaultPrivilege, defaultP
 	return slices.Concat(statements.Deletes, statements.Alters, statements.Adds), nil
 }
 
-// extensionsBeforeDefaultPrivileges returns the new extensions to create before the default privileges
-// change, so that their objects start without them as in the target. It fails when the database has
-// such default privileges already.
-func extensionsBeforeDefaultPrivileges(diff schemaDiff) ([]schema.Extension, error) {
-	var extensions []schema.Extension
-	for _, extension := range diff.extensionDiffs.adds {
-		if !extension.PrecedesDefaultPrivileges {
-			continue
-		}
-		for _, rule := range slices.Concat(diff.old.DefaultPrivileges, diff.old.DefaultPrivilegesOutsideFilter) {
-			if rule.TargetRole == diff.old.ApplyingRole && rule.ObjectType != "SCHEMAS" &&
-				(rule.SchemaName == "" || rule.SchemaName == extension.SchemaName) {
-				return nil, fmt.Errorf("creating extension %s: the target creates it before the default privileges "+
-					"that apply to its objects, and the current schema has default privileges already. "+
-					"Declare them before the extension: %w", extension.EscapedName, ErrNotImplemented)
-			}
-		}
-		extensions = append(extensions, extension)
-	}
-	return extensions, nil
-}
-
 func (d *defaultPrivilegeSQLGenerator) Add(p schema.DefaultPrivilege) ([]Statement, error) {
+	if err := refuseTakingFromOwnRole(p); err != nil {
+		return nil, err
+	}
 	if p.Effect == schema.DefaultPrivilegeTakenAway {
 		return revokeDefaultPrivilege(p), nil
 	}
@@ -72,10 +53,24 @@ func (d *defaultPrivilegeSQLGenerator) Add(p schema.DefaultPrivilege) ([]Stateme
 }
 
 func (d *defaultPrivilegeSQLGenerator) Delete(p schema.DefaultPrivilege) ([]Statement, error) {
+	if err := refuseTakingFromOwnRole(p); err != nil {
+		return nil, err
+	}
 	if p.Effect == schema.DefaultPrivilegeTakenAway {
 		return grantDefaultPrivilege(p), nil
 	}
 	return revokeDefaultPrivilege(p), nil
+}
+
+// refuseTakingFromOwnRole fails for a rule that takes a privilege from the role whose objects it applies
+// to. The privileges of an object's owner are not planned, so neither is what takes them away.
+func refuseTakingFromOwnRole(p schema.DefaultPrivilege) error {
+	if p.Effect != schema.DefaultPrivilegeTakenAway || p.Grantee != p.TargetRole {
+		return nil
+	}
+	return fmt.Errorf("the default privileges of role %s on %s take %s from the role itself, which no statement is planned for. "+
+		"Take them off both sides, or revoke the privilege from the owner of each object by hand: %w",
+		schema.EscapeIdentifier(p.TargetRole), p.ObjectType, p.Privilege, ErrNotImplemented)
 }
 
 func grantDefaultPrivilege(p schema.DefaultPrivilege) []Statement {

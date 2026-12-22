@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -402,8 +403,9 @@ type Extension struct {
 	Version string
 	// Description is the comment attached to the extension (pg_description). Empty means no comment.
 	Description string
-	// PrecedesDefaultPrivileges is whether an object of the extension lacks what the default privileges
-	// of the database give a new one, because the extension was created before them.
+	// PrecedesDefaultPrivileges is whether an object of the extension has what PostgreSQL gives a new one
+	// where the default privileges of the database give something else: the extension was created before
+	// them, or the privilege was changed by hand.
 	PrecedesDefaultPrivileges bool `hash:"ignore"`
 }
 
@@ -1393,7 +1395,7 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		return Schema{}, fmt.Errorf("starting extended statistics future: %w", err)
 	}
 
-	unmodelledObjectsFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() ([]UnmodelledObject, error) {
+	unmodelledObjectsFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() (fetchedUnmodelledObjects, error) {
 		return s.fetchUnmodelledObjects(ctx)
 	})
 	if err != nil {
@@ -1494,9 +1496,13 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		return Schema{}, fmt.Errorf("getting extended statistics: %w", err)
 	}
 
-	unmodelledObjects, err := unmodelledObjectsFuture.Get(ctx)
+	unmodelled, err := unmodelledObjectsFuture.Get(ctx)
 	if err != nil {
 		return Schema{}, fmt.Errorf("getting unmodelled objects: %w", err)
+	}
+	for i := range extensions {
+		extensions[i].PrecedesDefaultPrivileges = slices.Contains(unmodelled.extensionsBeforeDefaultPrivileges,
+			ObjectReference{Kind: ObjectReferenceKindExtension, Name: extensions[i].SchemaQualifiedName})
 	}
 
 	fkCons, err := fkConsFuture.Get(ctx)
@@ -1566,7 +1572,7 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		Triggers:              triggers,
 		Views:                 views,
 		MaterializedViews:     materializedViews,
-		UnmodelledObjects:     unmodelledObjects,
+		UnmodelledObjects:     unmodelled.objects,
 	}, nil
 }
 
@@ -1667,8 +1673,6 @@ func (s *schemaFetcher) fetchExtensions(ctx context.Context) ([]Extension, error
 			},
 			Version:     e.ExtensionVersion,
 			Description: e.Description,
-
-			PrecedesDefaultPrivileges: e.PrecedesDefaultPrivileges,
 		})
 	}
 

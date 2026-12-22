@@ -59,11 +59,12 @@ from being validated. See
 **Other**
 
 - Privileges revoked from an object's own owner.
-- Privileges changed on what PostgreSQL ships in `pg_catalog` or an extension
-  brings, such as `REVOKE EXECUTE ON FUNCTION pg_catalog.pg_sleep(float8) FROM
-  PUBLIC`. They are compared with the ones PostgreSQL or the extension gave
-  (`pg_init_privs`). The ones that the default privileges of the database give
-  the objects of an extension come with it when the plan creates it.
+- Privileges changed on what PostgreSQL ships in `pg_catalog`, such as `REVOKE
+  EXECUTE ON FUNCTION pg_catalog.pg_sleep(float8) FROM PUBLIC`. They are compared
+  with the ones PostgreSQL gave (`pg_init_privs`).
+- Privileges of an extension's objects, whether its script, the default privileges
+  or a statement of yours gave them. When a plan creates the extension, the ones
+  that its script and the default privileges are sure to give come with it.
 - Publications, and the tables and schemas in them.
 - Event triggers.
 - Foreign-data wrappers, foreign servers and user mappings. Their options can
@@ -73,7 +74,7 @@ from being validated. See
 - Security labels, and `DEPENDS ON EXTENSION`.
 
 An object that belongs to an extension is the extension's and is not reported,
-except for changed privileges on it.
+except for its privileges.
 
 ### When a plan reaches one of these through another object
 

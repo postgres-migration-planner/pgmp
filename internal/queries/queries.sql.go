@@ -1439,78 +1439,7 @@ SELECT
     extension_namespace.nspname::TEXT AS schema_name,
     COALESCE(
         pg_catalog.obj_description(ext.oid, 'pg_extension'), ''
-    )::TEXT AS description,
-    -- Whether an object of the extension still has the class default (no ACL)
-    -- where the default privileges of now give a new one something else.
-    EXISTS(
-        SELECT 1
-        FROM pg_catalog.pg_depend AS membership
-        INNER JOIN (
-            SELECT
-                'pg_proc'::REGCLASS AS classid,
-                pg_proc.oid AS objid,
-                pg_proc.pronamespace AS namespace_oid,
-                pg_proc.proowner AS owner_oid,
-                'f' AS default_acl_type,
-                ACLDEFAULT('f', pg_proc.proowner) AS class_default
-            FROM pg_catalog.pg_proc
-            WHERE pg_proc.proacl IS null
-            UNION ALL
-            SELECT
-                'pg_class'::REGCLASS AS classid,
-                pg_class.oid AS objid,
-                pg_class.relnamespace AS namespace_oid,
-                pg_class.relowner AS owner_oid,
-                CASE WHEN pg_class.relkind = 'S' THEN 'S' ELSE 'r' END
-                AS default_acl_type,
-                CASE
-                    WHEN pg_class.relkind = 'S'
-                        THEN ACLDEFAULT('s', pg_class.relowner)
-                    ELSE ACLDEFAULT('r', pg_class.relowner)
-                END AS class_default
-            FROM pg_catalog.pg_class
-            WHERE
-                pg_class.relacl IS null
-                AND pg_class.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
-            UNION ALL
-            SELECT
-                'pg_type'::REGCLASS AS classid,
-                pg_type.oid AS objid,
-                pg_type.typnamespace AS namespace_oid,
-                pg_type.typowner AS owner_oid,
-                'T' AS default_acl_type,
-                ACLDEFAULT('T', pg_type.typowner) AS class_default
-            FROM pg_catalog.pg_type
-            WHERE pg_type.typacl IS null
-        ) AS member
-            ON
-                membership.classid = member.classid
-                AND membership.objid = member.objid
-        LEFT JOIN pg_catalog.pg_default_acl AS database_wide
-            ON
-                member.owner_oid = database_wide.defaclrole
-                AND member.default_acl_type = database_wide.defaclobjtype::TEXT
-                AND database_wide.defaclnamespace = 0
-        LEFT JOIN pg_catalog.pg_default_acl AS of_schema
-            ON
-                member.owner_oid = of_schema.defaclrole
-                AND member.default_acl_type = of_schema.defaclobjtype::TEXT
-                AND member.namespace_oid = of_schema.defaclnamespace
-        WHERE
-            membership.refclassid = 'pg_extension'::REGCLASS
-            AND membership.refobjid = ext.oid
-            AND membership.deptype = 'e'
-            AND NOT (
-                member.class_default @> (
-                    COALESCE(database_wide.defaclacl, member.class_default)
-                    || COALESCE(of_schema.defaclacl, '{}')
-                )
-                AND (
-                    COALESCE(database_wide.defaclacl, member.class_default)
-                    || COALESCE(of_schema.defaclacl, '{}')
-                ) @> member.class_default
-            )
-    )::BOOLEAN AS precedes_default_privileges
+    )::TEXT AS description
 FROM pg_catalog.pg_namespace AS extension_namespace
 INNER JOIN
     pg_catalog.pg_extension AS ext
@@ -1522,12 +1451,11 @@ WHERE
 `
 
 type GetExtensionsRow struct {
-	Oid                       interface{}
-	ExtensionName             string
-	ExtensionVersion          string
-	SchemaName                string
-	Description               string
-	PrecedesDefaultPrivileges bool
+	Oid              interface{}
+	ExtensionName    string
+	ExtensionVersion string
+	SchemaName       string
+	Description      string
 }
 
 func (q *Queries) GetExtensions(ctx context.Context) ([]GetExtensionsRow, error) {
@@ -1545,7 +1473,6 @@ func (q *Queries) GetExtensions(ctx context.Context) ([]GetExtensionsRow, error)
 			&i.ExtensionVersion,
 			&i.SchemaName,
 			&i.Description,
-			&i.PrecedesDefaultPrivileges,
 		); err != nil {
 			return nil, err
 		}
@@ -3173,118 +3100,242 @@ owned_object AS (
     FROM user_namespace
 ),
 
+object_with_acl AS (
+    SELECT
+        'pg_proc'::REGCLASS::OID AS classid,
+        oid AS objid,
+        0 AS objsubid,
+        pronamespace AS namespace_oid,
+        proowner AS owner_oid,
+        proacl AS acl,
+        ACLDEFAULT('f', proowner) AS class_default,
+        'f' AS default_acl_type
+    FROM pg_catalog.pg_proc
+    UNION ALL
+    SELECT
+        'pg_class'::REGCLASS AS classid,
+        oid AS objid,
+        0 AS objsubid,
+        relnamespace AS namespace_oid,
+        relowner AS owner_oid,
+        relacl AS acl,
+        CASE
+            WHEN relkind = 'S' THEN ACLDEFAULT('s', relowner)
+            ELSE ACLDEFAULT('r', relowner)
+        END AS class_default,
+        CASE
+            WHEN relkind = 'S' THEN 'S'
+            WHEN relkind IN ('r', 'p', 'v', 'm', 'f') THEN 'r'
+        END AS default_acl_type
+    FROM pg_catalog.pg_class
+    UNION ALL
+    SELECT
+        'pg_class'::REGCLASS AS classid,
+        a.attrelid AS objid,
+        a.attnum AS objsubid,
+        c.relnamespace AS namespace_oid,
+        c.relowner AS owner_oid,
+        a.attacl AS acl,
+        ACLDEFAULT('c', c.relowner) AS class_default,
+        null AS default_acl_type
+    FROM pg_catalog.pg_attribute AS a
+    INNER JOIN pg_catalog.pg_class AS c ON a.attrelid = c.oid
+    WHERE NOT a.attisdropped
+    UNION ALL
+    SELECT
+        'pg_type'::REGCLASS AS classid,
+        t.oid AS objid,
+        0 AS objsubid,
+        t.typnamespace AS namespace_oid,
+        t.typowner AS owner_oid,
+        t.typacl AS acl,
+        ACLDEFAULT('T', t.typowner) AS class_default,
+        CASE
+            WHEN
+                t.typtype != 'm'
+                AND element.oid IS null
+                AND COALESCE(row_relation.relkind, 'c') = 'c'
+                THEN 'T'
+        END AS default_acl_type
+    FROM pg_catalog.pg_type AS t
+    LEFT JOIN pg_catalog.pg_type AS element
+        ON t.typelem = element.oid AND t.oid = element.typarray
+    LEFT JOIN pg_catalog.pg_class AS row_relation
+        ON t.typrelid = row_relation.oid
+    UNION ALL
+    SELECT
+        'pg_namespace'::REGCLASS AS classid,
+        oid AS objid,
+        0 AS objsubid,
+        oid AS namespace_oid,
+        nspowner AS owner_oid,
+        nspacl AS acl,
+        ACLDEFAULT('n', nspowner) AS class_default,
+        'n' AS default_acl_type
+    FROM pg_catalog.pg_namespace
+    UNION ALL
+    SELECT
+        'pg_language'::REGCLASS AS classid,
+        oid AS objid,
+        0 AS objsubid,
+        CASE
+            WHEN oid < 16384
+                THEN 'pg_catalog'::REGNAMESPACE::OID
+        END AS namespace_oid,
+        lanowner AS owner_oid,
+        lanacl AS acl,
+        ACLDEFAULT('l', lanowner) AS class_default,
+        null AS default_acl_type
+    FROM pg_catalog.pg_language
+    UNION ALL
+    SELECT
+        'pg_foreign_data_wrapper'::REGCLASS AS classid,
+        oid AS objid,
+        0 AS objsubid,
+        null AS namespace_oid,
+        fdwowner AS owner_oid,
+        fdwacl AS acl,
+        ACLDEFAULT('F', fdwowner) AS class_default,
+        null AS default_acl_type
+    FROM pg_catalog.pg_foreign_data_wrapper
+),
+
 shipped_object AS (
     SELECT
         candidate.classid,
         candidate.objid,
         candidate.objsubid,
-        candidate.acl,
-        candidate.initial_acl,
-        candidate.namespace_oid,
         candidate.owner_oid,
-        candidate.default_acl_type
-    FROM (
-        SELECT
-            'pg_proc'::REGCLASS::OID AS classid,
-            oid AS objid,
-            0 AS objsubid,
-            pronamespace AS namespace_oid,
-            proacl AS acl,
-            ACLDEFAULT('f', proowner) AS initial_acl,
-            proowner AS owner_oid,
-            'f' AS default_acl_type
-        FROM pg_catalog.pg_proc
-        UNION ALL
-        SELECT
-            'pg_class'::REGCLASS::OID AS classid,
-            oid AS objid,
-            0 AS objsubid,
-            relnamespace AS namespace_oid,
-            relacl AS acl,
-            CASE
-                WHEN relkind = 'S' THEN ACLDEFAULT('s', relowner)
-                ELSE ACLDEFAULT('r', relowner)
-            END AS initial_acl,
-            relowner AS owner_oid,
-            CASE WHEN relkind = 'S' THEN 'S' ELSE 'r' END AS default_acl_type
-        FROM pg_catalog.pg_class
-        UNION ALL
-        SELECT
-            'pg_class'::REGCLASS::OID AS classid,
-            c.oid AS objid,
-            a.attnum AS objsubid,
-            c.relnamespace AS namespace_oid,
-            a.attacl AS acl,
-            ACLDEFAULT('c', c.relowner) AS initial_acl,
-            c.relowner AS owner_oid,
-            null AS default_acl_type
-        FROM pg_catalog.pg_attribute AS a
-        INNER JOIN pg_catalog.pg_class AS c ON a.attrelid = c.oid
-        WHERE NOT a.attisdropped
-        UNION ALL
-        SELECT
-            'pg_type'::REGCLASS::OID AS classid,
-            oid AS objid,
-            0 AS objsubid,
-            typnamespace AS namespace_oid,
-            typacl AS acl,
-            ACLDEFAULT('T', typowner) AS initial_acl,
-            typowner AS owner_oid,
-            'T' AS default_acl_type
-        FROM pg_catalog.pg_type
-        UNION ALL
-        SELECT
-            'pg_namespace'::REGCLASS::OID AS classid,
-            oid AS objid,
-            0 AS objsubid,
-            oid AS namespace_oid,
-            nspacl AS acl,
-            ACLDEFAULT('n', nspowner) AS initial_acl,
-            nspowner AS owner_oid,
-            'n' AS default_acl_type
-        FROM pg_catalog.pg_namespace
-        UNION ALL
-        SELECT
-            'pg_language'::REGCLASS::OID AS classid,
-            oid AS objid,
-            0 AS objsubid,
-            CASE
-                WHEN lanname IN ('internal', 'c', 'sql')
-                    THEN 'pg_catalog'::REGNAMESPACE::OID
-            END AS namespace_oid,
-            lanacl AS acl,
-            ACLDEFAULT('l', lanowner) AS initial_acl,
-            lanowner AS owner_oid,
-            null AS default_acl_type
-        FROM pg_catalog.pg_language
-        UNION ALL
-        SELECT
-            'pg_foreign_data_wrapper'::REGCLASS::OID AS classid,
-            oid AS objid,
-            0 AS objsubid,
-            null AS namespace_oid,
-            fdwacl AS acl,
-            ACLDEFAULT('F', fdwowner) AS initial_acl,
-            fdwowner AS owner_oid,
-            null AS default_acl_type
-        FROM pg_catalog.pg_foreign_data_wrapper
-    ) AS candidate
+        candidate.class_default,
+        ext.extname,
+        ext_namespace.nspname AS extension_schema_name,
+        init.initprivs,
+        COALESCE(candidate.acl, candidate.class_default) AS acl,
+        -- What a new object of the same owner, class and schema starts with.
+        COALESCE(database_wide.defaclacl, candidate.class_default)
+        || COALESCE(of_schema.defaclacl, '{}') AS starting_acl
+    FROM object_with_acl AS candidate
+    LEFT JOIN pg_catalog.pg_depend AS membership
+        ON
+            candidate.classid = membership.classid
+            AND candidate.objid = membership.objid
+            AND membership.deptype = 'e'
+    LEFT JOIN pg_catalog.pg_extension AS ext ON membership.refobjid = ext.oid
+    LEFT JOIN pg_catalog.pg_namespace AS ext_namespace
+        ON ext.extnamespace = ext_namespace.oid
+    LEFT JOIN pg_catalog.pg_init_privs AS init
+        ON
+            candidate.classid = init.classoid
+            AND candidate.objid = init.objoid
+            AND candidate.objsubid = init.objsubid
+    LEFT JOIN pg_catalog.pg_default_acl AS database_wide
+        ON
+            candidate.owner_oid = database_wide.defaclrole
+            AND candidate.default_acl_type = database_wide.defaclobjtype::TEXT
+            AND database_wide.defaclnamespace = 0
+    LEFT JOIN pg_catalog.pg_default_acl AS of_schema
+        ON
+            candidate.owner_oid = of_schema.defaclrole
+            AND candidate.default_acl_type = of_schema.defaclobjtype::TEXT
+            AND candidate.namespace_oid = of_schema.defaclnamespace
     WHERE
-        candidate.acl IS NOT null
-        AND (
-            (
-                -- The lower identifiers are of what PostgreSQL ships.
-                candidate.objid < 16384
-                AND candidate.namespace_oid = 'pg_catalog'::REGNAMESPACE
-            )
-            OR EXISTS (
-                SELECT 1
-                FROM extension_member AS member
-                WHERE
-                    member.classid = candidate.classid
-                    AND member.objid = candidate.objid
+        (
+            ext.oid IS NOT null
+            AND (
+                candidate.acl IS NOT null
+                OR candidate.default_acl_type IS NOT null
             )
         )
+        OR (
+            -- The lower identifiers are of what PostgreSQL ships.
+            candidate.objid < 16384
+            AND candidate.namespace_oid = 'pg_catalog'::REGNAMESPACE
+            AND candidate.acl IS NOT null
+        )
+),
+
+shipped_privilege AS (
+    SELECT
+        held.classid,
+        held.objid,
+        held.objsubid,
+        held.owner_oid,
+        held.acl,
+        held.extname,
+        held.extension_schema_name,
+        meaning.beside_class_default,
+        COALESCE(meaning.is_changed, false) AS is_changed,
+        COALESCE(meaning.comes_with_extension, true) AS comes_with_extension
+    FROM shipped_object AS held
+    CROSS JOIN
+        LATERAL (
+            SELECT
+                BOOL_OR(
+                    entry.is_held != CASE
+                        WHEN held.initprivs IS null THEN entry.is_class_default
+                        ELSE entry.is_initial
+                    END
+                ) AS is_changed,
+                -- The owner has no name here: who owns the object of an
+                -- extension is not compared.
+                JSONB_AGG(
+                    JSONB_BUILD_ARRAY(
+                        CASE
+                            WHEN entry.grantee = held.owner_oid THEN 'its owner'
+                            ELSE COALESCE(grantee_role.rolname, 'PUBLIC')
+                        END,
+                        entry.privilege_type,
+                        entry.is_grantable,
+                        entry.is_held
+                    )
+                    ORDER BY
+                        entry.grantee = held.owner_oid,
+                        grantee_role.rolname,
+                        entry.privilege_type,
+                        entry.is_grantable
+                ) FILTER (WHERE entry.is_held != entry.is_class_default)
+                AS beside_class_default,
+                BOOL_AND(
+                    entry.is_held = CASE
+                        WHEN held.initprivs IS null THEN entry.is_starting
+                        ELSE entry.is_initial
+                    END
+                    AND (
+                        entry.is_starting = entry.is_class_default
+                        OR entry.is_held = entry.is_starting
+                    )
+                ) AS comes_with_extension
+            FROM (
+                SELECT
+                    privilege.grantee,
+                    privilege.privilege_type,
+                    privilege.is_grantable,
+                    BOOL_OR(source.origin = 'held') AS is_held,
+                    BOOL_OR(source.origin = 'initial') AS is_initial,
+                    BOOL_OR(source.origin = 'starting') AS is_starting,
+                    BOOL_OR(source.origin = 'class default')
+                    AS is_class_default
+                FROM (
+                    VALUES
+                    ('held', held.acl),
+                    ('initial', held.initprivs),
+                    ('starting', held.starting_acl),
+                    ('class default', held.class_default)
+                ) AS source (origin, acl)
+                CROSS JOIN
+                    LATERAL ACLEXPLODE(
+                        source.acl
+                    ) AS privilege (
+                        grantor, grantee, privilege_type, is_grantable
+                    )
+                GROUP BY
+                    privilege.grantee,
+                    privilege.privilege_type,
+                    privilege.is_grantable
+            ) AS entry
+            LEFT JOIN pg_catalog.pg_roles AS grantee_role
+                ON entry.grantee = grantee_role.oid
+        ) AS meaning
 ),
 
 unmodelled AS (
@@ -4229,115 +4280,77 @@ unmodelled AS (
         ON depend.classid = 'pg_proc'::REGCLASS AND depend.objid = p.oid
     WHERE depend.deptype = 'x'
     UNION ALL
-    -- Privileges that differ from the ones initdb or the extension gave. What
-    -- PostgreSQL ships belongs to the database rather than to a schema.
+    -- Privileges of what PostgreSQL ships that differ from the ones initdb
+    -- gave. It belongs to the database rather than to a schema.
     SELECT
-        CASE
-            WHEN ext.oid IS null THEN ''
-            ELSE COALESCE(NULLIF(described_as.schema, 'pg_catalog'), '')
-        END AS schema_name,
+        '' AS schema_name,
         FORMAT(
             'privileges of %s %s', described_as.type, described_as.identity
-        ) || COALESCE(' of extension "' || ext.extname || '"', '')
-        AS object_name,
+        ) AS object_name,
         '{}' AS definition,
-        CASE
-            WHEN ext.oid IS NOT null
-                THEN
-                    JSONB_BUILD_OBJECT(
-                        'kind', 'extension',
-                        'schema', ext_namespace.nspname,
-                        'name', ext.extname,
-                        -- Whether they are what a new object of the same
-                        -- owner, class and schema starts with.
-                        'comes_with_it', (
-                            SELECT
-                                ARRAY_AGG(
-                                    DISTINCT FORMAT(
-                                        '%s %s %s',
-                                        entry.grantee,
-                                        entry.privilege_type,
-                                        entry.is_grantable
-                                    )
-                                )
-                            FROM ACLEXPLODE(held.acl) AS entry
-                        ) IS NOT DISTINCT FROM (
-                            SELECT
-                                ARRAY_AGG(
-                                    DISTINCT FORMAT(
-                                        '%s %s %s',
-                                        entry.grantee,
-                                        entry.privilege_type,
-                                        entry.is_grantable
-                                    )
-                                )
-                            FROM ACLEXPLODE(
-                                COALESCE(
-                                    database_wide.defaclacl, held.initial_acl
-                                ) || COALESCE(of_schema.defaclacl, '{}')
-                            ) AS entry
-                        )
-                    )
-        END AS part_of,
+        null AS part_of,
         null AS object_class,
         null AS object_id,
         null AS owner_oid,
-        held.acl
-    FROM shipped_object AS held
-    LEFT JOIN pg_catalog.pg_default_acl AS database_wide
-        ON
-            held.owner_oid = database_wide.defaclrole
-            AND held.default_acl_type = database_wide.defaclobjtype::TEXT
-            AND database_wide.defaclnamespace = 0
-    LEFT JOIN pg_catalog.pg_default_acl AS of_schema
-        ON
-            held.owner_oid = of_schema.defaclrole
-            AND held.default_acl_type = of_schema.defaclobjtype::TEXT
-            AND held.namespace_oid = of_schema.defaclnamespace
-    LEFT JOIN pg_catalog.pg_depend AS membership
-        ON
-            held.classid = membership.classid
-            AND held.objid = membership.objid
-            AND membership.deptype = 'e'
-    LEFT JOIN pg_catalog.pg_extension AS ext ON membership.refobjid = ext.oid
-    LEFT JOIN pg_catalog.pg_namespace AS ext_namespace
-        ON ext.extnamespace = ext_namespace.oid
-    LEFT JOIN pg_catalog.pg_init_privs AS init
-        ON
-            held.classid = init.classoid
-            AND held.objid = init.objoid
-            AND held.objsubid = init.objsubid
+        shipped.acl
+    FROM shipped_privilege AS shipped
     CROSS JOIN
         LATERAL pg_catalog.pg_identify_object(
-            held.classid, held.objid, held.objsubid
+            shipped.classid, shipped.objid, shipped.objsubid
+        ) AS described_as
+    WHERE shipped.extname IS null AND shipped.is_changed
+    UNION ALL
+    -- Privileges of an extension's objects that differ from the class default,
+    -- whatever set them.
+    SELECT
+        COALESCE(NULLIF(described_as.schema, 'pg_catalog'), '') AS schema_name,
+        FORMAT(
+            'privileges of %s %s of extension "%s"',
+            described_as.type, described_as.identity, member.extname
+        ) AS object_name,
+        JSONB_BUILD_OBJECT(
+            'privileges', member.beside_class_default
+        ) AS definition,
+        JSONB_BUILD_OBJECT(
+            'kind', 'extension',
+            'schema', member.extension_schema_name,
+            'name', member.extname,
+            'comes_with_it', member.comes_with_extension
+        ) AS part_of,
+        null AS object_class,
+        null AS object_id,
+        null AS owner_oid,
+        null AS acl
+    FROM shipped_privilege AS member
+    CROSS JOIN
+        LATERAL pg_catalog.pg_identify_object(
+            member.classid, member.objid, member.objsubid
         ) AS described_as
     WHERE
-        EXISTS (
-            SELECT
-                now_held.grantee,
-                now_held.privilege_type,
-                now_held.is_grantable
-            FROM ACLEXPLODE(held.acl) AS now_held
-            EXCEPT
-            SELECT
-                given.grantee,
-                given.privilege_type,
-                given.is_grantable
-            FROM ACLEXPLODE(COALESCE(init.initprivs, held.initial_acl)) AS given
-        )
-        OR EXISTS (
-            SELECT
-                given.grantee,
-                given.privilege_type,
-                given.is_grantable
-            FROM ACLEXPLODE(COALESCE(init.initprivs, held.initial_acl)) AS given
-            EXCEPT
-            SELECT
-                now_held.grantee,
-                now_held.privilege_type,
-                now_held.is_grantable
-            FROM ACLEXPLODE(held.acl) AS now_held
-        )
+        member.extname IS NOT null AND member.beside_class_default IS NOT null
+    UNION ALL
+    -- One row for an extension with an object that has the class default where
+    -- the default privileges give something else.
+    SELECT DISTINCT
+        COALESCE(NULLIF(member.extension_schema_name, 'pg_catalog'), '')
+        AS schema_name,
+        FORMAT('extension "%s"', member.extname) AS object_name,
+        '{}'::JSONB AS definition,
+        JSONB_BUILD_OBJECT(
+            'kind', 'extension',
+            'schema', member.extension_schema_name,
+            'name', member.extname,
+            'precedes_default_privileges', true
+        ) AS part_of,
+        null::OID AS object_class,
+        null::OID AS object_id,
+        null::OID AS owner_oid,
+        null::ACLITEM [] AS acl
+    FROM shipped_privilege AS member
+    WHERE
+        member.extname IS NOT null
+        AND member.beside_class_default IS null
+        AND NOT member.comes_with_extension
 )
 
 SELECT
@@ -4457,8 +4470,15 @@ type GetUnmodelledObjectsRow struct {
 // dropped (part_of), and the objects it uses (depends_on).
 // A column that exists only in some PostgreSQL versions is read through
 // TO_JSONB of its row, which is null where the version does not have it.
-// What PostgreSQL or an extension brought, with an ACL of its own. initdb does
-// not record the ACLs it gives in information_schema, so they are left out.
+// Every object that can have an ACL. default_acl_type is the class that default
+// privileges name; it is null where none apply, as for the array and row types
+// PostgreSQL makes along with another object.
+// What PostgreSQL or an extension brought. initdb does not record the ACLs it
+// gives in information_schema, so they are left out.
+// What the ACL of each object means. A script of an extension that sets
+// privileges works on what the default privileges gave first, and pg_init_privs
+// holds the two together. Which of them gave a privilege is not recorded, so
+// the ones that the default privileges change must be as they leave them.
 // One row per object or property. object_class and object_id are set for a
 // whole object: its comment, owner, privileges and dependencies are added
 // below.

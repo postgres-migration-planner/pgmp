@@ -68,15 +68,22 @@ A privilege on a single column is planned separately from a table privilege.
 - Privileges on a view's column and privileges revoked from an object's own owner
   are read but not planned: a plan that would have to change them is refused (see
   [What a plan does not change](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md)).
+- A database-wide rule that takes a privilege from its own role
+  (`ALTER DEFAULT PRIVILEGES REVOKE TRUNCATE ON TABLES FROM` the role that runs
+  it) is refused when the plan would change it or create an object under it.
 - Default privileges do not reach objects that exist. The privileges of the
   tables, functions and other objects of your schemas are planned one by one,
-  but those of an extension's objects are not: when the target adds a
-  database-wide rule and the database already has the extension, the plan is
-  refused and names them.
-- An extension the target creates before its default privileges is created before
-  them by the plan too, so its objects start as in the target. When the database
-  has default privileges already, that cannot be done and the plan is refused.
-  Declare the default privileges before the extension.
+  but those of an extension's objects are not: when both sides have the extension
+  and the privileges of its objects differ, the plan is refused and names them.
+- Declare default privileges before the extensions whose objects they apply to. A
+  plan creates an extension after the default privileges, so when the target has
+  them the other way round and its objects differ for it, the plan is refused and
+  names the extension.
+- The script of an extension can grant and revoke privileges itself. PostgreSQL
+  does not record whether the script or the default privileges gave one. When the
+  target's objects do not have what the default privileges give, the plan that
+  would create the extension is refused, also when the default privileges are
+  declared first. Create such an extension by hand, then plan again.
 - When a plan is limited with `--include-schema`, the database-wide default
   privileges are left as they are, and new objects start from the ones the
   database has.

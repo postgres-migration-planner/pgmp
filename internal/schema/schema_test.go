@@ -281,8 +281,8 @@ var (
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
 			GRANT UPDATE (content) ON schema_2.foo TO some_role_2 WITH GRANT OPTION;
 		`},
-			expectedHash:           "2b6a0f0340fd6787",
-			expectedHashBeforePG15: "ccf82c3b2c74a50",
+			expectedHash:           "fc882a2d3c74f733",
+			expectedHashBeforePG15: "bfbbe25308661238",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -316,6 +316,24 @@ var (
 						Version:                   "1.9",
 						Description:               "track planning and execution statistics of all SQL statements executed",
 						PrecedesDefaultPrivileges: true,
+					},
+				},
+				UnmodelledObjects: []UnmodelledObject{
+					{
+						Name:            `privileges of function public.pg_stat_statements_reset(pg_catalog.oid,pg_catalog.oid,bigint) of extension "pg_stat_statements"`,
+						Definition:      `{"definition": {"privileges": [["PUBLIC", "EXECUTE", false, false]]}}`,
+						PartOf:          &ObjectReference{Kind: ObjectReferenceKindExtension, Name: SchemaQualifiedName{SchemaName: "public", EscapedName: `"pg_stat_statements"`}},
+						ComesWithPartOf: true,
+					},
+					{
+						Name:       `privileges of view public.pg_stat_statements of extension "pg_stat_statements"`,
+						Definition: `{"definition": {"privileges": [["PUBLIC", "SELECT", false, true]]}}`,
+						PartOf:     &ObjectReference{Kind: ObjectReferenceKindExtension, Name: SchemaQualifiedName{SchemaName: "public", EscapedName: `"pg_stat_statements"`}},
+					},
+					{
+						Name:       `privileges of view public.pg_stat_statements_info of extension "pg_stat_statements"`,
+						Definition: `{"definition": {"privileges": [["PUBLIC", "SELECT", false, true]]}}`,
+						PartOf:     &ObjectReference{Kind: ObjectReferenceKindExtension, Name: SchemaQualifiedName{SchemaName: "public", EscapedName: `"pg_stat_statements"`}},
 					},
 				},
 				Enums: []Enum{
