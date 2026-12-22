@@ -2,6 +2,8 @@
 
 [![run_tests](https://github.com/postgres-migration-planner/pgmp/actions/workflows/run-tests.yaml/badge.svg)](https://github.com/postgres-migration-planner/pgmp/actions/workflows/run-tests.yaml)
 
+Documentation: <https://postgres-migration-planner.github.io/>
+
 Postgres Migration Planner plans migrations for PostgreSQL databases. You
 declare the schema you want as plain SQL files. PGMP reads your database as it
 is, works out the difference and prints the statements that take the database
@@ -20,6 +22,7 @@ The schema lives in a directory of `.sql` files. The database, called `shop`,
 was created from an earlier version of it. This is the change, as a diff of
 `schema/schema.sql`:
 
+<!-- #region example-schema-change -->
 ```diff
  CREATE TABLE users (
      id bigint PRIMARY KEY,
@@ -37,9 +40,11 @@ was created from an earlier version of it. This is the change, as a diff of
      total numeric(12, 2) NOT NULL
  );
 ```
+<!-- #endregion example-schema-change -->
 
 Ask for the plan:
 
+<!-- #region example-plan -->
 ```
 $ pgmp plan --from-dsn "postgres://postgres:postgres@localhost:5432/shop" --to-dir ./schema
 /*
@@ -72,6 +77,7 @@ SET SESSION statement_timeout = 3000;
 SET SESSION lock_timeout = 3000;
 ALTER TABLE "public"."orders" VALIDATE CONSTRAINT "orders_user_id_fkey";
 ```
+<!-- #endregion example-plan -->
 
 What the plan shows:
 
@@ -216,9 +222,11 @@ See [Detecting drift](docs/detecting-drift-between-a-database-and-its-declared-s
 
 Command line, with the Go toolchain:
 
+<!-- #region install-command -->
 ```
 go install github.com/postgres-migration-planner/pgmp/cmd/pgmp@latest
 ```
+<!-- #endregion install-command -->
 
 From a clone of the repository:
 
@@ -306,8 +314,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
+<!-- #region license-and-origin -->
 MIT. See [LICENSE.md](LICENSE.md). Parts of this project derive from
 pg-schema-diff by Stripe, Inc., used under the MIT license.
 
 PostgreSQL and Postgres are trademarks of the PostgreSQL Community Association
 of Canada. This project is not affiliated with or endorsed by it.
+<!-- #endregion license-and-origin -->
