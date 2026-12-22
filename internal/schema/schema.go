@@ -10,10 +10,10 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/dilame/postgres-migration-planner/internal/concurrent"
-	"github.com/dilame/postgres-migration-planner/internal/queries"
 	"github.com/jackc/pgx/v4"
 	"github.com/mitchellh/hashstructure/v2"
+	"github.com/postgres-migration-planner/pgmp/internal/concurrent"
+	"github.com/postgres-migration-planner/pgmp/internal/queries"
 	"golang.org/x/sync/errgroup"
 )
 

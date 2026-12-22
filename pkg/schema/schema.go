@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	internalschema "github.com/dilame/postgres-migration-planner/internal/schema"
-	"github.com/dilame/postgres-migration-planner/pkg/sqldb"
+	internalschema "github.com/postgres-migration-planner/pgmp/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/pkg/sqldb"
 )
 
 type GetSchemaOpt = internalschema.GetSchemaOpt

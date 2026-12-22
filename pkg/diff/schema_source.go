@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dilame/postgres-migration-planner/internal/schema"
-	"github.com/dilame/postgres-migration-planner/pkg/log"
-	"github.com/dilame/postgres-migration-planner/pkg/sqldb"
-	"github.com/dilame/postgres-migration-planner/pkg/tempdb"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/pkg/log"
+	"github.com/postgres-migration-planner/pgmp/pkg/sqldb"
+	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 )
 
 type schemaSourcePlanDeps struct {

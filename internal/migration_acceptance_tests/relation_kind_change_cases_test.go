@@ -3,7 +3,7 @@ package migration_acceptance_tests
 import (
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/pkg/diff"
 )
 
 // A table, a view and a materialized view share one namespace, so a relation that becomes another

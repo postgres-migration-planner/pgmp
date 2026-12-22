@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/pkg/diff"
-	"github.com/dilame/postgres-migration-planner/pkg/log"
-	"github.com/dilame/postgres-migration-planner/pkg/tempdb"
+	"github.com/postgres-migration-planner/pgmp/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/pkg/log"
+	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

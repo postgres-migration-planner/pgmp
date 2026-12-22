@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dilame/postgres-migration-planner/internal/pgengine"
 	_ "github.com/jackc/pgx/v4/stdlib"
+	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

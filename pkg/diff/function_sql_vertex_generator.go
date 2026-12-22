@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dilame/postgres-migration-planner/internal/schema"
 	"github.com/google/go-cmp/cmp"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
 )
 
 type functionSQLVertexGenerator struct {

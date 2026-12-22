@@ -3,7 +3,7 @@ package diff
 import (
 	"fmt"
 
-	"github.com/dilame/postgres-migration-planner/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
 )
 
 // namedSchemaSQLGenerator generates SQL statements for named schemas. It's much easier to make this a SQLGenerator

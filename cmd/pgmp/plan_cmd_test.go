@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dilame/postgres-migration-planner/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/pkg/diff"
 	"github.com/stretchr/testify/require"
 )
 

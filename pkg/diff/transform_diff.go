@@ -3,7 +3,7 @@ package diff
 import (
 	"sort"
 
-	"github.com/dilame/postgres-migration-planner/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
 )
 
 // dataPackNewTables packs the columns in new tables to minimize the space they occupy

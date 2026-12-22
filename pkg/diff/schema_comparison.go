@@ -5,9 +5,9 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/dilame/postgres-migration-planner/internal/schema"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
 )
 
 // compareSchemas returns every property in which the two schemas differ, one per line, named by the

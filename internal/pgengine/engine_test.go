@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/internal/pgengine"
+	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/stretchr/testify/require"
