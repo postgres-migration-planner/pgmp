@@ -3,7 +3,7 @@ package migration_acceptance_tests
 import (
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/pkg/diff"
 )
 
 // addedExclusionHazards are the hazards of adding an EXCLUDE constraint to a table the plan keeps.
@@ -19,12 +19,12 @@ var exclusionConstraintCases = []acceptanceTestCase{
 	{
 		name: "No-op",
 		oldSchemaDDL: []string{`
-			CREATE EXTENSION btree_gist;
-			CREATE TABLE booking(room INT, during TSRANGE, CONSTRAINT no_overlap EXCLUDE USING gist (room WITH =, during WITH &&));
+            CREATE EXTENSION btree_gist;
+            CREATE TABLE booking(room INT, during TSRANGE, CONSTRAINT no_overlap EXCLUDE USING gist (room WITH =, during WITH &&));
 		`},
 		newSchemaDDL: []string{`
-			CREATE EXTENSION btree_gist;
-			CREATE TABLE booking(room INT, during TSRANGE, CONSTRAINT no_overlap EXCLUDE USING gist (room WITH =, during WITH &&));
+            CREATE EXTENSION btree_gist;
+            CREATE TABLE booking(room INT, during TSRANGE, CONSTRAINT no_overlap EXCLUDE USING gist (room WITH =, during WITH &&));
 		`},
 		expectEmptyPlan: true,
 	},
@@ -102,7 +102,7 @@ var exclusionConstraintCases = []acceptanceTestCase{
 	{
 		name: "Drop a column that only an expression of the constraint reads",
 		oldSchemaDDL: []string{`
-			CREATE TABLE booking(id INT, starts INT, ends INT, CONSTRAINT no_overlap EXCLUDE USING gist (int4range(starts, ends) WITH &&));
+            CREATE TABLE booking(id INT, starts INT, ends INT, CONSTRAINT no_overlap EXCLUDE USING gist (int4range(starts, ends) WITH &&));
 		`},
 		newSchemaDDL: []string{`CREATE TABLE booking(id INT, starts INT);`},
 		expectedPlanDDL: []string{

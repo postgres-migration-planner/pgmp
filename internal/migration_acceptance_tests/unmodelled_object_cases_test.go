@@ -3,21 +3,21 @@ package migration_acceptance_tests
 import (
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/pkg/diff"
 )
 
 // unmodelledObjectsBaseDDL is what the statements of unmodelledObjects apply to.
 const unmodelledObjectsBaseDDL = `
-	CREATE TABLE foobar(id INT PRIMARY KEY, bar TEXT, amount INT);
-	CREATE TABLE child(id INT, foobar_id INT CONSTRAINT child_foobar_fkey REFERENCES foobar(id));
-	CREATE VIEW foobar_view AS SELECT id, bar FROM foobar;
-	CREATE MATERIALIZED VIEW foobar_materialized AS SELECT id, bar FROM foobar;
-	CREATE INDEX bar_idx ON foobar (lower(bar));
-	CREATE DOMAIN positive AS INT CONSTRAINT is_positive CHECK (VALUE > 0);
-	CREATE FUNCTION on_ddl() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END';
-	CREATE FUNCTION add_up(INT, INT) RETURNS INT LANGUAGE sql IMMUTABLE AS 'SELECT $1 + $2';
-	CREATE SEQUENCE counter;
-	CREATE SCHEMA other;
+    CREATE TABLE foobar(id INT PRIMARY KEY, bar TEXT, amount INT);
+    CREATE TABLE child(id INT, foobar_id INT CONSTRAINT child_foobar_fkey REFERENCES foobar(id));
+    CREATE VIEW foobar_view AS SELECT id, bar FROM foobar;
+    CREATE MATERIALIZED VIEW foobar_materialized AS SELECT id, bar FROM foobar;
+    CREATE INDEX bar_idx ON foobar (lower(bar));
+    CREATE DOMAIN positive AS INT CONSTRAINT is_positive CHECK (VALUE > 0);
+    CREATE FUNCTION on_ddl() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END';
+    CREATE FUNCTION add_up(INT, INT) RETURNS INT LANGUAGE sql IMMUTABLE AS 'SELECT $1 + $2';
+    CREATE SEQUENCE counter;
+    CREATE SCHEMA other;
 `
 
 // unmodelledObjects are objects, and properties of objects, the schema model does not hold.
@@ -157,7 +157,7 @@ var unmodelledObjects = []struct {
 	{
 		name: `foreign table "public"."remote"`,
 		ddl: `CREATE EXTENSION postgres_fdw;
-			CREATE SERVER elsewhere FOREIGN DATA WRAPPER postgres_fdw;
+            CREATE SERVER elsewhere FOREIGN DATA WRAPPER postgres_fdw;
 			CREATE FOREIGN TABLE remote(id INT) SERVER elsewhere;`,
 	},
 	{
@@ -264,25 +264,25 @@ var unmodelledObjectCases = []acceptanceTestCase{
 	{
 		name: "Keep the default of a view that is replaced in place",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT, bar TEXT);
-			CREATE VIEW foobar_view AS SELECT id FROM foobar;
-			ALTER VIEW foobar_view ALTER COLUMN id SET DEFAULT 1;
+            CREATE TABLE foobar(id INT, bar TEXT);
+            CREATE VIEW foobar_view AS SELECT id FROM foobar;
+            ALTER VIEW foobar_view ALTER COLUMN id SET DEFAULT 1;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT, bar TEXT);
-			CREATE VIEW foobar_view AS SELECT id, bar FROM foobar;
-			ALTER VIEW foobar_view ALTER COLUMN id SET DEFAULT 1;
+            CREATE TABLE foobar(id INT, bar TEXT);
+            CREATE VIEW foobar_view AS SELECT id, bar FROM foobar;
+            ALTER VIEW foobar_view ALTER COLUMN id SET DEFAULT 1;
 		`},
 	},
 	{
 		name: "Refuse a type change that would reset a column's storage",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(bar VARCHAR(5));
-			ALTER TABLE foobar ALTER COLUMN bar SET STORAGE EXTERNAL;
+            CREATE TABLE foobar(bar VARCHAR(5));
+            ALTER TABLE foobar ALTER COLUMN bar SET STORAGE EXTERNAL;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(bar TEXT);
-			ALTER TABLE foobar ALTER COLUMN bar SET STORAGE EXTERNAL;
+            CREATE TABLE foobar(bar TEXT);
+            ALTER TABLE foobar ALTER COLUMN bar SET STORAGE EXTERNAL;
 		`},
 		expectedPlanErrorIs:       diff.ErrNotImplemented,
 		expectedPlanErrorContains: `storage of column "bar" of table "public"."foobar": the plan would lose it`,
@@ -318,12 +318,12 @@ var unmodelledObjectCases = []acceptanceTestCase{
 	{
 		name: "Refuse to drop a function that an aggregate uses",
 		oldSchemaDDL: []string{`
-			CREATE FUNCTION add_up(a INT, b INT) RETURNS INT LANGUAGE sql AS 'SELECT $1 + $2';
-			CREATE AGGREGATE total(INT) (SFUNC = add_up, STYPE = INT);
+            CREATE FUNCTION add_up(a INT, b INT) RETURNS INT LANGUAGE sql AS 'SELECT $1 + $2';
+            CREATE AGGREGATE total(INT) (SFUNC = add_up, STYPE = INT);
 		`},
 		newSchemaDDL: []string{`
-			CREATE FUNCTION add_other(a INT, b INT) RETURNS INT LANGUAGE sql AS 'SELECT $1 + $2';
-			CREATE AGGREGATE total(INT) (SFUNC = add_other, STYPE = INT);
+            CREATE FUNCTION add_other(a INT, b INT) RETURNS INT LANGUAGE sql AS 'SELECT $1 + $2';
+            CREATE AGGREGATE total(INT) (SFUNC = add_other, STYPE = INT);
 		`},
 		expectedPlanErrorIs:       diff.ErrNotImplemented,
 		expectedPlanErrorContains: `aggregate "public"."total"(integer): it uses function "public"."add_up"(a integer, b integer), which the plan drops`,
@@ -344,9 +344,9 @@ var unmodelledObjectCases = []acceptanceTestCase{
 	{
 		name: "Leave out what belongs to an excluded schema",
 		oldSchemaDDL: []string{`
-			CREATE SCHEMA other;
-			CREATE TABLE other.foobar(bar TEXT);
-			ALTER TABLE other.foobar ALTER COLUMN bar SET STORAGE EXTERNAL;
+            CREATE SCHEMA other;
+            CREATE TABLE other.foobar(bar TEXT);
+            ALTER TABLE other.foobar ALTER COLUMN bar SET STORAGE EXTERNAL;
 		`},
 		newSchemaDDL:    []string{`CREATE SCHEMA other;`},
 		planOpts:        []diff.PlanOpt{diff.WithExcludeSchemas("other")},

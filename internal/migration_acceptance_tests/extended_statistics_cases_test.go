@@ -3,7 +3,7 @@ package migration_acceptance_tests
 import (
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/pkg/diff"
 )
 
 var droppedStatisticsHazards = []diff.MigrationHazardType{diff.MigrationHazardTypeImpactsDatabasePerformance}
@@ -12,14 +12,14 @@ var extendedStatisticsCases = []acceptanceTestCase{
 	{
 		name: "No-op",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(a INT, b INT);
-			CREATE STATISTICS ab_stats (dependencies, mcv) ON a, b FROM foobar;
-			ALTER STATISTICS ab_stats SET STATISTICS 500;
+            CREATE TABLE foobar(a INT, b INT);
+            CREATE STATISTICS ab_stats (dependencies, mcv) ON a, b FROM foobar;
+            ALTER STATISTICS ab_stats SET STATISTICS 500;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(a INT, b INT);
-			CREATE STATISTICS ab_stats (dependencies, mcv) ON a, b FROM foobar;
-			ALTER STATISTICS ab_stats SET STATISTICS 500;
+            CREATE TABLE foobar(a INT, b INT);
+            CREATE STATISTICS ab_stats (dependencies, mcv) ON a, b FROM foobar;
+            ALTER STATISTICS ab_stats SET STATISTICS 500;
 		`},
 		expectEmptyPlan: true,
 	},
@@ -27,12 +27,12 @@ var extendedStatisticsCases = []acceptanceTestCase{
 		name:  "Create a table with statistics in another schema, with an owner, a target and a comment",
 		roles: []string{"stats_owner"},
 		newSchemaDDL: []string{`
-			CREATE SCHEMA stats;
-			CREATE TABLE foobar(a INT, b INT);
-			CREATE STATISTICS stats.ab_stats (ndistinct) ON a, b, (a + b) FROM foobar;
-			ALTER STATISTICS stats.ab_stats SET STATISTICS 500;
-			ALTER STATISTICS stats.ab_stats OWNER TO stats_owner;
-			COMMENT ON STATISTICS stats.ab_stats IS 'a and b go together';
+            CREATE SCHEMA stats;
+            CREATE TABLE foobar(a INT, b INT);
+            CREATE STATISTICS stats.ab_stats (ndistinct) ON a, b, (a + b) FROM foobar;
+            ALTER STATISTICS stats.ab_stats SET STATISTICS 500;
+            ALTER STATISTICS stats.ab_stats OWNER TO stats_owner;
+            COMMENT ON STATISTICS stats.ab_stats IS 'a and b go together';
 		`},
 	},
 	{
@@ -78,15 +78,15 @@ var extendedStatisticsCases = []acceptanceTestCase{
 		name:  "Change the target, the owner and the comment",
 		roles: []string{"stats_owner"},
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(a INT, b INT);
-			CREATE STATISTICS ab_stats ON a, b FROM foobar;
-			ALTER STATISTICS ab_stats SET STATISTICS 500;
-			COMMENT ON STATISTICS ab_stats IS 'old';
+            CREATE TABLE foobar(a INT, b INT);
+            CREATE STATISTICS ab_stats ON a, b FROM foobar;
+            ALTER STATISTICS ab_stats SET STATISTICS 500;
+            COMMENT ON STATISTICS ab_stats IS 'old';
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(a INT, b INT);
-			CREATE STATISTICS ab_stats ON a, b FROM foobar;
-			ALTER STATISTICS ab_stats OWNER TO stats_owner;
+            CREATE TABLE foobar(a INT, b INT);
+            CREATE STATISTICS ab_stats ON a, b FROM foobar;
+            ALTER STATISTICS ab_stats OWNER TO stats_owner;
 		`},
 		expectedPlanDDL: []string{
 			`ALTER STATISTICS "public"."ab_stats" OWNER TO "stats_owner"`,
@@ -114,8 +114,8 @@ var extendedStatisticsCases = []acceptanceTestCase{
 	{
 		name: "Drop a table with its statistics",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(a INT, b INT);
-			CREATE STATISTICS ab_stats ON a, b FROM foobar;
+            CREATE TABLE foobar(a INT, b INT);
+            CREATE STATISTICS ab_stats ON a, b FROM foobar;
 		`},
 		expectedPlanDDL:     []string{`DROP TABLE "public"."foobar"`},
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},

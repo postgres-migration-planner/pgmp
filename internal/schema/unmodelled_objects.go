@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/dilame/postgres-migration-planner/internal/queries"
+	"github.com/postgres-migration-planner/pgmp/internal/queries"
 )
 
 // UnmodelledObject is an object, or a property of one, that the database holds and no other field of
