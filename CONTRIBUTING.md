@@ -58,3 +58,34 @@ before the work is done.
    that is still not read belongs there.
 7. Add acceptance tests.
 8. Say in `docs/` what it does and what it refuses.
+
+## The documentation site
+
+The site is built from `README.md` and `docs/`; those files stay the only
+place a fact is written, and they read the same on GitHub. `site/` holds the
+configuration of the engine ([VitePress](https://vitepress.dev), stock theme
+with one accent colour) and the landing page.
+
+```bash
+npm ci --prefix site
+npm run build --prefix site
+npm run preview --prefix site
+```
+
+- A page of `docs/` is in the menu once it is listed in the sidebar of
+  `site/.vitepress/config.ts`, under a short title. Files are not renamed and
+  have no front matter; the title of a page is its first heading.
+- The landing page takes the example, the install line and the footer from the
+  README between `<!-- #region name -->` and `<!-- #endregion name -->`. Keep
+  the markers when you edit those sections.
+- A table is for short values that fit a phone. Sentences, long code and
+  lists of options are not table cells: write one heading (or one list item)
+  per entry instead, so that each entry is also in "On this page" and has its
+  own link. Check every page at 390 px before a change that adds a table: a
+  page or an element other than a code block that is wider than the screen is
+  a defect. Code blocks may scroll inside themselves.
+- Write links between files as relative links to the `.md` file, as GitHub
+  needs. A link to a missing page fails the build.
+- A push to `main` publishes the built site to
+  `postgres-migration-planner/postgres-migration-planner.github.io`, which
+  GitHub serves at <https://postgres-migration-planner.github.io/>.

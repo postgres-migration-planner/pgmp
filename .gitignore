@@ -27,3 +27,7 @@ vendor/
 
 # Claude settings
 .claude/settings.local.json
+# Documentation site
+site/node_modules/
+site/.vitepress/cache/
+site/.vitepress/dist/

@@ -37,22 +37,100 @@ pgmp plan --from-dir ./old --to-dir ./new --temp-db-dsn "postgres://…/postgres
 pgmp plan --from-dsn "postgres://…/prod" --to-dsn "postgres://…/staging"
 ```
 
-| Flag | Meaning |
-|---|---|
-| `--from-dir`, `--from-dsn`, `--from-empty-dsn` | The current schema. |
-| `--to-dir`, `--to-dsn`, `--to-empty-dsn` | The target schema. |
-| `--temp-db-dsn`, `--temp-db-empty-dsn` | The server for temporary databases. Needed only when neither side is a database. |
-| `--output-format sql\|pretty\|json` | How the plan is printed. Default `sql`. See below. |
-| `--include-schema NAME` | Plan only this schema. Repeatable. |
-| `--exclude-schema NAME` | Leave this schema out. Repeatable. |
-| `--data-pack-new-tables` | Reorder the columns of new tables to avoid padding. On by default; `--data-pack-new-tables=false` turns it off. |
-| `--no-concurrent-index-ops` | Create and drop indexes without `CONCURRENTLY`. Simpler statements, longer locks. |
-| `--disable-plan-validation` | Skip [validation](how-a-plan-is-validated-against-a-temporary-database-and-what-validation-proves.md). Routine bodies are then checked nowhere. |
-| `-t`, `--statement-timeout-modifier 'pattern="REGEX" timeout=DURATION'` | Set the statement timeout of every statement the regular expression matches. Repeatable; the last match wins. |
-| `-l`, `--lock-timeout-modifier 'pattern="REGEX" timeout=DURATION'` | The same for the lock timeout. |
-| `-s`, `--insert-statement 'index=N statement="SQL" timeout=D lock_timeout=D'` | Insert a statement of your own so that it becomes statement N of the printed plan. N counts from 1, as the statement numbers do; the number of statements plus one appends; 0 or a larger number is refused with the allowed range. Repeatable; each one is placed in the plan the earlier ones produced. Carries `IS_USER_GENERATED`. |
+### Schemas to compare
+
+#### `--from-dir`, `--from-dsn`, `--from-empty-dsn`
+
+The current schema.
+
+#### `--to-dir`, `--to-dsn`, `--to-empty-dsn`
+
+The target schema.
+
+#### `--temp-db-dsn`, `--temp-db-empty-dsn`
+
+The server for temporary databases. Needed only when neither side is a
+database.
+
+### Limiting the schemas
+
+#### `--include-schema`
+
+```
+--include-schema NAME
+```
+
+Plan only this schema. Repeatable.
+
+#### `--exclude-schema`
+
+```
+--exclude-schema NAME
+```
+
+Leave this schema out. Repeatable.
+
+### Output and statements
+
+#### `--output-format`
+
+```
+--output-format sql|pretty|json
+```
+
+How the plan is printed. Default `sql`. See below.
+
+#### `--data-pack-new-tables`
+
+Reorder the columns of new tables to avoid padding. On by default;
+`--data-pack-new-tables=false` turns it off.
+
+#### `--no-concurrent-index-ops`
+
+Create and drop indexes without `CONCURRENTLY`. Simpler statements, longer
+locks.
+
+### Validation
+
+#### `--disable-plan-validation`
+
+Skip [validation](how-a-plan-is-validated-against-a-temporary-database-and-what-validation-proves.md).
+Routine bodies are then checked nowhere.
+
+### Timeouts
+
+#### `-t`, `--statement-timeout-modifier`
+
+```
+--statement-timeout-modifier 'pattern="REGEX" timeout=DURATION'
+```
+
+Set the statement timeout of every statement the regular expression matches.
+Repeatable; the last match wins.
+
+#### `-l`, `--lock-timeout-modifier`
+
+```
+--lock-timeout-modifier 'pattern="REGEX" timeout=DURATION'
+```
+
+The same for the lock timeout.
 
 Durations use Go syntax: `3s`, `5m`, `1h30m`.
+
+### Statements of your own
+
+#### `-s`, `--insert-statement`
+
+```
+--insert-statement 'index=N statement="SQL" timeout=D lock_timeout=D'
+```
+
+Insert a statement of your own so that it becomes statement N of the printed
+plan. N counts from 1, as the statement numbers do; the number of statements
+plus one appends; 0 or a larger number is refused with the allowed range.
+Repeatable; each one is placed in the plan the earlier ones produced. Carries
+`IS_USER_GENERATED`.
 
 ### Output formats
 
@@ -78,10 +156,22 @@ It takes the flags of `plan`, except that the database to migrate is given only
 with `--from-dsn` or `--from-empty-dsn` (it is also the server for temporary
 databases), and adds:
 
-| Flag | Meaning |
-|---|---|
-| `--allow-hazards TYPE,TYPE` | The hazards you accept. If the plan carries any other, `apply` prints the plan, names the statements, and stops before running anything. |
-| `--skip-confirm-prompt` | Do not ask for confirmation before running. Without it, `apply` asks. |
+### Hazards
+
+#### `--allow-hazards`
+
+```
+--allow-hazards TYPE,TYPE
+```
+
+The hazards you accept. If the plan carries any other, `apply` prints the plan,
+names the statements, and stops before running anything.
+
+### Confirmation
+
+#### `--skip-confirm-prompt`
+
+Do not ask for confirmation before running. Without it, `apply` asks.
 
 Statements run one at a time on one connection, each with its own timeouts.
 There is no transaction around the plan; if a statement fails, the statements
