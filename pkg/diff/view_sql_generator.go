@@ -90,7 +90,7 @@ func buildViewDiff(
 		privilegesDiff:          privilegesDiff,
 		stableTableDependencies: stableTableDependencies(new.TableDependencies, tableDiffsByName),
 	}
-	if _, err := newViewSQLVertexGenerator(nil, "").Alter(d); err != nil {
+	if _, err := newViewSQLVertexGenerator(startingPrivileges{}).Alter(d); err != nil {
 		if errors.Is(err, ErrNotImplemented) {
 			// The SQL generator cannot alter the view, so add and delete it.
 			return viewDiff{}, true, nil
@@ -147,16 +147,11 @@ func retypedColumnNames(td tableDiff) map[string]bool {
 }
 
 type viewSQLGenerator struct {
-	// defaultPrivileges are the new schema's default privileges; they are part of the ACL a
-	// newly created view comes out of CREATE with.
-	defaultPrivileges []schema.DefaultPrivilege
-	// applyingRole is the role the plan runs as; a default privilege scoped to another role
-	// does not affect a view the plan creates.
-	applyingRole string
+	startingPrivileges startingPrivileges
 }
 
-func newViewSQLVertexGenerator(defaultPrivileges []schema.DefaultPrivilege, applyingRole string) sqlVertexGenerator[schema.View, viewDiff] {
-	return &viewSQLGenerator{defaultPrivileges: defaultPrivileges, applyingRole: applyingRole}
+func newViewSQLVertexGenerator(startingPrivileges startingPrivileges) sqlVertexGenerator[schema.View, viewDiff] {
+	return &viewSQLGenerator{startingPrivileges: startingPrivileges}
 }
 
 func (vsg *viewSQLGenerator) Add(v schema.View) (partialSQLGraph, error) {
@@ -166,11 +161,8 @@ func (vsg *viewSQLGenerator) Add(v schema.View) (partialSQLGraph, error) {
 		LockTimeout: lockTimeoutDefault,
 	}}
 
-	privilegeStmts, err := exactPrivilegeStatements(
-		newPrivilegeSQLVertexGenerator(v.SchemaQualifiedName),
-		v.Privileges,
-		createTimePrivileges(vsg.defaultPrivileges, vsg.applyingRole, "TABLES", v.SchemaName),
-	)
+	privilegeStmts, err := vsg.startingPrivileges.statementsToReach(v.Privileges, newPrivilegeSQLVertexGenerator(v.SchemaQualifiedName),
+		createdObject{objectType: "TABLES", schemaName: v.SchemaName, owner: v.Owner})
 	if err != nil {
 		return partialSQLGraph{}, fmt.Errorf("generating view privilege statements: %w", err)
 	}

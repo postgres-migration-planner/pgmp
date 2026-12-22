@@ -20,6 +20,9 @@ type UnmodelledObject struct {
 	// PartOf is the modelled object that takes this one along when it is dropped, and that starts
 	// without it when it is created. Nil for an object that stands on its own.
 	PartOf *ObjectReference
+	// ComesWithPartOf is whether creating PartOf brings this one along: the privileges that the
+	// default privileges of the database give an object of an extension.
+	ComesWithPartOf bool
 	// DependsOn are the objects this one uses. PostgreSQL refuses to drop them while it exists.
 	DependsOn []ObjectReference
 }
@@ -115,14 +118,15 @@ func (s *schemaFetcher) fetchUnmodelledObjects(ctx context.Context) ([]Unmodelle
 		}
 		object := UnmodelledObject{Name: row.ObjectName, Definition: row.Definition}
 		if row.PartOf != "" {
-			reference, err := parseJSONObjectReference(row.PartOf)
+			reference, comesWithIt, err := parseJSONObjectReference(row.PartOf)
 			if err != nil {
 				return nil, fmt.Errorf("parsing what %s is part of: %w", row.ObjectName, err)
 			}
 			object.PartOf = &reference
+			object.ComesWithPartOf = comesWithIt
 		}
 		for _, val := range row.DependsOn {
-			reference, err := parseJSONObjectReference(val)
+			reference, _, err := parseJSONObjectReference(val)
 			if err != nil {
 				return nil, fmt.Errorf("parsing what %s uses: %w", row.ObjectName, err)
 			}
@@ -133,16 +137,18 @@ func (s *schemaFetcher) fetchUnmodelledObjects(ctx context.Context) ([]Unmodelle
 	return objects, nil
 }
 
-func parseJSONObjectReference(val string) (ObjectReference, error) {
+// parseJSONObjectReference also returns whether creating the object brings along what refers to it.
+func parseJSONObjectReference(val string) (ObjectReference, bool, error) {
 	var r struct {
 		Kind              ObjectReferenceKind `json:"kind"`
 		Schema            string              `json:"schema"`
 		Name              string              `json:"name"`
 		IdentityArguments string              `json:"identity_arguments"`
 		Part              string              `json:"part"`
+		ComesWithIt       bool                `json:"comes_with_it"`
 	}
 	if err := json.Unmarshal([]byte(val), &r); err != nil {
-		return ObjectReference{}, fmt.Errorf("json.Unmarshal(%q, object reference): %w", val, err)
+		return ObjectReference{}, false, fmt.Errorf("json.Unmarshal(%q, object reference): %w", val, err)
 	}
 	name := buildNameFromUnescaped(r.Name, r.Schema)
 	if r.Kind == ObjectReferenceKindFunction {
@@ -152,5 +158,5 @@ func parseJSONObjectReference(val string) (ObjectReference, error) {
 	if r.Part != "" {
 		reference.EscapedPart = EscapeIdentifier(r.Part)
 	}
-	return reference, nil
+	return reference, r.ComesWithIt, nil
 }

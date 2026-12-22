@@ -185,11 +185,13 @@ See [Online migration techniques and statement timeouts](docs/online-migration-t
 
 - `GRANT` and `REVOKE` for tables, views, materialized views, columns, schemas,
   routines, sequences, types and domains, with grant options.
-- Schema-scoped default privileges (`ALTER DEFAULT PRIVILEGES … IN SCHEMA`).
+- Default privileges, database-wide and of a schema
+  (`ALTER DEFAULT PRIVILEGES … [IN SCHEMA …]`).
 - Ownership (`OWNER TO`).
 - A new object is compared with what PostgreSQL gives it on creation: the class
-  default plus the default privileges of its schema for the role that applies
-  the plan. A `REVOKE` you declare over such a grant is part of the plan.
+  default, or the database-wide default privileges that replace it, plus the
+  default privileges of its schema, for the role that applies the plan. A
+  `REVOKE` you declare over such a grant is part of the plan.
 
 See [Privileges, default privileges and ownership](docs/privileges-default-privileges-and-ownership-what-is-planned-and-what-a-new-object-starts-with.md).
 
@@ -581,6 +583,8 @@ GRANT SELECT (id, name) ON customers
 GRANT EXECUTE ON FUNCTION add_vat(numeric)
     TO shop_reader;
 
+ALTER DEFAULT PRIVILEGES
+    REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA audit
     GRANT SELECT ON TABLES TO shop_reader;
 

@@ -2,6 +2,8 @@ package diff
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/postgres-migration-planner/pgmp/internal/schema"
 )
@@ -96,67 +98,111 @@ func generateTypePrivilegeStatements(
 	return statements, nil
 }
 
-// classDefaultRoutineExecute is the EXECUTE grant PostgreSQL gives PUBLIC on a newly created
-// function or procedure.
-var classDefaultRoutineExecute = schema.Privilege{Privilege: "EXECUTE"}
-
-// classDefaultTypeUsage is the USAGE grant PostgreSQL gives PUBLIC on a newly created type or
-// domain.
-var classDefaultTypeUsage = schema.Privilege{Privilege: "USAGE"}
-
-// createTimePrivileges returns the ACL a newly created object of objectType in schemaName holds
-// right after CREATE: the class defaults PostgreSQL attaches implicitly plus every schema-scoped
-// default privilege the target schema declares for that object class and that applies to
-// applyingRole. The plan emits the target's default privileges before it creates any object, so
-// these are the grants the CREATE statement leaves behind. A rule scoped to another role does not
-// take effect: ALTER DEFAULT PRIVILEGES FOR ROLE only changes what that role's CREATE leaves
-// behind.
-func createTimePrivileges(
-	defaultPrivileges []schema.DefaultPrivilege,
-	applyingRole, objectType, schemaName string,
-	classDefaults ...schema.Privilege,
-) []schema.Privilege {
-	privileges := make([]schema.Privilege, 0, len(classDefaults)+len(defaultPrivileges))
-	byName := make(map[string]int, len(classDefaults)+len(defaultPrivileges))
-	add := func(p schema.Privilege) {
-		if i, ok := byName[p.GetName()]; ok {
-			// More than one rule can grant the same privilege to the same grantee; the
-			// effective ACL carries the grant option if any of them does.
-			privileges[i].IsGrantable = privileges[i].IsGrantable || p.IsGrantable
-			return
-		}
-		byName[p.GetName()] = len(privileges)
-		privileges = append(privileges, p)
-	}
-	for _, p := range classDefaults {
-		add(p)
-	}
-	for _, p := range defaultPrivileges {
-		if p.TargetRole != applyingRole || p.ObjectType != objectType || p.SchemaName != schemaName {
-			continue
-		}
-		add(schema.Privilege{Grantee: p.Grantee, Privilege: p.Privilege, IsGrantable: p.IsGrantable})
-	}
-	return privileges
+// classDefaultPrivileges are the privileges PostgreSQL gives PUBLIC on a new object of a class. On the
+// other classes it gives none. What it gives the owner is not listed: it is never planned.
+var classDefaultPrivileges = map[string][]schema.Privilege{
+	"FUNCTIONS": {{Privilege: "EXECUTE"}},
+	"TYPES":     {{Privilege: "USAGE"}},
 }
 
-// exactPrivilegeStatements brings a newly created object from the ACL PostgreSQL leaves on it at
-// CREATE (createTimePrivileges) to the target ACL: a create-time privilege the target does not
-// hold is revoked after the create, and a target privilege the create-time ACL does not hold is
-// granted. Hazards are stripped because the object did not exist before, so a revoke cannot break
-// a caller already using it.
-func exactPrivilegeStatements(
+// startingPrivileges knows the privileges a new object holds right after CREATE. The plan changes the
+// default privileges before it creates any object, so the object starts from the target's.
+type startingPrivileges struct {
+	rules []schema.DefaultPrivilege
+	// applyingRole is the role the plan runs as, and so the one that creates the objects. The rule of
+	// another role does not apply to them.
+	applyingRole string
+}
+
+func newStartingPrivileges(old, new schema.Schema) startingPrivileges {
+	return startingPrivileges{
+		// The rules outside the filter are not planned, so the ones of the database stay.
+		rules:        slices.Concat(new.DefaultPrivileges, old.DefaultPrivilegesOutsideFilter),
+		applyingRole: old.ApplyingRole,
+	}
+}
+
+// createdObject is what decides which default privileges a new object gets.
+type createdObject struct {
+	// objectType is the class, as ALTER DEFAULT PRIVILEGES names it.
+	objectType string
+	// schemaName is empty for a schema.
+	schemaName string
+	// owner is the role the plan hands the object to.
+	owner string
+}
+
+// at returns the privileges the object starts with. PostgreSQL takes the class default, replaced by
+// the database-wide rule of the role, and adds the rule of the schema. The privileges of the owner are
+// left out, because the owner is given all of them in the end. missingFromOwner are the ones a rule
+// takes from the role that creates the object, and that its new owner therefore lacks.
+func (s startingPrivileges) at(object createdObject) (held, missingFromOwner []schema.Privilege) {
+	owner := object.owner
+	if owner == "" {
+		owner = s.applyingRole
+	}
+	creator := s.applyingRole
+	if object.objectType == "SCHEMAS" {
+		// CREATE SCHEMA ... AUTHORIZATION uses the rule of the role it names.
+		creator = owner
+	}
+
+	heldByName := make(map[string]schema.Privilege)
+	for _, p := range classDefaultPrivileges[object.objectType] {
+		heldByName[p.GetName()] = p
+	}
+	var grants []schema.Privilege
+	for _, rule := range s.rules {
+		if rule.TargetRole != creator || rule.ObjectType != object.objectType ||
+			(rule.SchemaName != "" && rule.SchemaName != object.schemaName) {
+			continue
+		}
+		p := schema.Privilege{
+			Grantee:     rule.Grantee,
+			Privilege:   rule.Privilege,
+			IsGrantable: rule.Effect == schema.DefaultPrivilegeGrantedWithGrantOption,
+		}
+		switch {
+		case rule.Effect != schema.DefaultPrivilegeTakenAway:
+			grants = append(grants, p)
+		case rule.Grantee == creator:
+			missingFromOwner = append(missingFromOwner, schema.Privilege{Grantee: owner, Privilege: rule.Privilege})
+		default:
+			delete(heldByName, p.GetName())
+		}
+	}
+	for _, p := range grants {
+		if p.Grantee == owner || p.Grantee == creator {
+			continue
+		}
+		// Two rules can grant one privilege; it carries the grant option if either does.
+		p.IsGrantable = p.IsGrantable || heldByName[p.GetName()].IsGrantable
+		heldByName[p.GetName()] = p
+	}
+	for _, name := range slices.Sorted(maps.Keys(heldByName)) {
+		held = append(held, heldByName[name])
+	}
+	return held, missingFromOwner
+}
+
+// statementsToReach brings a newly created object from the privileges it starts with to the target's: a
+// privilege the target does not hold is revoked after the create, and one the object does not start
+// with is granted. Hazards are stripped because the object did not exist before, so a revoke cannot
+// break a caller already using it.
+func (s startingPrivileges) statementsToReach(
+	targetPrivileges []schema.Privilege,
 	generator sqlVertexGenerator[schema.Privilege, privilegeDiff],
-	targetPrivileges, createPrivileges []schema.Privilege,
+	object createdObject,
 ) ([]Statement, error) {
-	privilegesDiff, err := diffLists(createPrivileges, targetPrivileges,
+	held, missingFromOwner := s.at(object)
+	privilegesDiff, err := diffLists(held, targetPrivileges,
 		func(old, new schema.Privilege, _, _ int) (privilegeDiff, bool, error) {
 			// There is no ALTER for a grant option change: revoke the grant and grant it again.
 			return privilegeDiff{oldAndNew[schema.Privilege]{old: old, new: new}},
 				old.IsGrantable != new.IsGrantable, nil
 		})
 	if err != nil {
-		return nil, fmt.Errorf("diffing the create-time privileges: %w", err)
+		return nil, fmt.Errorf("diffing the starting privileges: %w", err)
 	}
 
 	var stmts []Statement
@@ -167,7 +213,9 @@ func exactPrivilegeStatements(
 		}
 		stmts = append(stmts, stripMigrationHazards(deletePartialGraph.statements()...)...)
 	}
-	for _, p := range privilegesDiff.adds {
+	// A target whose owner lacks a privilege is refused (refuseUnmodelledChanges), so here the owner has
+	// them all.
+	for _, p := range slices.Concat(missingFromOwner, privilegesDiff.adds) {
 		addPartialGraph, err := generator.Add(p)
 		if err != nil {
 			return nil, fmt.Errorf("generating grant statement for privilege %s: %w", p.GetName(), err)

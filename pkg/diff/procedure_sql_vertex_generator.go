@@ -8,16 +8,14 @@ import (
 )
 
 type procedureSQLVertexGenerator struct {
-	newSchema schema.Schema
-	// applyingRole is the role the plan runs as; a default privilege scoped to another role
-	// does not affect a procedure the plan creates.
-	applyingRole string
+	newSchema          schema.Schema
+	startingPrivileges startingPrivileges
 }
 
-func newProcedureSqlVertexGenerator(newSchema schema.Schema, applyingRole string) sqlVertexGenerator[schema.Procedure, procedureDiff] {
+func newProcedureSqlVertexGenerator(newSchema schema.Schema, startingPrivileges startingPrivileges) sqlVertexGenerator[schema.Procedure, procedureDiff] {
 	return &procedureSQLVertexGenerator{
-		newSchema:    newSchema,
-		applyingRole: applyingRole,
+		newSchema:          newSchema,
+		startingPrivileges: startingPrivileges,
 	}
 }
 
@@ -65,12 +63,8 @@ func (p procedureSQLVertexGenerator) Add(s schema.Procedure) (partialSQLGraph, e
 	}}
 	stmts = append(stmts, ownerDDLForAdd(ownershipTarget("PROCEDURE", s.SchemaQualifiedName), s.Owner)...)
 	stmts = append(stmts, commentDDLForAdd(commentTargetProcedure(s.SchemaQualifiedName), s.Description)...)
-	privilegeStmts, err := exactPrivilegeStatements(
-		newProcedurePrivilegeSQLVertexGenerator(s.SchemaQualifiedName),
-		s.Privileges,
-		createTimePrivileges(p.newSchema.DefaultPrivileges, p.applyingRole, "FUNCTIONS", s.SchemaName,
-			classDefaultRoutineExecute),
-	)
+	privilegeStmts, err := p.startingPrivileges.statementsToReach(s.Privileges, newProcedurePrivilegeSQLVertexGenerator(s.SchemaQualifiedName),
+		createdObject{objectType: "FUNCTIONS", schemaName: s.SchemaName, owner: s.Owner})
 	if err != nil {
 		return partialSQLGraph{}, fmt.Errorf("generating procedure privilege statements: %w", err)
 	}

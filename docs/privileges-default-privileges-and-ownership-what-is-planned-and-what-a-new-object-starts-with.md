@@ -8,8 +8,9 @@ database are part of its declared schema and drift in them shows up in a plan.
 - **Privileges** on tables, views, materialized views, columns, schemas,
   routines (functions and procedures), sequences, types (enums, composite types)
   and domains, with and without `WITH GRANT OPTION`.
-- **Default privileges**: `ALTER DEFAULT PRIVILEGES … IN SCHEMA …` for tables,
-  sequences, functions and types.
+- **Default privileges**: `ALTER DEFAULT PRIVILEGES`, of a schema
+  (`IN SCHEMA …`) and database-wide, for tables, sequences, functions and types,
+  and database-wide for schemas and large objects.
 - **Ownership** of schemas, tables, views, materialized views, sequences,
   functions, procedures, enums, composite types, domains and extended
   statistics. A different owner in the target is planned
@@ -29,16 +30,25 @@ the roles of your server do not exist in the temporary database; see
 
 ## What a new object starts with
 
-A new object does not start without privileges. PostgreSQL gives it the class
-default (for example `EXECUTE` on a function and `USAGE` on a type go to
-`PUBLIC`), plus whatever the default privileges of its schema grant to the role
-that creates it.
+A new object does not start without privileges. PostgreSQL works them out from
+the rules of the role that creates it:
 
-The tool compares the target's privileges with that starting state. So:
+1. The database-wide rule for its class, and where there is none, the class
+   default: `EXECUTE` on a function and `USAGE` on a type go to `PUBLIC`. A
+   database-wide rule replaces the class default, so it can take that away.
+2. Plus what the default privileges of its schema grant. They only add: a
+   `REVOKE … IN SCHEMA` does not take away what the database-wide rule or the
+   class default gives, and PostgreSQL stores nothing for it.
 
-- a `REVOKE` that the target declares over such a grant is part of the plan;
+The plan changes the default privileges before it creates anything they apply
+to, so a new object starts from the ones of the target. The tool compares the
+target's privileges with that starting state. So:
+
+- a `REVOKE` that the target declares over such a grant is part of the plan, and
+  so is a `GRANT` of what a database-wide rule takes away;
 - a rule scoped with `FOR ROLE` to another role does not apply, because the
-  objects are created by the role that applies the plan;
+  objects are created by the role that applies the plan. A schema is the
+  exception: PostgreSQL uses the rule of the role that will own it;
 - the owner's implicit privileges are not planned;
 - a privilege the starting state already gives is not granted again.
 
@@ -55,10 +65,14 @@ A privilege on a single column is planned separately from a table privilege.
 
 ## Limits
 
-- Database-wide default privileges (without `IN SCHEMA`), privileges on a
-  view's column and privileges revoked from an object's own owner are read but
-  not planned: a plan that would have to change them is refused (see
+- Privileges on a view's column and privileges revoked from an object's own owner
+  are read but not planned: a plan that would have to change them is refused (see
   [What a plan does not change](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md)).
-- What a new object starts with is worked out from the class default and the
-  default privileges of its schema. A database-wide rule that takes the class
-  default away, or grants more, is not taken into account.
+- Default privileges do not reach objects that exist. The privileges of the
+  tables, functions and other objects of your schemas are planned one by one,
+  but those of an extension's objects are not: when the target adds a
+  database-wide rule and the database already has the extension, the plan is
+  refused and names them.
+- When a plan is limited with `--include-schema`, the database-wide default
+  privileges are left as they are, and new objects start from the ones the
+  database has.

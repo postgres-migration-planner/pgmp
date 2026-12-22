@@ -51,12 +51,8 @@ func (c *compositeTypeSQLVertexGenerator) Add(ct schema.CompositeType) (partialS
 		stmts = append(stmts, commentDDLForAdd(commentTargetColumn(ct.SchemaQualifiedName, attr.Name), attr.Description)...)
 	}
 	stmts = append(stmts, ownerDDLForAdd(ownershipTarget("TYPE", ct.SchemaQualifiedName), ct.Owner)...)
-	privilegeStmts, err := exactPrivilegeStatements(
-		newTypePrivilegeSQLVertexGenerator(ct.SchemaQualifiedName, "TYPE"),
-		ct.Privileges,
-		createTimePrivileges(c.newSchema.DefaultPrivileges, c.oldSchema.ApplyingRole, "TYPES", ct.SchemaName,
-			classDefaultTypeUsage),
-	)
+	privilegeStmts, err := newStartingPrivileges(c.oldSchema, c.newSchema).statementsToReach(ct.Privileges, newTypePrivilegeSQLVertexGenerator(ct.SchemaQualifiedName, "TYPE"),
+		createdObject{objectType: "TYPES", schemaName: ct.SchemaName, owner: ct.Owner})
 	if err != nil {
 		return partialSQLGraph{}, fmt.Errorf("generating composite type privilege statements: %w", err)
 	}

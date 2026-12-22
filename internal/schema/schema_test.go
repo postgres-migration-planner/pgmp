@@ -274,8 +274,8 @@ var (
 			-- Validate default privileges of filtered schemas are filtered out
 			ALTER DEFAULT PRIVILEGES IN SCHEMA schema_filtered_1
 				GRANT SELECT ON TABLES TO some_role_1;
-			-- Validate database-wide default privileges are out of scope
 			ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO some_role_1;
+			ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
 
 			-- Add column privileges to test they are fetched correctly
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
@@ -290,9 +290,11 @@ var (
 					postgresOwnedSchema("schema_2"),
 				},
 				DefaultPrivileges: []DefaultPrivilege{
-					{TargetRole: "postgres", SchemaName: "schema_1", ObjectType: "SEQUENCES", Grantee: "some_role_2", Privilege: "USAGE", IsGrantable: true},
-					{TargetRole: "postgres", SchemaName: "schema_1", ObjectType: "TABLES", Grantee: "some_role_1", Privilege: "SELECT"},
-					{TargetRole: "postgres", SchemaName: "schema_2", ObjectType: "FUNCTIONS", Grantee: "", Privilege: "EXECUTE"},
+					{TargetRole: "postgres", SchemaName: "schema_1", ObjectType: "SEQUENCES", Grantee: "some_role_2", Privilege: "USAGE", Effect: DefaultPrivilegeGrantedWithGrantOption},
+					{TargetRole: "postgres", SchemaName: "schema_1", ObjectType: "TABLES", Grantee: "some_role_1", Privilege: "SELECT", Effect: DefaultPrivilegeGranted},
+					{TargetRole: "postgres", SchemaName: "schema_2", ObjectType: "FUNCTIONS", Grantee: "", Privilege: "EXECUTE", Effect: DefaultPrivilegeGranted},
+					{TargetRole: "postgres", ObjectType: "TABLES", Grantee: "some_role_1", Privilege: "SELECT", Effect: DefaultPrivilegeGranted},
+					{TargetRole: "postgres", ObjectType: "FUNCTIONS", Grantee: "", Privilege: "EXECUTE", Effect: DefaultPrivilegeTakenAway},
 				},
 				Extensions: []Extension{
 					{

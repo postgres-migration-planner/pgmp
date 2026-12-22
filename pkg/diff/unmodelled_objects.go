@@ -41,7 +41,7 @@ func refuseUnmodelledChanges(diff schemaDiff) error {
 			}
 			refuse(old, fmt.Sprintf("its %s is not the same in the current schema and in the target. Change it by hand on one side",
 				strings.Join(names, ", ")))
-		case isInTarget && new.PartOf != nil && planned.created.includes(*new.PartOf):
+		case isInTarget && new.PartOf != nil && !new.ComesWithPartOf && planned.created.includes(*new.PartOf):
 			refuse(old, fmt.Sprintf("the plan would lose it when it re-creates %s. %s", new.PartOf, takeOffBothSides))
 		}
 	}
@@ -50,6 +50,9 @@ func refuseUnmodelledChanges(diff schemaDiff) error {
 			continue
 		}
 		if new.PartOf != nil && planned.created.includes(*new.PartOf) {
+			if new.ComesWithPartOf {
+				continue
+			}
 			refuse(new, fmt.Sprintf("the target has it and the plan creates %s without it. "+
 				"Leave it out of the target, apply the plan, then add it by hand and to the target", new.PartOf))
 			continue

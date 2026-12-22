@@ -8,7 +8,9 @@ import (
 
 // namedSchemaSQLGenerator generates SQL statements for named schemas. It's much easier to make this a SQLGenerator
 // rather than SQLVertexGenerator and setup the dependency for each schema entity that may depend on the named schema.
-type namedSchemaSQLGenerator struct{}
+type namedSchemaSQLGenerator struct {
+	startingPrivileges startingPrivileges
+}
 
 func (n *namedSchemaSQLGenerator) Add(s schema.NamedSchema) ([]Statement, error) {
 	stmts := []Statement{{
@@ -18,17 +20,18 @@ func (n *namedSchemaSQLGenerator) Add(s schema.NamedSchema) ([]Statement, error)
 	}}
 	stmts = append(stmts, commentDDLForAdd(commentTargetSchema(s.Name), s.Description)...)
 
-	privilegeGenerator := &schemaPrivilegeSQLGenerator{schemaName: s.Name}
-	for _, privilege := range s.Privileges {
-		addPrivilegeStmts, err := privilegeGenerator.Add(privilege)
-		if err != nil {
-			return nil, fmt.Errorf("generating add schema privilege statements for privilege %s: %w", privilege.GetName(), err)
-		}
-		// Remove hazards from statements since the schema is brand new.
-		stmts = append(stmts, stripMigrationHazards(addPrivilegeStmts...)...)
+	var privileges []schema.Privilege
+	for _, p := range filterSchemaOwnerPrivileges(s.Privileges, s.Owner) {
+		privileges = append(privileges, schema.Privilege(p))
 	}
-
-	return stmts, nil
+	name := schema.SchemaQualifiedName{EscapedName: schema.EscapeIdentifier(s.Name)}
+	privilegeStmts, err := n.startingPrivileges.statementsToReach(privileges,
+		newPrivilegeSQLVertexGeneratorForObject("schema_privilege", name, "SCHEMA "+name.EscapedName),
+		createdObject{objectType: "SCHEMAS", owner: s.Owner})
+	if err != nil {
+		return nil, fmt.Errorf("generating schema privilege statements: %w", err)
+	}
+	return append(stmts, privilegeStmts...), nil
 }
 
 func buildCreateSchemaDDL(s schema.NamedSchema) string {

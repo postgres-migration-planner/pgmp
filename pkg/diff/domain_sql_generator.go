@@ -46,12 +46,8 @@ func (d *domainSQLVertexGenerator) Add(domain schema.Domain) (partialSQLGraph, e
 		LockTimeout: lockTimeoutDefault,
 	}}, commentDDLForAdd(commentTargetDomain(domain.SchemaQualifiedName), domain.Description)...)
 	statements = append(statements, ownerDDLForAdd(ownershipTarget("DOMAIN", domain.SchemaQualifiedName), domain.Owner)...)
-	privilegeStmts, err := exactPrivilegeStatements(
-		newTypePrivilegeSQLVertexGenerator(domain.SchemaQualifiedName, "DOMAIN"),
-		domain.Privileges,
-		createTimePrivileges(d.newSchema.DefaultPrivileges, d.oldSchema.ApplyingRole, "TYPES", domain.SchemaName,
-			classDefaultTypeUsage),
-	)
+	privilegeStmts, err := newStartingPrivileges(d.oldSchema, d.newSchema).statementsToReach(domain.Privileges, newTypePrivilegeSQLVertexGenerator(domain.SchemaQualifiedName, "DOMAIN"),
+		createdObject{objectType: "TYPES", schemaName: domain.SchemaName, owner: domain.Owner})
 	if err != nil {
 		return partialSQLGraph{}, fmt.Errorf("generating domain privilege statements: %w", err)
 	}

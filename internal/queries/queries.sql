@@ -65,48 +65,102 @@ WHERE pa.grantee_oid != pa.owner_oid OR pa.grantee_oid = 0
 ORDER BY pa.schema_name, grantee, pa.privilege_type;
 
 -- name: GetDefaultPrivileges :many
--- Returns one row per (default privilege rule,
--- grantee, privilege) triple, i.e. one aclitem of one schema-scoped
--- `pg_default_acl` row. Only rules scoped to a schema (`ALTER DEFAULT
--- PRIVILEGES ... IN SCHEMA ...`, defaclnamespace != 0) are returned: a
--- database-wide rule is not attached to any schema, so it cannot be expressed
--- by a schema-scoped declarative source and would show up as spurious drift
--- against a temporary database. Privileges granted to the rule's own target
--- role are excluded: Postgres materializes the object owner's implicit grants
--- into defaclacl as soon as any explicit grant is added.
-WITH parsed_acl AS (
+-- Returns one row per (default privilege rule, grantee, privilege) triple. A
+-- rule of a schema (`IN SCHEMA`) adds its grants to what a new object starts
+-- with. A database-wide rule replaces what PostgreSQL gives by default (the
+-- class default) and is stored whole, so its rows are the difference: what it
+-- grants beyond the class default, and what it takes away from it. Grants to
+-- the rule's own target role are excluded: PostgreSQL writes the owner's
+-- implicit privileges into every database-wide rule.
+WITH rule AS (
     SELECT
-        defacl.defaclrole AS target_role_oid,
-        defacl.defaclnamespace AS schema_oid,
-        defacl.defaclobjtype AS object_type,
-        (ACLEXPLODE(defacl.defaclacl)).grantee AS grantee_oid,
-        (ACLEXPLODE(defacl.defaclacl)).privilege_type AS privilege_type,
-        (ACLEXPLODE(defacl.defaclacl)).is_grantable AS is_grantable
+        defacl.defaclrole,
+        defacl.defaclobjtype,
+        defacl.defaclacl,
+        COALESCE(schema_namespace.nspname, '')::TEXT AS schema_name,
+        CASE
+            WHEN defacl.defaclnamespace = 0
+                THEN
+                    CASE defacl.defaclobjtype
+                        WHEN 'S' THEN ACLDEFAULT('s', defacl.defaclrole)
+                        ELSE
+                            ACLDEFAULT(
+                                defacl.defaclobjtype, defacl.defaclrole
+                            )
+                    END
+        END AS class_default
     FROM pg_catalog.pg_default_acl AS defacl
+    LEFT JOIN
+        pg_catalog.pg_namespace AS schema_namespace
+        ON defacl.defaclnamespace = schema_namespace.oid
+),
+
+default_privilege AS (
+    SELECT
+        rule.defaclrole,
+        rule.schema_name,
+        rule.defaclobjtype,
+        held.grantee,
+        held.privilege_type,
+        held.is_grantable,
+        false AS is_taken_away
+    FROM rule
+    CROSS JOIN
+        LATERAL ACLEXPLODE(
+            rule.defaclacl
+        ) AS held (grantor, grantee, privilege_type, is_grantable)
+    WHERE
+        held.grantee != rule.defaclrole
+        AND NOT EXISTS (
+            SELECT 1
+            FROM ACLEXPLODE(rule.class_default) AS given
+            WHERE
+                given.grantee = held.grantee
+                AND given.privilege_type = held.privilege_type
+        )
+    UNION ALL
+    SELECT
+        rule.defaclrole,
+        rule.schema_name,
+        rule.defaclobjtype,
+        given.grantee,
+        given.privilege_type,
+        false AS is_grantable,
+        true AS is_taken_away
+    FROM rule
+    CROSS JOIN
+        LATERAL ACLEXPLODE(
+            rule.class_default
+        ) AS given (grantor, grantee, privilege_type, is_grantable)
+    WHERE
+        NOT EXISTS (
+            SELECT 1
+            FROM ACLEXPLODE(rule.defaclacl) AS held
+            WHERE
+                held.grantee = given.grantee
+                AND held.privilege_type = given.privilege_type
+        )
 )
 
 SELECT
     target_role.rolname::TEXT AS target_role,
-    schema_namespace.nspname::TEXT AS schema_name,
-    pa.object_type::TEXT AS object_type,
+    p.schema_name::TEXT AS schema_name,
+    p.defaclobjtype::TEXT AS object_type,
     COALESCE(grantee_role.rolname, '')::TEXT AS grantee,
-    pa.privilege_type::TEXT AS privilege,
-    pa.is_grantable
-FROM parsed_acl AS pa
-INNER JOIN
-    pg_catalog.pg_namespace AS schema_namespace
-    ON pa.schema_oid = schema_namespace.oid
+    p.privilege_type::TEXT AS privilege,
+    p.is_grantable::BOOLEAN AS is_grantable,
+    p.is_taken_away::BOOLEAN AS is_taken_away
+FROM default_privilege AS p
 INNER JOIN
     pg_catalog.pg_roles AS target_role
-    ON pa.target_role_oid = target_role.oid
+    ON p.defaclrole = target_role.oid
 LEFT JOIN
     pg_catalog.pg_roles AS grantee_role
-    ON pa.grantee_oid = grantee_role.oid
+    ON p.grantee = grantee_role.oid
 WHERE
-    pa.grantee_oid != pa.target_role_oid
-    AND schema_namespace.nspname NOT IN ('pg_catalog', 'information_schema')
-    AND schema_namespace.nspname !~ '^pg_toast'
-    AND schema_namespace.nspname !~ '^pg_temp'
+    p.schema_name NOT IN ('pg_catalog', 'information_schema')
+    AND p.schema_name !~ '^pg_toast'
+    AND p.schema_name !~ '^pg_temp'
 ORDER BY target_role, schema_name, object_type, grantee, privilege;
 
 -- name: GetTables :many
@@ -1882,7 +1936,10 @@ shipped_object AS (
         candidate.objid,
         candidate.objsubid,
         candidate.acl,
-        candidate.initial_acl
+        candidate.initial_acl,
+        candidate.namespace_oid,
+        candidate.owner_oid,
+        candidate.default_acl_type
     FROM (
         SELECT
             'pg_proc'::REGCLASS::OID AS classid,
@@ -1890,7 +1947,9 @@ shipped_object AS (
             0 AS objsubid,
             pronamespace AS namespace_oid,
             proacl AS acl,
-            ACLDEFAULT('f', proowner) AS initial_acl
+            ACLDEFAULT('f', proowner) AS initial_acl,
+            proowner AS owner_oid,
+            'f' AS default_acl_type
         FROM pg_catalog.pg_proc
         UNION ALL
         SELECT
@@ -1902,7 +1961,9 @@ shipped_object AS (
             CASE
                 WHEN relkind = 'S' THEN ACLDEFAULT('s', relowner)
                 ELSE ACLDEFAULT('r', relowner)
-            END AS initial_acl
+            END AS initial_acl,
+            relowner AS owner_oid,
+            CASE WHEN relkind = 'S' THEN 'S' ELSE 'r' END AS default_acl_type
         FROM pg_catalog.pg_class
         UNION ALL
         SELECT
@@ -1911,7 +1972,9 @@ shipped_object AS (
             a.attnum AS objsubid,
             c.relnamespace AS namespace_oid,
             a.attacl AS acl,
-            ACLDEFAULT('c', c.relowner) AS initial_acl
+            ACLDEFAULT('c', c.relowner) AS initial_acl,
+            c.relowner AS owner_oid,
+            null AS default_acl_type
         FROM pg_catalog.pg_attribute AS a
         INNER JOIN pg_catalog.pg_class AS c ON a.attrelid = c.oid
         WHERE NOT a.attisdropped
@@ -1922,7 +1985,9 @@ shipped_object AS (
             0 AS objsubid,
             typnamespace AS namespace_oid,
             typacl AS acl,
-            ACLDEFAULT('T', typowner) AS initial_acl
+            ACLDEFAULT('T', typowner) AS initial_acl,
+            typowner AS owner_oid,
+            'T' AS default_acl_type
         FROM pg_catalog.pg_type
         UNION ALL
         SELECT
@@ -1931,7 +1996,9 @@ shipped_object AS (
             0 AS objsubid,
             oid AS namespace_oid,
             nspacl AS acl,
-            ACLDEFAULT('n', nspowner) AS initial_acl
+            ACLDEFAULT('n', nspowner) AS initial_acl,
+            nspowner AS owner_oid,
+            'n' AS default_acl_type
         FROM pg_catalog.pg_namespace
         UNION ALL
         SELECT
@@ -1943,7 +2010,9 @@ shipped_object AS (
                     THEN 'pg_catalog'::REGNAMESPACE::OID
             END AS namespace_oid,
             lanacl AS acl,
-            ACLDEFAULT('l', lanowner) AS initial_acl
+            ACLDEFAULT('l', lanowner) AS initial_acl,
+            lanowner AS owner_oid,
+            null AS default_acl_type
         FROM pg_catalog.pg_language
         UNION ALL
         SELECT
@@ -1952,7 +2021,9 @@ shipped_object AS (
             0 AS objsubid,
             null AS namespace_oid,
             fdwacl AS acl,
-            ACLDEFAULT('F', fdwowner) AS initial_acl
+            ACLDEFAULT('F', fdwowner) AS initial_acl,
+            fdwowner AS owner_oid,
+            null AS default_acl_type
         FROM pg_catalog.pg_foreign_data_wrapper
     ) AS candidate
     WHERE
@@ -2871,31 +2942,6 @@ unmodelled AS (
         n.nspname IN ('pg_catalog', 'information_schema')
         AND ext.extname != 'plpgsql'
     UNION ALL
-    -- Default privileges of a schema are modelled (GetDefaultPrivileges).
-    SELECT
-        '' AS schema_name,
-        FORMAT(
-            'database-wide default privileges of role "%s" on %s',
-            pg_catalog.pg_get_userbyid(defacl.defaclrole),
-            CASE defacl.defaclobjtype
-                WHEN 'r' THEN 'tables'
-                WHEN 'S' THEN 'sequences'
-                WHEN 'f' THEN 'routines'
-                WHEN 'T' THEN 'types'
-                WHEN 'n' THEN 'schemas'
-                WHEN 'L' THEN 'large objects'
-                ELSE defacl.defaclobjtype::TEXT
-            END
-        ) AS object_name,
-        '{}' AS definition,
-        null AS part_of,
-        'pg_default_acl'::REGCLASS AS object_class,
-        defacl.oid AS object_id,
-        null AS owner_oid,
-        defacl.defaclacl AS acl
-    FROM pg_catalog.pg_default_acl AS defacl
-    WHERE defacl.defaclnamespace = 0
-    UNION ALL
     SELECT
         COALESCE(described_as.schema, '') AS schema_name,
         FORMAT(
@@ -2961,7 +3007,36 @@ unmodelled AS (
                     JSONB_BUILD_OBJECT(
                         'kind', 'extension',
                         'schema', ext_namespace.nspname,
-                        'name', ext.extname
+                        'name', ext.extname,
+                        -- Whether they are what a new object of the same
+                        -- owner, class and schema starts with.
+                        'comes_with_it', (
+                            SELECT
+                                ARRAY_AGG(
+                                    DISTINCT FORMAT(
+                                        '%s %s %s',
+                                        entry.grantee,
+                                        entry.privilege_type,
+                                        entry.is_grantable
+                                    )
+                                )
+                            FROM ACLEXPLODE(held.acl) AS entry
+                        ) IS NOT DISTINCT FROM (
+                            SELECT
+                                ARRAY_AGG(
+                                    DISTINCT FORMAT(
+                                        '%s %s %s',
+                                        entry.grantee,
+                                        entry.privilege_type,
+                                        entry.is_grantable
+                                    )
+                                )
+                            FROM ACLEXPLODE(
+                                COALESCE(
+                                    database_wide.defaclacl, held.initial_acl
+                                ) || COALESCE(of_schema.defaclacl, '{}')
+                            ) AS entry
+                        )
                     )
         END AS part_of,
         null AS object_class,
@@ -2969,6 +3044,16 @@ unmodelled AS (
         null AS owner_oid,
         held.acl
     FROM shipped_object AS held
+    LEFT JOIN pg_catalog.pg_default_acl AS database_wide
+        ON
+            held.owner_oid = database_wide.defaclrole
+            AND held.default_acl_type = database_wide.defaclobjtype::TEXT
+            AND database_wide.defaclnamespace = 0
+    LEFT JOIN pg_catalog.pg_default_acl AS of_schema
+        ON
+            held.owner_oid = of_schema.defaclrole
+            AND held.default_acl_type = of_schema.defaclobjtype::TEXT
+            AND held.namespace_oid = of_schema.defaclnamespace
     LEFT JOIN pg_catalog.pg_depend AS membership
         ON
             held.classid = membership.classid

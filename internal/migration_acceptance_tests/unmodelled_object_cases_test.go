@@ -130,10 +130,6 @@ var unmodelledObjects = []struct {
 		ddl:  `CREATE EVENT TRIGGER watch_ddl ON ddl_command_end EXECUTE FUNCTION on_ddl();`,
 	},
 	{
-		name: `database-wide default privileges of role "postgres" on routines`,
-		ddl:  `ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`,
-	},
-	{
 		name: `range type "public"."span"`,
 		ddl:  `CREATE TYPE span AS RANGE (SUBTYPE = INT);`,
 	},
