@@ -3,7 +3,7 @@ package diff
 import (
 	"fmt"
 
-	"github.com/dilame/postgres-migration-planner/internal/graph"
+	"github.com/postgres-migration-planner/pgmp/internal/graph"
 )
 
 // sqlVertexId is an interface for a vertex id in the SQL graph

@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dilame/postgres-migration-planner/internal/pgengine"
-	internalschema "github.com/dilame/postgres-migration-planner/internal/schema"
 	_ "github.com/jackc/pgx/v4/stdlib"
+	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
+	internalschema "github.com/postgres-migration-planner/pgmp/internal/schema"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/dilame/postgres-migration-planner/pkg/log"
+	"github.com/postgres-migration-planner/pgmp/pkg/log"
 )
 
 type onInstanceTempDbFactorySuite struct {

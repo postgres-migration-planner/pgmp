@@ -10,18 +10,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/internal/pgdump"
-	"github.com/dilame/postgres-migration-planner/internal/pgengine"
-	"github.com/dilame/postgres-migration-planner/pkg/diff"
-	"github.com/dilame/postgres-migration-planner/pkg/log"
-	"github.com/dilame/postgres-migration-planner/pkg/sqldb"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v4/stdlib"
 	"github.com/kr/pretty"
+	"github.com/postgres-migration-planner/pgmp/internal/pgdump"
+	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
+	"github.com/postgres-migration-planner/pgmp/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/pkg/log"
+	"github.com/postgres-migration-planner/pgmp/pkg/sqldb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dilame/postgres-migration-planner/pkg/tempdb"
+	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 )
 
 var (

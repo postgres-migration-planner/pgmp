@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/dilame/postgres-migration-planner/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
 )
 
 // A check constraint that calls a function has vertices of its own, the way a table's policies do

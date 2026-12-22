@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/dilame/postgres-migration-planner/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/internal/schema"
 )
 
 // setExpressionMinServerVersion is the first server that has ALTER COLUMN ... SET EXPRESSION.

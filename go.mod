@@ -1,4 +1,4 @@
-module github.com/dilame/postgres-migration-planner
+module github.com/postgres-migration-planner/pgmp
 
 go 1.25.5
 

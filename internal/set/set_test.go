@@ -3,7 +3,7 @@ package set_test
 import (
 	"testing"
 
-	"github.com/dilame/postgres-migration-planner/internal/set"
+	"github.com/postgres-migration-planner/pgmp/internal/set"
 	"github.com/stretchr/testify/assert"
 )
 

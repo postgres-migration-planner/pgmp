@@ -6,8 +6,8 @@ import (
 	"os/exec"
 	"regexp"
 
-	"github.com/dilame/postgres-migration-planner/internal/pgengine"
 	"github.com/hashicorp/go-version"
+	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
 )
 
 const (
