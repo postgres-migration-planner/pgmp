@@ -3,6 +3,7 @@ package pgengine_test
 import (
 	"context"
 	"database/sql"
+	"os"
 	"testing"
 
 	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
@@ -48,6 +49,29 @@ func TestPgEngine(t *testing.T) {
 
 	// Assert only the expected databases were dropped
 	assert.ElementsMatch(t, getAllDatabaseNames(t, engine), []string{"postgres", "template0", "template1"})
+}
+
+func TestCloseLeavesNoFiles(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("TMPDIR", directory)
+	engine, err := pgengine.StartEngine()
+	require.NoError(t, err)
+	require.NoError(t, engine.Close())
+
+	left, err := os.ReadDir(directory)
+	require.NoError(t, err)
+	assert.Empty(t, left)
+}
+
+func TestAFailedStartLeavesNoFiles(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("TMPDIR", directory)
+	_, err := pgengine.StartEngineUsingPgDir(t.TempDir())
+	require.ErrorContains(t, err, "initdb")
+
+	left, err := os.ReadDir(directory)
+	require.NoError(t, err)
+	assert.Empty(t, left)
 }
 
 func assertDatabaseIsValid(t *testing.T, db *pgengine.DB, expectedName string) {
