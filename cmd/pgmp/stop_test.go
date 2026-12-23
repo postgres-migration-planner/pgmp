@@ -42,6 +42,26 @@ func (suite *cmdTestSuite) TestApplyRunsNothingOfAPlanWithAStop() {
 	suite.ErrorContains(apply("--allow-hazards", "NEEDS_DECISION"), "cannot allow NEEDS_DECISION")
 }
 
+// TestAnInsertedStatementIsAStop: a statement of --insert-statement is printed as a stop, and apply refuses the plan
+// before its first statement, also when the hazard of the statement is allowed.
+func (suite *cmdTestSuite) TestAnInsertedStatementIsAStop() {
+	db := tempDbWithSchema(suite.T(), suite.pgEngine, []string{`CREATE TABLE t (id INT); INSERT INTO t VALUES (1);`})
+	target := tempSchemaDir(suite.T(), []string{`CREATE TABLE t (id INT, a INT);`})
+	args := []string{"--from-dsn", db.GetDSN(), "--to-dir", target,
+		"--insert-statement", `index=2 statement="DELETE FROM t" timeout=5s lock_timeout=1s`}
+
+	printed, err := suite.runCmd(append([]string{"plan"}, args...)...)
+	suite.Require().NoError(err)
+	suite.Contains(printed, "-- pgmp:stop 1 statement DELETE FROM t\nDO $pgmp$ BEGIN RAISE EXCEPTION")
+	suite.Contains(printed, "\n-- pgmp:option run\n")
+	suite.Contains(printed, "IS_USER_GENERATED")
+
+	before := suite.dump(db)
+	_, err = suite.runCmd(append([]string{"apply", "--skip-confirm-prompt", "--allow-hazards", "IS_USER_GENERATED"}, args...)...)
+	suite.ErrorContains(err, "statement DELETE FROM t")
+	suite.Equal(before, suite.dump(db))
+}
+
 // keepOption edits a printed plan like a person: of every block it leaves the statements of one option.
 func keepOption(printed, option string) string {
 	var kept []string

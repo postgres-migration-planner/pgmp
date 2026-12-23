@@ -129,8 +129,10 @@ Durations use Go syntax: `3s`, `5m`, `1h30m`.
 Insert a statement of your own so that it becomes statement N of the printed
 plan. N counts from 1, as the statement numbers do; the number of statements
 plus one appends; 0 or a larger number is refused with the allowed range.
-Repeatable; each one is placed in the plan the earlier ones produced. Carries
-`IS_USER_GENERATED`.
+Repeatable; each one is placed in the plan the earlier ones produced. It is a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)
+with the option `run`, which carries `IS_USER_GENERATED`, so `apply` does not run
+the plan.
 
 ### Output formats
 

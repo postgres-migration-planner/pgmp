@@ -27,8 +27,8 @@ Option — one way to go on, with every statement that depends on the choice.
 - The code that writes a statement MUST say what it does to the stored data: it
   keeps it, or it is a stop (`Statement.StoredData`).
 - A statement about which nothing is said MUST be a stop.
-- A statement inserted with `--insert-statement` is decided by the person who writes
-  it, so it is not a stop.
+- A statement inserted with `--insert-statement` MUST be a stop. Reason: the planner
+  does not read what it does.
 - What a materialized view holds MUST NOT count as stored data. Reason: its query
   gives it again.
 - A dropped table or column MUST be a stop.

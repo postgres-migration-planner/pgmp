@@ -137,7 +137,10 @@ func modifyStatements(statements []Statement, regex *regexp.Regexp, modifier fun
 }
 
 // InsertStatement inserts the given statement at the given index. If index is equal to the length of the statements,
-// it will append the statement to the end of the statement in the plan
+// it will append the statement to the end of the statement in the plan.
+//
+// A statement without StoredData becomes a stop with the option "run". KeepsStoredData is the caller's own
+// claim: nothing checks it.
 func (p Plan) InsertStatement(index int, statement Statement) (Plan, error) {
 	if index < 0 || index > len(p.Statements) {
 		return Plan{}, fmt.Errorf("index must be >= 0 and <= %d", len(p.Statements))

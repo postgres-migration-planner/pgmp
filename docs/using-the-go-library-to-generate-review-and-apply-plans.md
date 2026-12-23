@@ -119,7 +119,8 @@ the stop. A statement with one fails when it is run: run the statements of one o
 - `ApplyStatementTimeoutModifier(regexp, duration)`
 - `ApplyLockTimeoutModifier(regexp, duration)`
 - `InsertStatement(index, statement)`. Set `StoredData: diff.KeepsStoredData{}` when
-  the statement loses and rewrites nothing; without it the plan gets a stop.
+  the statement loses and rewrites nothing; the claim is yours, and nothing checks it.
+  Without it the plan gets a stop.
 
 A feature the tool refuses returns an error that wraps `diff.ErrNotImplemented`.
 

@@ -190,7 +190,7 @@ See [Online migration techniques and statement timeouts](docs/online-migration-t
   the object created from it is the same object, and the next plan is empty. See
   [Expressions that parse back](docs/expressions-that-parse-back-into-the-object-they-were-read-from.md).
 - **Your own statements.** `--insert-statement` puts a statement of yours into
-  the plan; it is marked `IS_USER_GENERATED`.
+  the plan as a stop, because PGMP cannot tell what it does to your data.
 - **Three output formats.** `sql` (a script), `pretty` (for reading)
   and `json` (for pipelines).
 

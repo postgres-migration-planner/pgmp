@@ -237,7 +237,7 @@ func createPlanOptionsFlags(cmd *cobra.Command) *planOptionsFlags {
 		"insert-statement", "s", nil,
 		fmt.Sprintf(
 			"'%s=<position> %s=\"<statement>\" %s=<duration> %s=<duration>' values. Will insert the statement so that it becomes "+
-				"statement <position> of the printed plan; positions count from 1 and one past the last statement appends. Example: -s '%s=1 %s=\"SELECT pg_sleep(5)\" %s=5s %s=1s'",
+				"statement <position> of the printed plan; positions count from 1 and one past the last statement appends. It is a stop of the plan, which apply does not run. Example: -s '%s=1 %s=\"SELECT pg_sleep(5)\" %s=5s %s=1s'",
 			indexInsertStatementKey, statementInsertStatementKey, statementTimeoutInsertStatementKey, lockTimeoutInsertStatementKey,
 			indexInsertStatementKey, statementInsertStatementKey, statementTimeoutInsertStatementKey, lockTimeoutInsertStatementKey,
 		),
@@ -544,8 +544,8 @@ func applyPlanModifiers(
 				Type:    diff.MigrationHazardTypeIsUserGenerated,
 				Message: "This statement is user-generated",
 			}},
-			// The person who writes it for this plan has decided about it.
-			StoredData: diff.KeepsStoredData{},
+			// Nothing here can tell what it does to the stored data, so the plan gets a stop.
+			StoredData: nil,
 		})
 		if err != nil {
 			return diff.Plan{}, fmt.Errorf("inserting %+v: %w", is, err)

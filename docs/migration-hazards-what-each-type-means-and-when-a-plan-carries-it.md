@@ -110,7 +110,8 @@ An extension is upgraded to a newer version. The statement is an option of a
 
 #### `IS_USER_GENERATED`
 
-The statement was inserted with `--insert-statement`.
+The statement was inserted with `--insert-statement`. It is the option of a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md).
 
 ## Allowing hazards
 
