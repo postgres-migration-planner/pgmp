@@ -400,14 +400,14 @@ func withTargetColumn(renamed, target schema.Schema, r possibleRename) targetCol
 	switch {
 	case column.Identity != nil:
 		result.keepsDefault = new.Default != ""
-	case needsLater || !new.DefaultDrawsNothing || new.HasUserDefinedType:
+	case needsLater || (new.Default != "" && !new.DefaultDrawsNothing) || new.HasUserDefinedType:
 		result.keepsDefault = new.Default != column.Default
 		if result.changesValues {
 			// The old one is a value of the old type.
-			column.Default, column.DefaultDependsOnFunctions, column.DefaultDrawsNothing = "", nil, true
+			column.Default, column.DefaultDependsOnFunctions, column.DefaultDrawsNothing = "", nil, false
 		}
 	default:
-		column.Default, column.DefaultDependsOnFunctions, column.DefaultDrawsNothing = new.Default, new.DefaultDependsOnFunctions, true
+		column.Default, column.DefaultDependsOnFunctions, column.DefaultDrawsNothing = new.Default, new.DefaultDependsOnFunctions, new.DefaultDrawsNothing
 	}
 
 	isInPrimaryKey := slices.ContainsFunc(renamed.Indexes, func(i schema.Index) bool {

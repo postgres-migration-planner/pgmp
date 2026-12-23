@@ -675,8 +675,8 @@ type (
 		// column's generation expression, calls. PostgreSQL refuses to drop such a function while
 		// the default or the generated column exists.
 		DefaultDependsOnFunctions []SchemaQualifiedName
-		// DefaultDrawsNothing is whether every function that the default calls is known to draw from no
-		// sequence. False means that nothing says so.
+		// DefaultDrawsNothing is whether the column has a default and every function that it calls is known to
+		// draw from no sequence. False beside a default means that nothing says so.
 		DefaultDrawsNothing bool
 	}
 )
@@ -2132,7 +2132,7 @@ func (s *schemaFetcher) buildTable(
 
 			GenerationDependsOnColumns: generationDependsOnColumns,
 			DefaultDependsOnFunctions:  defaultDependsOnFunctions,
-			DefaultDrawsNothing:        column.DefaultDrawsNothing,
+			DefaultDrawsNothing:        column.DefaultValue != "" && column.ExpressionDrawsNothing,
 		})
 	}
 

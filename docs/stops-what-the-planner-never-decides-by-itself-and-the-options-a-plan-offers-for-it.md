@@ -49,7 +49,7 @@ Option — one way to go on, with every statement that depends on the choice.
 - A column that exists and gets an identity, or a default that draws from
   another sequence, MUST be a stop.
 - A new default of a column that exists MUST be a stop unless every function that it
-  calls is known to draw from no sequence (`default_draws_nothing` in
+  calls is known to draw from no sequence (`expression_draws_nothing` in
   `internal/queries/queries.sql`).
 - A sequence or an identity whose limits, start, increment or cycle change MUST
   be a stop.
