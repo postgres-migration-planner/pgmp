@@ -14,61 +14,49 @@ import (
 	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 )
 
-// renamedSchema returns the current schema as the renames leave it. PostgreSQL itself does the
-// renames, on a copy of the schema in a temporary database: it follows a name into every view, constraint,
-// index, policy and function that it knows to use it.
-func (t *renamedObjects) renamedSchema(ctx context.Context, current schema.Schema, options *planOptions) (schema.Schema, error) {
-	if len(t.statements) == 0 {
-		return current, nil
-	}
-	if options.tempDbFactory == nil {
-		return schema.Schema{}, fmt.Errorf("cannot plan a rename: %w", errTempDbFactoryRequired)
-	}
-	var renamed schema.Schema
-	err := withTempDb(ctx, options.tempDbFactory, options.logger, func(tempDb *tempdb.Database) error {
-		if err := setSchemaForEmptyDatabase(ctx, tempDb, current, options); err != nil {
-			return fmt.Errorf("copying the current schema: %w", err)
-		}
-		copied, err := schemaFromTempDb(ctx, tempDb, options)
-		if err != nil {
-			return fmt.Errorf("reading the copy of the current schema: %w", err)
-		}
-		if differences := compareSchemas(clearSkippedPrivileges(copied), clearSkippedPrivileges(current), options); differences != "" {
-			return fmt.Errorf("the copy of the current schema differs from it:\n%s", differences)
-		}
-		routinesBefore, err := routineNamesByOID(ctx, tempDb.ConnPool)
-		if err != nil {
-			return err
-		}
-		if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, t.statements); err != nil {
-			return err
-		}
-		if renamed, err = schemaFromTempDb(ctx, tempDb, options); err != nil {
-			return fmt.Errorf("reading the renamed schema: %w", err)
-		}
-		indexRenames := t.indexRenames(renamed)
-		if len(indexRenames) > 0 {
-			var statements []Statement
-			for _, r := range indexRenames {
-				statements = append(statements, renameStatement("ALTER INDEX "+r.old.GetName()+" RENAME", r.new.Name))
-			}
-			t.statements = append(t.statements, statements...)
-			if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, statements); err != nil {
-				return fmt.Errorf("renaming the indexes: %w", err)
-			}
-			if renamed, err = schemaFromTempDb(ctx, tempDb, options); err != nil {
-				return fmt.Errorf("reading the schema with the renamed indexes: %w", err)
-			}
-		}
-		routinesAfter, err := routineNamesByOID(ctx, tempDb.ConnPool)
-		if err != nil {
-			return err
-		}
-		before := newNamesBefore(t, indexRenames, routinesBefore, routinesAfter)
-		return before.restoreWhatTheCopyLacks(&renamed, current)
-	})
+// renamedSchema runs the renames in the temporary database, which holds a copy of the current schema, and returns
+// the current schema as they leave it. PostgreSQL itself follows a new name into every view, constraint, index,
+// policy and function that it knows to use the old one.
+func (t *renamedObjects) renamedSchema(ctx context.Context, tempDb *tempdb.Database, current schema.Schema, options *planOptions) (schema.Schema, error) {
+	copied, err := schemaFromTempDb(ctx, tempDb, options)
 	if err != nil {
-		return schema.Schema{}, fmt.Errorf("renaming in a copy of the current schema: %w", err)
+		return schema.Schema{}, fmt.Errorf("reading the copy of the current schema: %w", err)
+	}
+	if differences := compareSchemas(clearSkippedPrivileges(copied), clearSkippedPrivileges(current), options); differences != "" {
+		return schema.Schema{}, fmt.Errorf("the copy of the current schema differs from it:\n%s", differences)
+	}
+	routinesBefore, err := routineNamesByOID(ctx, tempDb.ConnPool)
+	if err != nil {
+		return schema.Schema{}, err
+	}
+	run := func(statements []Statement) (schema.Schema, error) {
+		if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, statements); err != nil {
+			return schema.Schema{}, err
+		}
+		return schemaFromTempDb(ctx, tempDb, options)
+	}
+	renamed, err := run(t.statements)
+	if err != nil {
+		return schema.Schema{}, err
+	}
+	indexRenames := t.indexRenames(renamed)
+	if len(indexRenames) > 0 {
+		var statements []Statement
+		for _, r := range indexRenames {
+			statements = append(statements, renameStatement("ALTER INDEX "+r.old.GetName()+" RENAME", r.new.Name))
+		}
+		t.statements = append(t.statements, statements...)
+		if renamed, err = run(statements); err != nil {
+			return schema.Schema{}, err
+		}
+	}
+	routinesAfter, err := routineNamesByOID(ctx, tempDb.ConnPool)
+	if err != nil {
+		return schema.Schema{}, err
+	}
+	before := newNamesBefore(t, indexRenames, routinesBefore, routinesAfter)
+	if err := before.restoreWhatTheCopyLacks(&renamed, current); err != nil {
+		return schema.Schema{}, err
 	}
 	return renamed, nil
 }
@@ -101,10 +89,10 @@ type indexRename struct {
 // indexRenames returns the indexes of renamed tables and columns that the target has under another name and
 // that are otherwise the same. Building them again would leave the table without them for a while.
 func (t *renamedObjects) indexRenames(renamed schema.Schema) []indexRename {
-	renamedColumns := make(map[lostObject]bool)
+	renamedColumns := make(map[string]bool)
 	for _, r := range t.relations {
 		for _, c := range r.columns {
-			renamedColumns[c.lostObject()] = r.isRenamed() || c.original != c.current
+			renamedColumns[c.currentName()] = r.isRenamed() || c.original != c.current
 		}
 	}
 	oldNames, targetNames := buildSchemaObjByNameMap(renamed.Indexes), buildSchemaObjByNameMap(t.target.Indexes)
@@ -112,7 +100,7 @@ func (t *renamedObjects) indexRenames(renamed schema.Schema) []indexRename {
 	var renames []indexRename
 	for _, old := range renamed.Indexes {
 		if _, isKept := targetNames[old.GetName()]; isKept || !slices.ContainsFunc(old.Columns, func(c schema.IndexColumn) bool {
-			return renamedColumns[lostObject{relation: old.OwningRelName.GetName(), column: c.Name}]
+			return renamedColumns[schema.FQEscapedColumnName(old.OwningRelName, c.Name)]
 		}) {
 			continue
 		}

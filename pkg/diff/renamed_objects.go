@@ -12,7 +12,7 @@ import (
 type renamedObjects struct {
 	relations []*renamedRelation
 	target    schema.Schema
-	// statements do the renames, in their order. They run before the rest of the plan.
+	// statements do the renames, in their order.
 	statements []Statement
 }
 
@@ -28,8 +28,8 @@ type renamedColumn struct {
 	original, current string
 }
 
-func (c *renamedColumn) lostObject() lostObject {
-	return lostObject{relation: c.relation.current.GetName(), column: c.current}
+func (c *renamedColumn) currentName() string {
+	return schema.FQEscapedColumnName(c.relation.current, c.current)
 }
 
 // columnNamed returns the column that has the name now. Nil means the name is free.
@@ -119,10 +119,10 @@ func (t *renamedObjects) rename(object renamedObject, newName string) {
 // followOwners renames the sequences of the renamed columns and tables to the names the target gives the
 // sequences of the same columns: PostgreSQL names them after the table and the column.
 func (t *renamedObjects) followOwners(current schema.Schema) {
-	targetByOwner := make(map[lostObject]schema.Sequence)
+	targetByOwner := make(map[string]schema.Sequence)
 	for _, s := range t.target.Sequences {
 		if s.Owner != nil {
-			targetByOwner[lostObject{relation: s.Owner.TableName.GetName(), column: s.Owner.ColumnName}] = s
+			targetByOwner[schema.FQEscapedColumnName(s.Owner.TableName, s.Owner.ColumnName)] = s
 		}
 	}
 	targetNames := buildSchemaObjByNameMap(t.target.Sequences)
@@ -138,7 +138,7 @@ func (t *renamedObjects) followOwners(current schema.Schema) {
 		if owner.original == owner.current && !owner.relation.isRenamed() {
 			continue
 		}
-		target, ok := targetByOwner[owner.lostObject()]
+		target, ok := targetByOwner[owner.currentName()]
 		_, isKept := targetNames[sequence.current.GetName()]
 		if !ok || isKept || target.IsIdentity != s.IsIdentity || target.SchemaName != s.SchemaName ||
 			t.relationNamed(target.SchemaQualifiedName) != nil {

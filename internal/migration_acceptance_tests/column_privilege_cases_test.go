@@ -107,8 +107,9 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name:  "Drop column with column privilege (only DeletesData hazard)",
-		roles: []string{"app_user"},
+		name:        "Drop column with column privilege (only DeletesData hazard)",
+		keptOptions: []string{"drop"},
+		roles:       []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
 				CREATE TABLE foobar(id INT, data TEXT);
@@ -119,9 +120,6 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 			`CREATE TABLE foobar(id INT);`,
 		},
 		// The privilege is dropped together with the column, so no revoke is emitted.
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
 		name:  "Change column privilege GRANT OPTION (recreates privilege)",

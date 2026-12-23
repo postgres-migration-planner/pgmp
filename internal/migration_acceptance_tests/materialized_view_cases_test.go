@@ -184,7 +184,8 @@ var materializedViewAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop materialized view and underlying table",
+		name:        "Drop materialized view and underlying table",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -200,12 +201,10 @@ var materializedViewAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 		newSchemaDDL: nil,
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "Drop materialized view and underlying column",
+		name:        "Drop materialized view and underlying column",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -230,9 +229,6 @@ var materializedViewAcceptanceTestCases = []acceptanceTestCase{
                 fizz TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -268,12 +264,10 @@ var materializedViewAcceptanceTestCases = []acceptanceTestCase{
                 GROUP BY DATE_TRUNC('month', buzz);
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "Recreate materialized view due dependent table changing",
+		name:        "Recreate materialized view due dependent table changing",
+		keptOptions: []string{"drop-and-create"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -302,12 +296,10 @@ var materializedViewAcceptanceTestCases = []acceptanceTestCase{
                 GROUP BY foo;
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "Recreate materialized view due to dependent column changing",
+		name:        "Recreate materialized view due to dependent column changing",
+		keptOptions: []string{"drop-and-create"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -337,9 +329,6 @@ var materializedViewAcceptanceTestCases = []acceptanceTestCase{
                 FROM foobar 
                 WHERE new_buzz = 'active';
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -590,7 +579,8 @@ var materializedViewAcceptanceTestCases = []acceptanceTestCase{
 		// No IndexDropped hazard - handled by DROP MATERIALIZED VIEW cascade
 	},
 	{
-		name: "Drop materialized view with index and underlying table",
+		name:        "Drop materialized view with index and underlying table",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -605,9 +595,6 @@ var materializedViewAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 		newSchemaDDL: nil,
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
 		name: "create a materialized view that reads a view created in the same plan",

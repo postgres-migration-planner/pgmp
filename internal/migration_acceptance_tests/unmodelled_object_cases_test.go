@@ -404,7 +404,8 @@ var unmodelledObjectCases = []acceptanceTestCase{
 		expectedPlanErrorContains: `storage of column "bar" of table "public"."foobar": the target has it`,
 	},
 	{
-		name: "Drop a table with everything the model does not hold of it",
+		name:        "Drop a table with everything the model does not hold of it",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
 			CREATE TABLE foobar(id INT, bar TEXT);
 			ALTER TABLE foobar ALTER COLUMN bar SET STORAGE EXTERNAL;
@@ -412,19 +413,18 @@ var unmodelledObjectCases = []acceptanceTestCase{
 			CREATE PUBLICATION news;
 			ALTER PUBLICATION news ADD TABLE foobar;
 		`},
-		newSchemaDDL:        []string{`CREATE PUBLICATION news;`},
-		expectedPlanDDL:     []string{`DROP TABLE "public"."foobar"`},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
+		newSchemaDDL:    []string{`CREATE PUBLICATION news;`},
+		expectedPlanDDL: []string{`DROP TABLE "public"."foobar"`},
 	},
 	{
-		name: "Drop a column with everything the model does not hold of it",
+		name:        "Drop a column with everything the model does not hold of it",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
 			CREATE TABLE foobar(id INT, bar TEXT);
 			ALTER TABLE foobar ALTER COLUMN bar SET STORAGE EXTERNAL, ALTER COLUMN bar SET STATISTICS 5;
 		`},
-		newSchemaDDL:        []string{`CREATE TABLE foobar(id INT);`},
-		expectedPlanDDL:     []string{`ALTER TABLE "public"."foobar" DROP COLUMN "bar"`},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
+		newSchemaDDL:    []string{`CREATE TABLE foobar(id INT);`},
+		expectedPlanDDL: []string{`ALTER TABLE "public"."foobar" DROP COLUMN "bar"`},
 	},
 	{
 		name: "Refuse to re-create a view that would lose a column's default",

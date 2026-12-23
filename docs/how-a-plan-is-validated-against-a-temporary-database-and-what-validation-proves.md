@@ -23,6 +23,18 @@ Validation can be switched off (`--disable-plan-validation`, or
 `diff.WithDoNotValidatePlan()` in the library). Do this only if you accept
 everything listed under "Only validation checks routine bodies" below.
 
+A plan with [stops](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)
+goes through these steps once for each option of the stop that has the most, so
+that every option is in one of the runs. What a person has to write is filled
+with a value that fits.
+
+## What validation does not prove
+
+- That the rows survive. The temporary database has none, so a rename and a drop
+  with a create give the same result.
+- That the rows satisfy the plan. A constraint, a unique index or a type
+  expression can still fail on them.
+
 ## What the comparison leaves out
 
 - The order of a table's columns, unless the plan is asked to respect it

@@ -134,14 +134,16 @@ Repeatable; each one is placed in the plan the earlier ones produced. Carries
 
 ### Output formats
 
-- `sql` (default): one runnable script. Each statement is preceded by a comment
+- `sql` (default): one script, which can be run when it has no
+  [stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md). Each statement is preceded by a comment
   with its number and hazards, and by the `SET SESSION statement_timeout` and
   `SET SESSION lock_timeout` that apply to it. An empty plan prints an empty
   line.
 - `pretty`: numbered statements with their timeouts and hazards as comments.
   An empty plan prints `Schema matches expected. No plan generated`.
 - `json`: the plan as data: `statements` (each with `ddl`, `timeout_ms`,
-  `lock_timeout_ms` and `hazards`, a list of `type` and `message`) and
+  `lock_timeout_ms`, `hazards`, a list of `type` and `message`, and for a stop
+  `stop` with its `object` and `options`) and
   `current_schema_hash`. An empty plan has `"statements": null`.
 
 ## `pgmp apply`
@@ -165,7 +167,9 @@ databases), and adds:
 ```
 
 The hazards you accept. If the plan carries any other, `apply` prints the plan,
-names the statements, and stops before running anything.
+names the statements, and stops before running anything. A
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)
+cannot be allowed.
 
 ### Confirmation
 

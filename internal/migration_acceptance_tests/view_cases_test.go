@@ -184,7 +184,8 @@ var viewAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop view and underlying table",
+		name:        "Drop view and underlying table",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -200,12 +201,10 @@ var viewAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 		newSchemaDDL: nil,
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "Drop view and underlying column",
+		name:        "Drop view and underlying column",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -230,9 +229,6 @@ var viewAcceptanceTestCases = []acceptanceTestCase{
                 fizz TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -268,12 +264,10 @@ var viewAcceptanceTestCases = []acceptanceTestCase{
                 GROUP BY DATE_TRUNC('month', buzz);
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "Recreate view due dependent table changing",
+		name:        "Recreate view due dependent table changing",
+		keptOptions: []string{"drop-and-create"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -302,12 +296,10 @@ var viewAcceptanceTestCases = []acceptanceTestCase{
                 GROUP BY foo;
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "Recreate view due to dependent column changing",
+		name:        "Recreate view due to dependent column changing",
+		keptOptions: []string{"drop-and-create"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -337,9 +329,6 @@ var viewAcceptanceTestCases = []acceptanceTestCase{
                 FROM foobar 
                 WHERE new_buzz = 'active';
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{

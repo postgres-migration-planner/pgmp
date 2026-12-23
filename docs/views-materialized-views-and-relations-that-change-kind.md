@@ -44,5 +44,5 @@ A table, a view or a materialized view can become another of the three under
 the same name. The old relation is dropped first, and the views and
 `BEGIN ATOMIC` functions that keep reading the name are re-created around it.
 
-Dropping a table this way carries the `DELETES_DATA` hazard, like any other
-drop of a table. Its rows are not moved into the new relation.
+Dropping a table this way is a [stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md),
+like any other drop of a table. Its rows are not moved into the new relation.

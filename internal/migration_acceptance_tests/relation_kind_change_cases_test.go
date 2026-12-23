@@ -10,8 +10,9 @@ import (
 // kind under its old name has to be dropped before its replacement is created.
 var relationKindChangeAcceptanceTestCases = []acceptanceTestCase{
 	{
-		name:  "a view becomes a table of the same name, with its state and its readers",
-		roles: []string{"reader", "new_owner"},
+		name:        "a view becomes a table of the same name, with its state and its readers",
+		keptOptions: []string{"drop"},
+		roles:       []string{"reader", "new_owner"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE source(id INT PRIMARY KEY);
@@ -40,14 +41,11 @@ var relationKindChangeAcceptanceTestCases = []acceptanceTestCase{
             GRANT EXECUTE ON FUNCTION marker_count() TO reader;
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			// The table the view read is dropped with its rows.
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name:  "a table becomes a view of the same name, with its state and its readers",
-		roles: []string{"reader", "new_owner"},
+		name:        "a table becomes a view of the same name, with its state and its readers",
+		keptOptions: []string{"drop-and-create"},
+		roles:       []string{"reader", "new_owner"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE marker(id INT PRIMARY KEY);
@@ -74,7 +72,10 @@ var relationKindChangeAcceptanceTestCases = []acceptanceTestCase{
             GRANT EXECUTE ON FUNCTION marker_count() TO reader;
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			// The new table starts with the grants of the one that it could have been.
+			diff.MigrationHazardTypeAuthzUpdate,
+		},
 	},
 	{
 		name:         "a view becomes a table: only the drop and the create",
@@ -87,13 +88,14 @@ var relationKindChangeAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name:                "a table becomes a view: dropping its rows is a named hazard",
-		oldSchemaDDL:        []string{`CREATE TABLE marker(id INT);`},
-		newSchemaDDL:        []string{`CREATE VIEW marker AS SELECT 1 AS id;`},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
+		name:         "a table becomes a view: dropping its rows is a named hazard",
+		keptOptions:  []string{"drop"},
+		oldSchemaDDL: []string{`CREATE TABLE marker(id INT);`},
+		newSchemaDDL: []string{`CREATE VIEW marker AS SELECT 1 AS id;`},
 	},
 	{
-		name: "a view and a table over one another swap their names",
+		name:        "a view and a table over one another swap their names",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
             CREATE TABLE a(id INT);
             CREATE VIEW b AS SELECT id FROM a;
@@ -102,7 +104,6 @@ var relationKindChangeAcceptanceTestCases = []acceptanceTestCase{
             CREATE TABLE b(id INT);
             CREATE VIEW a AS SELECT id FROM b;
 		`},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
 	},
 	{
 		name: "a materialized view becomes a table with an index of the same name",
@@ -116,7 +117,8 @@ var relationKindChangeAcceptanceTestCases = []acceptanceTestCase{
 		`},
 	},
 	{
-		name: "a table becomes a materialized view with an index of the same name",
+		name:        "a table becomes a materialized view with an index of the same name",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
             CREATE TABLE marker(id INT);
             CREATE INDEX marker_id_idx ON marker(id);
@@ -125,7 +127,6 @@ var relationKindChangeAcceptanceTestCases = []acceptanceTestCase{
             CREATE MATERIALIZED VIEW marker AS SELECT 1 AS id;
             CREATE INDEX marker_id_idx ON marker(id);
 		`},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
 	},
 	{
 		name:         "a view becomes a materialized view",

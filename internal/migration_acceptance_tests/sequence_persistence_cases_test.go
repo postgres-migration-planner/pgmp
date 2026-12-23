@@ -16,6 +16,7 @@ var sequencePersistenceCases = []acceptanceTestCase{
 	},
 	{
 		name:            "Make a sequence unlogged",
+		keptOptions:     []string{"set-unlogged"},
 		oldSchemaDDL:    []string{`CREATE SEQUENCE counter;`},
 		newSchemaDDL:    []string{`CREATE UNLOGGED SEQUENCE counter;`},
 		expectedPlanDDL: []string{`ALTER SEQUENCE "public"."counter" SET UNLOGGED`},
@@ -28,6 +29,7 @@ var sequencePersistenceCases = []acceptanceTestCase{
 	},
 	{
 		name:                "Make a table with an identity and a serial column unlogged",
+		keptOptions:         []string{"set-unlogged"},
 		oldSchemaDDL:        []string{`CREATE TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY, bar SERIAL);`},
 		newSchemaDDL:        []string{`CREATE UNLOGGED TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY, bar SERIAL);`},
 		expectedPlanDDL:     []string{`ALTER TABLE "public"."foobar" SET UNLOGGED`},
@@ -35,6 +37,7 @@ var sequencePersistenceCases = []acceptanceTestCase{
 	},
 	{
 		name:         "Make a table unlogged and keep its sequences logged",
+		keptOptions:  []string{"set-unlogged"},
 		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY, bar SERIAL);`},
 		newSchemaDDL: []string{`
 			CREATE UNLOGGED TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY, bar SERIAL);
@@ -50,6 +53,7 @@ var sequencePersistenceCases = []acceptanceTestCase{
 	},
 	{
 		name:         "Make the sequence of an identity column unlogged",
+		keptOptions:  []string{"set-unlogged"},
 		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY);`},
 		newSchemaDDL: []string{`
 			CREATE TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY);
@@ -65,7 +69,8 @@ var sequencePersistenceCases = []acceptanceTestCase{
 		`},
 	},
 	{
-		name: "Move a logged sequence away from a table that becomes unlogged",
+		name:        "Move a logged sequence away from a table that becomes unlogged",
+		keptOptions: []string{"set-unlogged"},
 		oldSchemaDDL: []string{`
 			CREATE TABLE foobar(id INT);
 			CREATE TABLE other(id INT);

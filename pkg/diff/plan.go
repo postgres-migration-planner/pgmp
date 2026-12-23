@@ -16,7 +16,6 @@ const (
 	MigrationHazardTypeAcquiresShareLock             MigrationHazardType = "ACQUIRES_SHARE_LOCK"
 	MigrationHazardTypeAcquiresShareRowExclusiveLock MigrationHazardType = "ACQUIRES_SHARE_ROW_EXCLUSIVE_LOCK"
 	MigrationHazardTypeCorrectness                   MigrationHazardType = "CORRECTNESS"
-	MigrationHazardTypeDeletesData                   MigrationHazardType = "DELETES_DATA"
 	MigrationHazardTypeHasUntrackableDependencies    MigrationHazardType = "HAS_UNTRACKABLE_DEPENDENCIES"
 	MigrationHazardTypeIndexBuild                    MigrationHazardType = "INDEX_BUILD"
 	MigrationHazardTypeIndexDropped                  MigrationHazardType = "INDEX_DROPPED"
@@ -24,6 +23,9 @@ const (
 	MigrationHazardTypeIsUserGenerated               MigrationHazardType = "IS_USER_GENERATED"
 	MigrationHazardTypeExtensionVersionUpgrade       MigrationHazardType = "UPGRADING_EXTENSION_VERSION"
 	MigrationHazardTypeAuthzUpdate                   MigrationHazardType = "AUTHZ_UPDATE"
+	// MigrationHazardTypeNeedsDecision is the hazard of a stop. It cannot be allowed: a person keeps one option
+	// of Statement.Stop.
+	MigrationHazardTypeNeedsDecision MigrationHazardType = "NEEDS_DECISION"
 )
 
 // MigrationHazard represents a hazard that a statement poses to a database
@@ -52,7 +54,12 @@ type Statement struct {
 	// database instance. This is useful for statements that depend on entities (like roles) that won't exist
 	// in the temp DB.
 	SkipValidation bool
+	// Stop is set for a statement that holds a decision. Its DDL fails, and one of the options has to be run in
+	// place of it.
+	Stop *Stop
 
+	// withFilledHole is the statement of an option without the part that a person writes. Validation runs it.
+	withFilledHole string
 	// routine is the function or procedure this statement creates, replaces or re-creates; nil for any
 	// other statement. The routine generators set it, and the body check reads it (see
 	// routine_body_check.go).
@@ -65,11 +72,13 @@ func (s Statement) MarshalJSON() ([]byte, error) {
 		Timeout     int64             `json:"timeout_ms"`
 		LockTimeout int64             `json:"lock_timeout_ms"`
 		Hazards     []MigrationHazard `json:"hazards"`
+		Stop        *Stop             `json:"stop,omitempty"`
 	}{
 		DDL:         s.DDL,
 		Timeout:     s.Timeout.Milliseconds(),
 		LockTimeout: s.LockTimeout.Milliseconds(),
 		Hazards:     s.Hazards,
+		Stop:        s.Stop,
 	})
 }
 
@@ -104,15 +113,26 @@ func (p Plan) ApplyLockTimeoutModifier(regex *regexp.Regexp, timeout time.Durati
 }
 
 func (p Plan) applyStatementModifier(regex *regexp.Regexp, modifier func(Statement) Statement) Plan {
+	p.Statements = modifyStatements(p.Statements, regex, modifier)
+	return p
+}
+
+func modifyStatements(statements []Statement, regex *regexp.Regexp, modifier func(Statement) Statement) []Statement {
 	var modifiedStmts []Statement
-	for _, stmt := range p.Statements {
-		if regex.MatchString(stmt.DDL) {
+	for _, stmt := range statements {
+		if stmt.Stop != nil {
+			stop := Stop{Object: stmt.Stop.Object}
+			for _, option := range stmt.Stop.Options {
+				option.Statements = modifyStatements(option.Statements, regex, modifier)
+				stop.Options = append(stop.Options, option)
+			}
+			stmt.Stop = &stop
+		} else if regex.MatchString(stmt.DDL) {
 			stmt = modifier(stmt)
 		}
 		modifiedStmts = append(modifiedStmts, stmt)
 	}
-	p.Statements = modifiedStmts
-	return p
+	return modifiedStmts
 }
 
 // InsertStatement inserts the given statement at the given index. If index is equal to the length of the statements,

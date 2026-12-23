@@ -134,6 +134,7 @@ export default defineConfig({
       {
         text: 'How it works',
         items: [
+          { text: 'Stops', link: doc('stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it') },
           { text: 'Online techniques', link: doc('online-migration-techniques-and-statement-timeouts') },
           {
             text: 'Validation',

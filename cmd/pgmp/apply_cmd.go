@@ -25,10 +25,15 @@ func buildApplyCmd() *cobra.Command {
 	allowedHazardsTypesStrs := cmd.Flags().StringSlice("allow-hazards", nil,
 		"Specify the hazards that are allowed. Order does not matter, and duplicates are ignored. If the"+
 			" migration plan contains unwanted hazards (hazards not in this list), then the migration will fail to run"+
-			" (example: --allow-hazards DELETES_DATA,INDEX_BUILD)")
+			" (example: --allow-hazards INDEX_BUILD,AUTHZ_UPDATE). A step that can lose data is no hazard that can be"+
+			" allowed: the plan holds a stop for it, and a plan with a stop is not run.")
 	skipConfirmPrompt := cmd.Flags().Bool("skip-confirm-prompt", false, "Skips prompt asking for user to confirm before applying")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		logger := log.SimpleLogger()
+
+		if err := refuseHazardsThatCannotBeAllowed(*allowedHazardsTypesStrs); err != nil {
+			return err
+		}
 
 		connConfig, err := parseConnectionFlags(connFlags)
 		if err != nil {
@@ -90,13 +95,28 @@ func buildApplyCmd() *cobra.Command {
 	return cmd
 }
 
+// refuseHazardsThatCannotBeAllowed fails for the types that would consent to every loss of data of a plan at once.
+func refuseHazardsThatCannotBeAllowed(allowedHazardsTypesStrs []string) error {
+	for _, val := range allowedHazardsTypesStrs {
+		switch hazardType := strings.ToUpper(val); hazardType {
+		case "DELETES_DATA", diff.MigrationHazardTypeNeedsDecision:
+			return fmt.Errorf("--allow-hazards cannot allow %s: a loss of data is decided for each object, in the stop that pgmp plan prints for it", hazardType)
+		}
+	}
+	return nil
+}
+
 func failIfHazardsNotAllowed(plan diff.Plan, allowedHazardsTypesStrs []string) error {
 	isAllowedByHazardType := make(map[diff.MigrationHazardType]bool)
 	for _, val := range allowedHazardsTypesStrs {
 		isAllowedByHazardType[strings.ToUpper(val)] = true
 	}
-	var disallowedHazardMsgs []string
+	var disallowedHazardMsgs, stops []string
 	for i, stmt := range plan.Statements {
+		if stmt.Stop != nil {
+			stops = append(stops, fmt.Sprintf("- Statement %d: %s: %s", getDisplayableStmtIdx(i), stmt.Stop.Object, hazardMessages(stmt)))
+			continue
+		}
 		var disallowedTypes []diff.MigrationHazardType
 		for _, hzd := range stmt.Hazards {
 			if !isAllowedByHazardType[hzd.Type] {
@@ -109,6 +129,10 @@ func failIfHazardsNotAllowed(plan diff.Plan, allowedHazardsTypesStrs []string) e
 			)
 		}
 
+	}
+	if len(stops) > 0 {
+		return fmt.Errorf("the plan has stops, and only a person can decide about them. Nothing was run. "+
+			"Print the plan with pgmp plan and keep one option of each:\n%s", strings.Join(stops, "\n"))
 	}
 	if len(disallowedHazardMsgs) > 0 {
 		return fmt.Errorf("prohibited hazards found\n"+
@@ -157,6 +181,14 @@ func runPlan(ctx context.Context, cmd *cobra.Command, connConfig *pgx.ConnConfig
 	cmdPrintln(cmd, header("Complete"))
 
 	return nil
+}
+
+func hazardMessages(stmt diff.Statement) string {
+	var messages []string
+	for _, hazard := range stmt.Hazards {
+		messages = append(messages, hazard.Message)
+	}
+	return strings.Join(messages, ". ")
 }
 
 func getHazardTypes(plan diff.Plan) []diff.MigrationHazardType {

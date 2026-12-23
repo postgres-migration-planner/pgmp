@@ -99,7 +99,8 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Set table unlogged",
+		name:        "Set table unlogged",
+		keptOptions: []string{"set-unlogged"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -253,7 +254,8 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop table",
+		name:        "Drop table",
+		keptOptions: []string{"drop", "drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -277,13 +279,11 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
             ALTER TABLE foobar ADD CONSTRAINT foobar_fk FOREIGN KEY (foo, bar) REFERENCES schema_1.foobar_fk(foo, bar);
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 		newSchemaDDL: nil,
 	},
 	{
-		name: "Drop a table with quoted names",
+		name:        "Drop a table with quoted names",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE "Foobar"(
@@ -297,12 +297,10 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 		newSchemaDDL: nil,
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "Add and drop a table (conflicting schemas)",
+		name:        "Add and drop a table (conflicting schemas)",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -318,9 +316,6 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
                 id INT PRIMARY KEY
             );
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -457,7 +452,8 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter table: New primary key, drop unique constraint, new unique constraint, change column types, delete unique index, delete FK's, new index, validate check constraint",
+		name:        "Alter table: New primary key, drop unique constraint, new unique constraint, change column types, delete unique index, delete FK's, new index, validate check constraint",
+		keptOptions: []string{"change-type: foo::char"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -511,7 +507,8 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter table: New column, new primary key, new FK, drop FK, alter column to nullable, alter column types, drop column, drop index, drop check constraints, alter policies",
+		name:        "Alter table: New column, new primary key, new FK, drop FK, alter column to nullable, alter column types, drop column, drop index, drop check constraints, alter policies",
+		keptOptions: []string{"change-type: foo::char", "change-type: foo::char", "change-type: id::smallint", "after-existing-values", "drop", "drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -576,13 +573,13 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
 			diff.MigrationHazardTypeAuthzUpdate,
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeIndexDropped,
 			diff.MigrationHazardTypeIndexBuild,
 		},
 	},
 	{
-		name: "Alter table: effectively drop by changing everything",
+		name:        "Alter table: effectively drop by changing everything",
+		keptOptions: []string{"drop-and-create", "drop-and-create", "drop-and-create", "drop-and-create", "drop-and-create"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -643,13 +640,13 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
 			diff.MigrationHazardTypeAuthzUpdate,
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeIndexDropped,
 			diff.MigrationHazardTypeIndexBuild,
 		},
 	},
 	{
-		name: "Alter table: translate BIGINT type to TIMESTAMP, set to not null, set default",
+		name:        "Alter table: translate BIGINT type to TIMESTAMP, set to not null, set default",
+		keptOptions: []string{"change-type: to_timestamp(obj_attr__c_time)", "change-type: to_timestamp(obj_attr__m_time)"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(

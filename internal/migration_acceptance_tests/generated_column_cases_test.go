@@ -94,6 +94,7 @@ var changedStoredExpressionCases = []acceptanceTestCase{
 	},
 	{
 		name:         "Change the expression of a stored column to read an added column instead of a dropped one",
+		keptOptions:  []string{"drop-and-create"},
 		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, before_col INT, total INT GENERATED ALWAYS AS (id + before_col) STORED);`},
 		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, total INT GENERATED ALWAYS AS (id + after_col) STORED, after_col INT);`},
 		expectedPlanDDL: []string{
@@ -105,7 +106,6 @@ var changedStoredExpressionCases = []acceptanceTestCase{
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{

@@ -584,6 +584,19 @@ func planToPrettyS(plan diff.Plan) string {
 
 func statementToPrettyS(stmt diff.Statement) string {
 	sb := strings.Builder{}
+	if stmt.Stop != nil {
+		sb.WriteString(fmt.Sprintf("Decide about %s: %s", stmt.Stop.Object, hazardMessages(stmt)))
+		for _, option := range stmt.Stop.Options {
+			sb.WriteString(fmt.Sprintf("\n\tOption %s", option.Name))
+			if option.Comment != "" {
+				sb.WriteString(fmt.Sprintf("\n\t-- %s", option.Comment))
+			}
+			for _, s := range option.Statements {
+				sb.WriteString("\n\t" + strings.ReplaceAll(statementToPrettyS(s), "\n", "\n\t"))
+			}
+		}
+		return sb.String()
+	}
 	sb.WriteString(fmt.Sprintf("%s;", stmt.DDL))
 	sb.WriteString(fmt.Sprintf("\n\t-- Statement Timeout: %s", stmt.Timeout))
 	if stmt.LockTimeout > 0 && stmt.LockTimeout < stmt.Timeout {
@@ -615,24 +628,64 @@ func planToJsonS(plan diff.Plan) string {
 	return string(jsonData)
 }
 
-// planToSql converts the plan to one large runnable SQL script.
+const (
+	stopMark    = "-- pgmp:stop %d %s\n"
+	optionMark  = "-- pgmp:option %s\n"
+	stopEndMark = "-- pgmp:end %d"
+)
+
+// planToSql converts the plan to one large SQL script. It can be run when it has no stop.
 func planToSql(plan diff.Plan) string {
-	sb := strings.Builder{}
+	var parts []string
+	stops := 0
 	for i, stmt := range plan.Statements {
-		sb.WriteString("/*\n")
-		sb.WriteString(fmt.Sprintf("Statement %d\n", getDisplayableStmtIdx(i)))
-		if len(stmt.Hazards) > 0 {
-			for _, hazard := range stmt.Hazards {
-				sb.WriteString(fmt.Sprintf("  - %s\n", hazardToPrettyS(hazard)))
-			}
+		title := fmt.Sprintf("Statement %d", getDisplayableStmtIdx(i))
+		if stmt.Stop == nil {
+			parts = append(parts, statementToSql(title, stmt))
+			continue
 		}
-		sb.WriteString("*/\n")
-		sb.WriteString(fmt.Sprintf("SET SESSION statement_timeout = %d;\n", stmt.Timeout.Milliseconds()))
-		sb.WriteString(fmt.Sprintf("SET SESSION lock_timeout = %d;\n", stmt.LockTimeout.Milliseconds()))
-		sb.WriteString(fmt.Sprintf("%s;", stmt.DDL))
-		if i < len(plan.Statements)-1 {
-			sb.WriteString("\n\n")
+		stops++
+		parts = append(parts, stopToSql(stops, title, stmt))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func statementToSql(title string, stmt diff.Statement) string {
+	return fmt.Sprintf("%sSET SESSION statement_timeout = %d;\nSET SESSION lock_timeout = %d;\n%s;",
+		headerToSql(title, stmt), stmt.Timeout.Milliseconds(), stmt.LockTimeout.Milliseconds(), stmt.DDL)
+}
+
+func headerToSql(title string, stmt diff.Statement) string {
+	sb := strings.Builder{}
+	sb.WriteString("/*\n" + title + "\n")
+	for _, hazard := range stmt.Hazards {
+		sb.WriteString(fmt.Sprintf("  - %s\n", hazardToPrettyS(hazard)))
+	}
+	// A name in a message must not end the comment.
+	return strings.ReplaceAll(sb.String(), "*/", "* /") + "*/\n"
+}
+
+// stopToSql writes the failing statement and then the options. The marks are for a program that reads the script;
+// every option is complete between its mark and the next.
+func stopToSql(number int, title string, stmt diff.Statement) string {
+	sb := strings.Builder{}
+	sb.WriteString(headerToSql(title, stmt))
+	sb.WriteString(fmt.Sprintf(stopMark, number, onOneLine(stmt.Stop.Object)))
+	sb.WriteString(stmt.DDL + ";\n")
+	for _, option := range stmt.Stop.Options {
+		sb.WriteString(fmt.Sprintf(optionMark, option.Name))
+		if option.Comment != "" {
+			sb.WriteString(fmt.Sprintf("-- %s\n", onOneLine(option.Comment)))
+		}
+		for i, s := range option.Statements {
+			sb.WriteString(statementToSql(fmt.Sprintf("%s, %s, step %d", title, option.Name, getDisplayableStmtIdx(i)), s) + "\n")
 		}
 	}
+	sb.WriteString(fmt.Sprintf(stopEndMark, number))
 	return sb.String()
+}
+
+// onOneLine keeps a name with a line break inside of its comment.
+func onOneLine(text string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(text)
 }

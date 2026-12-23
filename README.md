@@ -64,11 +64,19 @@ CREATE UNIQUE INDEX CONCURRENTLY users_email_idx ON public.users USING btree (em
 
 /*
 Statement 2
-  - DELETES_DATA: Deletes all values in the column
+  - NEEDS_DECISION: every value of the column is lost when it is dropped
+*/
+-- pgmp:stop 1 column "public"."users"."nickname"
+DO $pgmp$ BEGIN RAISE EXCEPTION USING MESSAGE = 'decide about column "public"."users"."nickname": every value of the column is lost when it is dropped'; END $pgmp$;
+-- pgmp:option drop
+-- Loses every value of the column.
+/*
+Statement 2, drop, step 1
 */
 SET SESSION statement_timeout = 3000;
 SET SESSION lock_timeout = 3000;
 ALTER TABLE "public"."users" DROP COLUMN "nickname";
+-- pgmp:end 1
 
 /*
 Statement 3
@@ -90,23 +98,24 @@ What the plan shows:
 
 - The index is built `CONCURRENTLY`, so writes continue. It is marked
   `INDEX_BUILD` because the build uses CPU and takes time.
-- Dropping the column is marked `DELETES_DATA`. Nothing destructive runs unless
-  you allow it.
+- Dropping the column is a stop: a statement that fails, and the options. PGMP
+  never decides about your data. Keep one option to go on.
 - The foreign key is added `NOT VALID` and validated in a second statement, so
   the table is not locked for a scan.
 - Each statement has its own statement and lock timeout.
 
-`pgmp apply` runs the same plan, and refuses it until you allow the hazards:
+`pgmp apply` makes the same plan and runs it. It never runs one with a stop:
 
 ```
 $ pgmp apply --from-dsn "postgres://postgres:postgres@localhost:5432/shop" --to-dir ./schema
 ...
-Error: prohibited hazards found
-These hazards must be allowed via the allow-hazards flag, e.g., --allow-hazards DELETES_DATA,INDEX_BUILD
-Prohibited hazards in the following statements:
-- Statement 1: INDEX_BUILD
-- Statement 2: DELETES_DATA
+Error: the plan has stops, and only a person can decide about them. Nothing was run. Print the plan with pgmp plan and keep one option of each:
+- Statement 2: column "public"."users"."nickname": every value of the column is lost when it is dropped
 ```
+
+Two schemas do not say whether a column was renamed or dropped while another one
+was added. The plan then has both options, and a rename keeps the values. See
+[Stops](docs/stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md).
 
 ## Features
 
@@ -158,8 +167,11 @@ See [Online migration techniques and statement timeouts](docs/online-migration-t
 
 ### How it keeps a plan safe and correct
 
+- **Stops.** A step that can lose or distort data, or that could be a rename, is
+  never taken silently: the plan holds the options, and a person keeps one. See
+  [Stops](docs/stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md).
 - **Hazards.** Twelve hazard types mark every statement that can lock a table,
-  lose data, change access or degrade performance. `apply` runs a plan only
+  needs a decision, changes access or degrades performance. `apply` runs a plan only
   with the hazards you allow. See [Migration hazards](docs/migration-hazards-what-each-type-means-and-when-a-plan-carries-it.md).
 - **Validation.** Before a plan is returned, PGMP runs it on a temporary copy
   of your current schema and compares the result with your target. A plan that
@@ -179,7 +191,7 @@ See [Online migration techniques and statement timeouts](docs/online-migration-t
   [Expressions that parse back](docs/expressions-that-parse-back-into-the-object-they-were-read-from.md).
 - **Your own statements.** `--insert-statement` puts a statement of yours into
   the plan; it is marked `IS_USER_GENERATED`.
-- **Three output formats.** `sql` (a runnable script), `pretty` (for reading)
+- **Three output formats.** `sql` (a script), `pretty` (for reading)
   and `json` (for pipelines).
 
 ### Privileges and ownership
@@ -321,7 +333,8 @@ columns need 18.
 - **An `EXCLUDE` constraint, or a key `WITHOUT OVERLAPS`, is added under a
   lock**, because PostgreSQL has no online way to add one.
 - **Partitioned tables and their partitions are refused.**
-- **Renaming** an object is a drop and an add.
+- **Renaming** is an option for tables and columns only. Another object that is
+  renamed is a drop and an add.
 - A plan is applied statement by statement, not in one transaction. If a
   statement fails, the earlier ones stay applied.
 - **Not compared**: roles, subscriptions, the database's own settings and

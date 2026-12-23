@@ -92,9 +92,7 @@ func TestBuildColumnDefinition(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := buildColumnDefinition(tc.column)
-			assert.NoError(t, err)
-			assert.Equal(t, tc.expected, result)
+			assert.Equal(t, tc.expected, buildColumnDefinition(tc.column))
 		})
 	}
 }

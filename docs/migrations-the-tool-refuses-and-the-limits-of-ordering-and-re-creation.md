@@ -22,9 +22,12 @@ contains a partitioned table or one of its partitions fails with
 `partitioned tables are not supported`. The tool has no partition support, and
 its tests check this refusal rather than any partition behaviour.
 
-**Renaming.** The tool identifies the old and new version of a table, index or
-other object by name. A renamed object is a drop and an add. Tables carry the
-`DELETES_DATA` hazard, so the rename is visible in the plan.
+**Renaming anything but a table or a column.** The tool identifies the old and
+new version of an object by name. A table or a column that could have been
+renamed is a [stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md).
+Any other renamed object is a drop and an add. The indexes and sequences of a
+renamed table or column that the target has under another name are renamed with
+it.
 
 **A function the plan drops, called by something the tool does not re-create.**
 A function is dropped when its signature changes, or when it has to be

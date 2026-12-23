@@ -111,7 +111,9 @@ The options:
 
 `Statement` holds the `DDL` (without a trailing semicolon; `ToSQL()` adds
 it), the `Timeout` and `LockTimeout` to set before running it, the `Hazards`,
-and `SkipValidation`. Methods of `Plan` change a plan before it is applied:
+`SkipValidation`, and `Stop`. A statement with a `Stop` fails when it is run: run
+the statements of one of its `Options` in its place (see
+[Stops](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)). Methods of `Plan` change a plan before it is applied:
 
 - `ApplyStatementTimeoutModifier(regexp, duration)`
 - `ApplyLockTimeoutModifier(regexp, duration)`

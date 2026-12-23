@@ -1,0 +1,560 @@
+package diff_test
+
+import (
+	"context"
+	"database/sql"
+	"regexp"
+	"testing"
+	"time"
+
+	_ "github.com/jackc/pgx/v4/stdlib"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
+	"github.com/postgres-migration-planner/pgmp/internal/stopstest"
+	"github.com/postgres-migration-planner/pgmp/pkg/diff"
+	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
+)
+
+// rowsServer is a PostgreSQL server of one test, with a database for each case.
+type rowsServer struct {
+	engine  *pgengine.Engine
+	factory tempdb.Factory
+}
+
+func newRowsServer(t *testing.T) rowsServer {
+	t.Helper()
+	engine, err := pgengine.StartEngine()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = engine.Close() })
+	factory, err := tempdb.NewOnInstanceFactory(context.Background(), func(_ context.Context, dbName string) (*sql.DB, error) {
+		return sql.Open("pgx", engine.GetPostgresDatabaseConnOpts().With("dbname", dbName).ToDSN())
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = factory.Close() })
+	return rowsServer{engine: engine, factory: factory}
+}
+
+func (s rowsServer) database(t *testing.T, ddl string) (*sql.DB, *pgengine.DB) {
+	t.Helper()
+	db, err := s.engine.CreateDatabase()
+	require.NoError(t, err)
+	pool, err := sql.Open("pgx", db.GetDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close() })
+	_, err = pool.Exec(ddl)
+	require.NoError(t, err)
+	return pool, db
+}
+
+func (s rowsServer) generate(t *testing.T, pool *sql.DB, new string) diff.Plan {
+	t.Helper()
+	// The plan has to run in one transaction.
+	plan, err := diff.Generate(context.Background(), diff.DBSchemaSource(pool), diff.DDLSchemaSource([]string{new}),
+		diff.WithTempDbFactory(s.factory), diff.WithNoConcurrentIndexOps())
+	require.NoError(t, err)
+	return plan
+}
+
+// migrate keeps one option of each stop, applies the plan in one transaction and requires that nothing is left
+// to plan. It returns the error of the statement that fails.
+func (s rowsServer) migrate(t *testing.T, pool *sql.DB, new string, choices ...string) error {
+	t.Helper()
+	statements, err := stopstest.Keep(s.generate(t, pool, new).Statements, choices)
+	require.NoError(t, err)
+	tx, err := pool.Begin()
+	require.NoError(t, err)
+	for _, stmt := range statements {
+		if _, err := tx.Exec(stmt.ToSQL()); err != nil {
+			require.NoError(t, tx.Rollback())
+			return err
+		}
+	}
+	require.NoError(t, tx.Commit())
+	assert.Empty(t, s.generate(t, pool, new).Statements)
+	return nil
+}
+
+func queryText(t *testing.T, pool *sql.DB, query string) string {
+	t.Helper()
+	var text string
+	require.NoError(t, pool.QueryRow("SELECT coalesce(string_agg(v::text, ',' ORDER BY v), '') FROM ("+query+") AS q (v)").Scan(&text))
+	return text
+}
+
+// TestEveryKindOfStop: a step that can lose or distort what the rows hold is not planned, and its stop names the
+// object and has the options.
+func TestEveryKindOfStop(t *testing.T) {
+	server := newRowsServer(t)
+	for _, tc := range []struct {
+		name, old, new string
+		stops          map[string][]string
+	}{
+		{
+			name: "a renamed column",
+			old:  `CREATE TABLE t (id INT, amount_old NUMERIC NOT NULL DEFAULT 0); INSERT INTO t VALUES (1, 100);`,
+			new:  `CREATE TABLE t (id INT, amount_new NUMERIC NOT NULL DEFAULT 0);`,
+			stops: map[string][]string{
+				`column "public"."t"."amount_old"`: {"rename", "drop-and-create"},
+			},
+		},
+		{
+			name: "a renamed table",
+			old:  `CREATE TABLE t_old (id INT); INSERT INTO t_old VALUES (1);`,
+			new:  `CREATE TABLE t_new (id INT);`,
+			stops: map[string][]string{
+				`table "public"."t_old"`: {"rename", "drop-and-create"},
+			},
+		},
+		{
+			name: "two columns that might be either of two others",
+			old:  `CREATE TABLE t (a INT, b INT);`,
+			new:  `CREATE TABLE t (c INT, d INT);`,
+			stops: map[string][]string{
+				`column "public"."t"."a"`: {"rename", "drop-and-create"},
+				`column "public"."t"."b"`: {"rename", "drop-and-create"},
+			},
+		},
+		{
+			name: "a dropped column and a dropped table",
+			old:  `CREATE TABLE t (id INT, a INT); CREATE TABLE u (id INT);`,
+			new:  `CREATE TABLE t (id INT);`,
+			stops: map[string][]string{
+				`column "public"."t"."a"`: {"drop"},
+				`table "public"."u"`:      {"drop"},
+			},
+		},
+		{
+			name:  "a table that becomes a view",
+			old:   `CREATE TABLE t (id INT); INSERT INTO t VALUES (1);`,
+			new:   `CREATE VIEW t AS SELECT 1 AS id;`,
+			stops: map[string][]string{`table "public"."t"`: {"drop"}},
+		},
+		{
+			name:  "a dropped sequence",
+			old:   `CREATE SEQUENCE numbers;`,
+			new:   ``,
+			stops: map[string][]string{`sequence "public"."numbers"`: {"drop"}},
+		},
+		{
+			name:  "a dropped identity",
+			old:   `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY); INSERT INTO t DEFAULT VALUES;`,
+			new:   `CREATE TABLE t (id INT NOT NULL);`,
+			stops: map[string][]string{`identity of column "public"."t"."id"`: {"drop"}},
+		},
+		{
+			name:  "a numeric with fewer decimals",
+			old:   `CREATE TABLE t (amount NUMERIC(38, 18)); INSERT INTO t VALUES (10.129999999999999999);`,
+			new:   `CREATE TABLE t (amount NUMERIC(18, 2));`,
+			stops: map[string][]string{`column "public"."t"."amount"`: {"change-type", "drop-and-create"}},
+		},
+		{
+			name:  "an unlimited numeric that gets a scale",
+			old:   `CREATE TABLE t (amount NUMERIC); INSERT INTO t VALUES (0.12345678901234567899);`,
+			new:   `CREATE TABLE t (amount NUMERIC(36, 18));`,
+			stops: map[string][]string{`column "public"."t"."amount"`: {"change-type", "drop-and-create"}},
+		},
+		{
+			name:  "a shorter varchar",
+			old:   `CREATE TABLE t (label VARCHAR(20)); INSERT INTO t VALUES ('abcdefghij');`,
+			new:   `CREATE TABLE t (label VARCHAR(4));`,
+			stops: map[string][]string{`column "public"."t"."label"`: {"change-type", "drop-and-create"}},
+		},
+		{
+			name:  "a timestamp that becomes a date",
+			old:   `CREATE TABLE t (happened_at TIMESTAMPTZ); INSERT INTO t VALUES ('2026-12-22 15:30Z');`,
+			new:   `CREATE TABLE t (happened_at DATE);`,
+			stops: map[string][]string{`column "public"."t"."happened_at"`: {"change-type", "drop-and-create"}},
+		},
+		{
+			name:  "a bigint of seconds that becomes a timestamp",
+			old:   `CREATE TABLE t (happened_at BIGINT); INSERT INTO t VALUES (1766417400);`,
+			new:   `CREATE TABLE t (happened_at TIMESTAMP);`,
+			stops: map[string][]string{`column "public"."t"."happened_at"`: {"change-type", "drop-and-create"}},
+		},
+		{
+			name:  "a unique amount that is rounded into a duplicate",
+			old:   `CREATE TABLE t (amount NUMERIC UNIQUE); INSERT INTO t VALUES (1.1), (1.2);`,
+			new:   `CREATE TABLE t (amount INT);`,
+			stops: map[string][]string{`column "public"."t"."amount"`: {"change-type", "drop-and-create"}},
+		},
+		{
+			name:  "an identity added to rows",
+			old:   `CREATE TABLE t (id INT PRIMARY KEY); INSERT INTO t VALUES (1);`,
+			new:   `CREATE TABLE t (id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY);`,
+			stops: map[string][]string{`identity of column "public"."t"."id"`: {"after-existing-values", "stated-next-value"}},
+		},
+		{
+			name:  "an identity that is altered",
+			old:   `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY);`,
+			new:   `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY (INCREMENT 5));`,
+			stops: map[string][]string{`identity of column "public"."t"."id"`: {"after-existing-values", "keep-next-value", "stated-next-value"}},
+		},
+		{
+			name:  "a default from a new sequence",
+			old:   `CREATE TABLE t (id INT NOT NULL); INSERT INTO t VALUES (1);`,
+			new:   `CREATE TABLE t (id SERIAL);`,
+			stops: map[string][]string{`default of column "public"."t"."id"`: {"after-existing-values", "stated-next-value"}},
+		},
+		{
+			name:  "a sequence that is altered",
+			old:   `CREATE SEQUENCE numbers;`,
+			new:   `CREATE SEQUENCE numbers INCREMENT 2;`,
+			stops: map[string][]string{`sequence "public"."numbers"`: {"keep-next-value", "stated-next-value"}},
+		},
+		{
+			name:  "a table that becomes unlogged",
+			old:   `CREATE TABLE t (id INT); INSERT INTO t VALUES (1);`,
+			new:   `CREATE UNLOGGED TABLE t (id INT);`,
+			stops: map[string][]string{`table "public"."t"`: {"set-unlogged"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tc.old)
+			assert.Equal(t, tc.stops, stopstest.Options(server.generate(t, pool, tc.new).Statements))
+		})
+	}
+}
+
+func TestAChangeThatKeepsEveryValueHasNoStop(t *testing.T) {
+	server := newRowsServer(t)
+	for _, tc := range []struct{ name, old, new string }{
+		{"a longer varchar", `CREATE TABLE t (a VARCHAR(4));`, `CREATE TABLE t (a VARCHAR(20));`},
+		{"a varchar that becomes text", `CREATE TABLE t (a VARCHAR(4));`, `CREATE TABLE t (a TEXT);`},
+		{"a wider integer", `CREATE TABLE t (a INT);`, `CREATE TABLE t (a BIGINT);`},
+		{"a numeric with more digits on both sides", `CREATE TABLE t (a NUMERIC(10, 2));`, `CREATE TABLE t (a NUMERIC(14, 4));`},
+		{"an added column and table", `CREATE TABLE t (a INT);`, `CREATE TABLE t (a INT, b INT); CREATE TABLE u (id SERIAL);`},
+		{"a table that becomes logged", `CREATE UNLOGGED TABLE t (a INT);`, `CREATE TABLE t (a INT);`},
+		{"an identity that only takes values of its own", `CREATE TABLE t (a INT GENERATED BY DEFAULT AS IDENTITY);`, `CREATE TABLE t (a INT GENERATED ALWAYS AS IDENTITY);`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tc.old)
+			assert.NoError(t, server.migrate(t, pool, tc.new))
+		})
+	}
+}
+
+// TestResolvedStopsOnRows applies the plan of every option to rows and reads them back.
+func TestResolvedStopsOnRows(t *testing.T) {
+	server := newRowsServer(t)
+	for _, tc := range []struct {
+		name, old, new string
+		choices        []string
+		query, expect  string
+	}{
+		{
+			name: "a renamed column with everything that uses it",
+			old: `
+				CREATE TABLE t (id INT PRIMARY KEY, a NUMERIC NOT NULL DEFAULT 0 CONSTRAINT positive CHECK (a >= 0), UNIQUE (a));
+				CREATE VIEW v AS SELECT a AS amount FROM t;
+				CREATE FUNCTION total() RETURNS NUMERIC LANGUAGE sql BEGIN ATOMIC SELECT sum(a) FROM t; END;
+				INSERT INTO t VALUES (1, 100);`,
+			new: `
+				CREATE TABLE t (id INT PRIMARY KEY, b NUMERIC NOT NULL DEFAULT 0 CONSTRAINT positive CHECK (b >= 0), UNIQUE (b));
+				CREATE VIEW v AS SELECT b AS amount FROM t;
+				CREATE FUNCTION total() RETURNS NUMERIC LANGUAGE sql BEGIN ATOMIC SELECT sum(b) FROM t; END;`,
+			choices: []string{"rename"},
+			query:   "SELECT b FROM t UNION ALL SELECT amount + 1 FROM v UNION ALL SELECT total() + 2",
+			expect:  "100,101,102",
+		},
+		{
+			name:    "a renamed table with its indexes and sequence",
+			old:     `CREATE TABLE t (id SERIAL PRIMARY KEY); INSERT INTO t DEFAULT VALUES; CREATE TABLE r (t_id INT REFERENCES t); INSERT INTO r VALUES (1);`,
+			new:     `CREATE TABLE u (id SERIAL PRIMARY KEY); CREATE TABLE r (t_id INT REFERENCES u);`,
+			choices: []string{"rename"},
+			query:   "SELECT id FROM u UNION ALL SELECT nextval('u_id_seq')",
+			expect:  "1,2",
+		},
+		{
+			name:    "a renamed table with a renamed column inside, after one another",
+			old:     `CREATE TABLE t_old (id INT, amount_old INT); INSERT INTO t_old VALUES (1, 100);`,
+			new:     `CREATE TABLE t_new (id INT, amount_new INT);`,
+			choices: []string{"rename", "rename"},
+			query:   "SELECT amount_new FROM t_new",
+			expect:  "100",
+		},
+		{
+			name:    "names that need quotes",
+			old:     `CREATE TABLE "My t" (id INT, "a.b" INT); INSERT INTO "My t" VALUES (1, 7);`,
+			new:     `CREATE TABLE "New ""t" (id INT, "Ж" INT);`,
+			choices: []string{"rename", "rename"},
+			query:   `SELECT "Ж" FROM "New ""t"`,
+			expect:  "7",
+		},
+		{
+			name:    "a renamed column of a type that holds every value",
+			old:     `CREATE TABLE t (a INT DEFAULT 1); INSERT INTO t VALUES (7);`,
+			new:     `CREATE TABLE t (b BIGINT DEFAULT 4);`,
+			choices: []string{"rename"},
+			query:   "SELECT b FROM t",
+			expect:  "7",
+		},
+		{
+			name:    "a column that is dropped while one of another type appears",
+			old:     `CREATE TABLE t (a TEXT); INSERT INTO t VALUES ('x');`,
+			new:     `CREATE TABLE t (b INT DEFAULT 4);`,
+			choices: []string{"drop"},
+			query:   "SELECT b FROM t",
+			expect:  "4",
+		},
+		{
+			name:    "one column renamed and the other dropped",
+			old:     `CREATE TABLE t (a INT, b INT); INSERT INTO t VALUES (1, 2);`,
+			new:     `CREATE TABLE t (c INT);`,
+			choices: []string{"rename", "drop"},
+			query:   "SELECT c FROM t",
+			expect:  "1",
+		},
+		{
+			name:    "two renamed columns",
+			old:     `CREATE TABLE t (a INT, b INT); INSERT INTO t VALUES (1, 2);`,
+			new:     `CREATE TABLE t (c INT, d INT);`,
+			choices: []string{"rename", "rename"},
+			query:   "SELECT c * 10 + d FROM t",
+			expect:  "12",
+		},
+		{
+			name: "a column that is dropped and created with everything that uses it",
+			old: `
+				CREATE TABLE t (id INT PRIMARY KEY, a NUMERIC NOT NULL DEFAULT 0 CONSTRAINT positive CHECK (a >= 0), UNIQUE (a));
+				CREATE VIEW v AS SELECT a AS amount FROM t;
+				CREATE FUNCTION total() RETURNS NUMERIC LANGUAGE sql BEGIN ATOMIC SELECT sum(a) FROM t; END;
+				INSERT INTO t VALUES (1, 100);`,
+			new: `
+				CREATE TABLE t (id INT PRIMARY KEY, b NUMERIC NOT NULL DEFAULT 0 CONSTRAINT positive CHECK (b >= 0), UNIQUE (b));
+				CREATE VIEW v AS SELECT b AS amount FROM t;
+				CREATE FUNCTION total() RETURNS NUMERIC LANGUAGE sql BEGIN ATOMIC SELECT sum(b) FROM t; END;`,
+			choices: []string{"drop-and-create"},
+			query:   "SELECT b FROM t UNION ALL SELECT amount + 1 FROM v UNION ALL SELECT total() + 2",
+			expect:  "0,1,2",
+		},
+		{
+			name:    "a renamed key that another table references",
+			old:     `CREATE TABLE t (id INT PRIMARY KEY); CREATE TABLE r (t_id INT REFERENCES t); INSERT INTO t VALUES (1); INSERT INTO r VALUES (1);`,
+			new:     `CREATE TABLE t (uid INT PRIMARY KEY); CREATE TABLE r (t_id INT REFERENCES t);`,
+			choices: []string{"rename"},
+			query:   "SELECT uid FROM t JOIN r ON t_id = uid",
+			expect:  "1",
+		},
+		{
+			name:    "a renamed table with a renamed column of which only the table is kept",
+			old:     `CREATE TABLE t_old (id INT, amount_old INT); INSERT INTO t_old VALUES (1, 100);`,
+			new:     `CREATE TABLE t_new (id INT, amount_new INT);`,
+			choices: []string{"rename", "drop-and-create"},
+			query:   "SELECT id + coalesce(amount_new, 0) FROM t_new",
+			expect:  "1",
+		},
+		{
+			name:    "a column that is dropped and created",
+			old:     `CREATE TABLE t (id INT, a INT NOT NULL); INSERT INTO t VALUES (1, 100);`,
+			new:     `CREATE TABLE t (id INT, b INT NOT NULL DEFAULT 5);`,
+			choices: []string{"drop-and-create"},
+			query:   "SELECT b FROM t",
+			expect:  "5",
+		},
+		{
+			name:    "a table that is dropped and created",
+			old:     `CREATE TABLE t (id SERIAL PRIMARY KEY); INSERT INTO t DEFAULT VALUES;`,
+			new:     `CREATE TABLE u (id SERIAL PRIMARY KEY);`,
+			choices: []string{"drop-and-create"},
+			query:   "SELECT id FROM u",
+			expect:  "",
+		},
+		{
+			name:    "a type that changes with an expression",
+			old:     `CREATE TABLE t (at BIGINT DEFAULT 5 UNIQUE); INSERT INTO t VALUES (1766417400);`,
+			new:     `CREATE TABLE t (at TIMESTAMP DEFAULT '2000-01-01' UNIQUE);`,
+			choices: []string{"change-type: to_timestamp(at)\n  at time zone 'UTC'"},
+			query:   "SELECT at FROM t",
+			expect:  "2025-12-22 15:30:00",
+		},
+		{
+			name:    "a type that changes by dropping the column",
+			old:     `CREATE TABLE t (id INT, a TEXT); CREATE INDEX i ON t (a); INSERT INTO t VALUES (1, 'x');`,
+			new:     `CREATE TABLE t (id INT, a INT DEFAULT 3); CREATE INDEX i ON t (a);`,
+			choices: []string{"drop-and-create"},
+			query:   "SELECT a FROM t",
+			expect:  "3",
+		},
+		{
+			name:    "a column that becomes an identity of another type, after one another",
+			old:     `CREATE TABLE t (id BIGINT NOT NULL); INSERT INTO t VALUES (41);`,
+			new:     `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY);`,
+			choices: []string{"after-existing-values", "change-type: id::int"},
+			query:   "SELECT id FROM t UNION ALL SELECT nextval('t_id_seq')",
+			expect:  "41,42",
+		},
+		{
+			name:    "an identity past the rows",
+			old:     `CREATE TABLE t (id INT PRIMARY KEY); INSERT INTO t VALUES (1), (41);`,
+			new:     `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);`,
+			choices: []string{"after-existing-values"},
+			query:   "SELECT nextval('t_id_seq')",
+			expect:  "42",
+		},
+		{
+			name:    "a descending identity past the rows",
+			old:     `CREATE TABLE t (id INT NOT NULL); INSERT INTO t VALUES (-1), (-41);`,
+			new:     `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY (INCREMENT -1));`,
+			choices: []string{"after-existing-values"},
+			query:   "SELECT nextval('t_id_seq')",
+			expect:  "-42",
+		},
+		{
+			name:    "an identity of a table without rows",
+			old:     `CREATE TABLE t (id INT NOT NULL);`,
+			new:     `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY (START 7));`,
+			choices: []string{"after-existing-values"},
+			query:   "SELECT nextval('t_id_seq')",
+			expect:  "7",
+		},
+		{
+			name:    "an identity with a stated next value",
+			old:     `CREATE TABLE t (id INT NOT NULL); INSERT INTO t VALUES (1), (2);`,
+			new:     `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY);`,
+			choices: []string{"stated-next-value: 1000"},
+			query:   "SELECT nextval('t_id_seq')",
+			expect:  "1000",
+		},
+		{
+			name:    "an altered identity that goes on",
+			old:     `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY); INSERT INTO t DEFAULT VALUES; INSERT INTO t DEFAULT VALUES;`,
+			new:     `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY (INCREMENT 10));`,
+			choices: []string{"keep-next-value"},
+			query:   "SELECT nextval('t_id_seq')",
+			expect:  "12",
+		},
+		{
+			name:    "an altered identity that goes on past the rows",
+			old:     `CREATE TABLE t (id INT GENERATED BY DEFAULT AS IDENTITY); INSERT INTO t VALUES (500);`,
+			new:     `CREATE TABLE t (id INT GENERATED BY DEFAULT AS IDENTITY (MINVALUE 100 START 100));`,
+			choices: []string{"after-existing-values"},
+			query:   "SELECT nextval('t_id_seq')",
+			expect:  "501",
+		},
+		{
+			name:    "an altered sequence with a stated next value outside of its old limits",
+			old:     `CREATE SEQUENCE numbers MAXVALUE 10; SELECT nextval('numbers');`,
+			new:     `CREATE SEQUENCE numbers MINVALUE 100 MAXVALUE 200;`,
+			choices: []string{"stated-next-value: 150"},
+			query:   "SELECT nextval('numbers')",
+			expect:  "150",
+		},
+		{
+			name:    "an altered serial that goes on past the rows",
+			old:     `CREATE TABLE t (id SERIAL); INSERT INTO t VALUES (30);`,
+			new:     `CREATE TABLE t (id SERIAL); ALTER SEQUENCE t_id_seq INCREMENT 2;`,
+			choices: []string{"after-existing-values"},
+			query:   "SELECT nextval('t_id_seq')",
+			expect:  "32",
+		},
+		{
+			name:    "a text column that draws from a new sequence",
+			old:     `CREATE TABLE t (id TEXT); INSERT INTO t VALUES ('9'), ('10');`,
+			new:     `CREATE SEQUENCE numbers; CREATE TABLE t (id TEXT DEFAULT nextval('numbers'));`,
+			choices: []string{"after-existing-values"},
+			query:   "SELECT nextval('numbers')",
+			expect:  "11",
+		},
+		{
+			name:    "a default that computes with a new sequence",
+			old:     `CREATE TABLE t (id TEXT); INSERT INTO t VALUES ('n9');`,
+			new:     `CREATE SEQUENCE numbers; CREATE TABLE t (id TEXT DEFAULT 'n' || nextval('numbers'));`,
+			choices: []string{"stated-next-value: 10"},
+			query:   "SELECT nextval('numbers')",
+			expect:  "10",
+		},
+		{
+			name:    "a column that draws from a sequence that is ahead of it",
+			old:     `CREATE SEQUENCE numbers; SELECT setval('numbers', 50); CREATE TABLE t (id INT); INSERT INTO t VALUES (3);`,
+			new:     `CREATE SEQUENCE numbers; CREATE TABLE t (id INT DEFAULT nextval('numbers'));`,
+			choices: []string{"after-existing-values"},
+			query:   "SELECT nextval('numbers')",
+			expect:  "51",
+		},
+		{
+			name:    "a dropped identity",
+			old:     `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY); INSERT INTO t DEFAULT VALUES;`,
+			new:     `CREATE TABLE t (id INT NOT NULL);`,
+			choices: []string{"drop"},
+			query:   "SELECT id FROM t",
+			expect:  "1",
+		},
+		{
+			name:    "a table that becomes unlogged",
+			old:     `CREATE TABLE t (id INT); INSERT INTO t VALUES (1);`,
+			new:     `CREATE UNLOGGED TABLE t (id INT);`,
+			choices: []string{"set-unlogged"},
+			query:   "SELECT id FROM t",
+			expect:  "1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tc.old)
+			require.NoError(t, server.migrate(t, pool, tc.new, tc.choices...))
+			assert.Equal(t, tc.expect, queryText(t, pool, tc.query))
+		})
+	}
+}
+
+// TestAStatementOfAStopFailsWhenItIsRun: a plan with a stop that nobody decided about changes nothing in one
+// transaction, and neither does one with a part that nobody wrote.
+func TestAStatementOfAStopFailsWhenItIsRun(t *testing.T) {
+	server := newRowsServer(t)
+	const integerAmount = `CREATE TABLE t (amount INT);`
+	pool, _ := server.database(t, `CREATE TABLE t (amount NUMERIC); INSERT INTO t VALUES (1.7);`)
+	stop := server.generate(t, pool, integerAmount).Statements[0]
+	require.NotNil(t, stop.Stop)
+	_, err := pool.Exec(stop.ToSQL())
+	assert.ErrorContains(t, err, "decide about column")
+	assert.Error(t, server.migrate(t, pool, integerAmount, "change-type: <expression>"))
+	assert.Equal(t, "1.7", queryText(t, pool, "SELECT amount FROM t"))
+}
+
+func TestAStatedNextValueThatARowHasReachedFails(t *testing.T) {
+	server := newRowsServer(t)
+	pool, _ := server.database(t, `CREATE TABLE t (id INT NOT NULL); INSERT INTO t VALUES (10);`)
+	err := server.migrate(t, pool, `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY);`, "stated-next-value: 10")
+	assert.ErrorContains(t, err, "have reached the next value 10")
+	assert.Equal(t, "0", queryText(t, pool, "SELECT count(*) FROM pg_sequences"))
+}
+
+// TestATimeoutModifierReachesTheOptions: the statement of an option is a statement of the plan.
+func TestATimeoutModifierReachesTheOptions(t *testing.T) {
+	server := newRowsServer(t)
+	pool, _ := server.database(t, `CREATE TABLE t (id INT);`)
+	plan := server.generate(t, pool, ``).ApplyStatementTimeoutModifier(regexp.MustCompile("DROP TABLE"), time.Hour)
+	kept, err := stopstest.Keep(plan.Statements, []string{"drop"})
+	require.NoError(t, err)
+	assert.Equal(t, time.Hour, kept[0].Timeout)
+}
+
+// TestARenameThatCannotBePlannedLeavesTheOthers: a view still has the name of the new table, so the table has no
+// option to be renamed and says why. The column of another table keeps both of its options.
+func TestARenameThatCannotBePlannedLeavesTheOthers(t *testing.T) {
+	server := newRowsServer(t)
+	const target = `CREATE TABLE b (id INT); CREATE TABLE t (id INT, d INT);`
+	pool, _ := server.database(t, `CREATE TABLE a (id INT); CREATE VIEW b AS SELECT 1 AS id; CREATE TABLE t (id INT, c INT); INSERT INTO t VALUES (1, 2);`)
+	plan := server.generate(t, pool, target)
+	assert.Equal(t, map[string][]string{
+		`table "public"."a"`:      {"drop"},
+		`column "public"."t"."c"`: {"rename", "drop-and-create"},
+	}, stopstest.Options(plan.Statements))
+	for _, stmt := range plan.Statements {
+		if stmt.Stop != nil && stmt.Stop.Object == `table "public"."a"` {
+			assert.Contains(t, stmt.Stop.Options[0].Comment, `It could have become table "public"."b"`)
+			assert.Contains(t, stmt.Stop.Options[0].Comment, "already exists")
+		}
+	}
+	require.NoError(t, server.migrate(t, pool, target, "rename", "drop"))
+	assert.Equal(t, "2", queryText(t, pool, "SELECT d FROM t"))
+}
+
+// TestAPlanIsTheSameForTheSameSchemas: only the names of temporary objects are drawn at random.
+func TestAPlanIsTheSameForTheSameSchemas(t *testing.T) {
+	server := newRowsServer(t)
+	pool, _ := server.database(t, `CREATE TABLE a (id INT, x INT, y TEXT); CREATE TABLE c (id INT); CREATE SEQUENCE s; CREATE VIEW v AS SELECT x FROM a;`)
+	const target = `CREATE TABLE b (id INT, z INT, y VARCHAR(3)); CREATE UNLOGGED TABLE c (id INT); CREATE VIEW v AS SELECT z AS x FROM b;`
+	assert.Equal(t, server.generate(t, pool, target), server.generate(t, pool, target))
+}

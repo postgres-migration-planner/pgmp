@@ -42,10 +42,11 @@ PostgreSQL allows.
 
 ### Data and results
 
-#### `DELETES_DATA`
+#### `NEEDS_DECISION`
 
-Data is lost: dropping a table, a column or a sequence, including a table
-dropped because it becomes a view.
+The step can lose or distort data, or has more than one meaning. The plan holds a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)
+with the options, and `apply` does not run it. This type cannot be allowed.
 
 #### `CORRECTNESS`
 
@@ -113,7 +114,7 @@ The statement was inserted with `--insert-statement`.
 ## Allowing hazards
 
 ```
-pgmp apply … --allow-hazards INDEX_BUILD,DELETES_DATA
+pgmp apply … --allow-hazards INDEX_BUILD,AUTHZ_UPDATE
 ```
 
 The list is case-insensitive and its order does not matter. Without a hazard

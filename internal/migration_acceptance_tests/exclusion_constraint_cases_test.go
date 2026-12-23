@@ -100,7 +100,8 @@ var exclusionConstraintCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop a column that only an expression of the constraint reads",
+		name:        "Drop a column that only an expression of the constraint reads",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
             CREATE TABLE booking(id INT, starts INT, ends INT, CONSTRAINT no_overlap EXCLUDE USING gist (int4range(starts, ends) WITH &&));
 		`},
@@ -110,13 +111,13 @@ var exclusionConstraintCases = []acceptanceTestCase{
 			`ALTER TABLE "public"."booking" DROP COLUMN "ends"`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
 			diff.MigrationHazardTypeIndexDropped,
 		},
 	},
 	{
 		name:         "Change the type of a compared column together with the constraint",
+		keptOptions:  []string{`change-type: "area"::circle`},
 		oldSchemaDDL: []string{`CREATE TABLE booking(area BOX, CONSTRAINT no_overlap EXCLUDE USING gist (area WITH ~=));`},
 		newSchemaDDL: []string{`CREATE TABLE booking(area CIRCLE, CONSTRAINT no_overlap EXCLUDE USING gist (area WITH &&));`},
 		expectedPlanDDL: []string{
