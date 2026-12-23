@@ -281,8 +281,8 @@ var (
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
 			GRANT UPDATE (content) ON schema_2.foo TO some_role_2 WITH GRANT OPTION;
 		`},
-			expectedHash:           "755d7e461215be79",
-			expectedHashBeforePG15: "10b3f53d134a3924",
+			expectedHash:           "e5af7d13e279d468",
+			expectedHashBeforePG15: "25c8a724273fd3b",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -353,7 +353,8 @@ var (
 						SchemaQualifiedName: SchemaQualifiedName{SchemaName: "schema_1", EscapedName: "\"dependent_domain\""},
 						BaseType:            "schema_1.foobar_domain",
 						// Postgres copies the base domain's default into the derived domain.
-						Default: "'foobar'::text",
+						Default:             "'foobar'::text",
+						DefaultDrawsNothing: true,
 						Constraints: []DomainConstraint{
 							{Name: "dependent_domain_check", Def: "CHECK ((function_with_dependencies(length((VALUE)::text), 1) > 0))"},
 						},
@@ -370,6 +371,7 @@ var (
 						BaseType:            "text",
 						IsNotNull:           true,
 						Default:             "'foobar'::text",
+						DefaultDrawsNothing: true,
 						Collation:           cCollation,
 						Constraints: []DomainConstraint{
 							{Name: "foobar_domain_check", Def: "CHECK ((length(VALUE) > 0))"},

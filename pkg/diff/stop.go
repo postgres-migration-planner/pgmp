@@ -82,6 +82,7 @@ const (
 	optionSetUnlogged     = "set-unlogged"
 	optionSetExpression   = "set-expression"
 	optionSetDefault      = "set-default"
+	optionDropDefault     = "drop-default"
 	optionUpdate          = "update"
 	optionRun             = "run"
 )
@@ -161,6 +162,10 @@ func tableObject(name schema.SchemaQualifiedName) string {
 
 func columnObject(table schema.SchemaQualifiedName, column string) string {
 	return "column " + schema.FQEscapedColumnName(table, column)
+}
+
+func domainObject(name schema.SchemaQualifiedName) string {
+	return "domain " + name.GetFQEscapedName()
 }
 
 func sequenceObject(name schema.SchemaQualifiedName) string {
@@ -329,17 +334,19 @@ func (c changedExpression) options() []StopOption {
 
 // unprovenDefault can draw from a sequence that the planner cannot name, so it has no next value to offer.
 type unprovenDefault struct {
-	table  schema.SchemaQualifiedName
-	column schema.Column
+	// holder is the column or the domain.
+	holder string
+	// option is set-default, or drop-default for a column that is left with the default of its domain.
+	option string
 	set    Statement
 }
 
-func (u unprovenDefault) object() string { return "default of " + columnObject(u.table, u.column.Name) }
+func (u unprovenDefault) object() string { return "default of " + u.holder }
 func (u unprovenDefault) reason() string {
 	return "the plan cannot tell whether the default draws from a sequence, so a new row could repeat a value that a row has"
 }
 func (u unprovenDefault) options() []StopOption {
-	return []StopOption{{Name: optionSetDefault, Comment: "Check first that it gives no value that a row has.", Statements: []Statement{u.set}}}
+	return []StopOption{{Name: u.option, Comment: "Check first that it gives no value that a row has.", Statements: []Statement{u.set}}}
 }
 
 // unjudgedStatement is one whose author did not say what it does to the stored data.

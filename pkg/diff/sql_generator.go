@@ -849,6 +849,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 
 		droppedIndexesByTableName: indexesByTableName(diff.indexDiffs.deletes),
 		targetSequences:           diff.new.Sequences,
+		targetDomains:             diff.new.Domains,
 	}), diff.tableDiffs)
 	if err != nil {
 		return nil, fmt.Errorf("resolving table diff: %w", err)
@@ -1272,6 +1273,7 @@ type tableSQLVertexGenerator struct {
 	// droppedIndexesByTableName holds the old indexes the plan drops or replaces, by their table.
 	droppedIndexesByTableName map[string][]schema.Index
 	targetSequences           []schema.Sequence
+	targetDomains             []schema.Domain
 }
 
 func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
@@ -1499,7 +1501,7 @@ func (t *tableSQLVertexGenerator) alterBaseTable(diff tableDiff) ([]Statement, e
 
 	var partialGraph partialSQLGraph
 
-	columnGenerator, err := newColumnSQLVertexGenerator(diff, t.serverVersionNum, t.droppedIndexesByTableName[diff.new.GetName()], t.targetSequences)
+	columnGenerator, err := newColumnSQLVertexGenerator(diff, t.serverVersionNum, t.droppedIndexesByTableName[diff.new.GetName()], t.targetSequences, t.targetDomains)
 	if err != nil {
 		return nil, err
 	}
@@ -1587,7 +1589,7 @@ func tableContractPartialGraph(diffs []tableDiff, serverVersionNum int) (partial
 		if len(diff.columnsDiff.deletes) == 0 {
 			continue
 		}
-		columnGenerator, err := newColumnSQLVertexGenerator(diff, serverVersionNum, nil, nil)
+		columnGenerator, err := newColumnSQLVertexGenerator(diff, serverVersionNum, nil, nil, nil)
 		if err != nil {
 			return partialSQLGraph{}, err
 		}
@@ -1957,10 +1959,13 @@ type columnSQLVertexGenerator struct {
 	// might refuse its new values (see unprovenIndexesByColumn).
 	unprovenIndexesByColumn map[string][]string
 	targetSequences         []schema.Sequence
+	// domainDefaultCanDraw is whether a domain that the table uses has a default that is not known to draw from no
+	// sequence. A column without a default of its own takes the one of its domain.
+	domainDefaultCanDraw bool
 }
 
 // newColumnSQLVertexGenerator builds the column generator of a table the plan keeps.
-func newColumnSQLVertexGenerator(diff tableDiff, serverVersionNum int, droppedIndexes []schema.Index, targetSequences []schema.Sequence) (sqlVertexGenerator[schema.Column, columnDiff], error) {
+func newColumnSQLVertexGenerator(diff tableDiff, serverVersionNum int, droppedIndexes []schema.Index, targetSequences []schema.Sequence, targetDomains []schema.Domain) (sqlVertexGenerator[schema.Column, columnDiff], error) {
 	addOrder, err := addedColumnsInAddOrder(diff.new, diff.columnsDiff.adds)
 	if err != nil {
 		return nil, fmt.Errorf("ordering the columns added to %s: %w", diff.new.GetFQEscapedName(), err)
@@ -1978,6 +1983,9 @@ func newColumnSQLVertexGenerator(diff tableDiff, serverVersionNum int, droppedIn
 		previousAddedColumnByName: previousAddedColumnByName,
 		unprovenIndexesByColumn:   unprovenIndexesByColumn(diff, droppedIndexes),
 		targetSequences:           targetSequences,
+		domainDefaultCanDraw: slices.ContainsFunc(targetDomains, func(d schema.Domain) bool {
+			return d.Default != "" && !d.DefaultDrawsNothing && dependsOnDomain(diff.new.DependsOnDomains, d.GetName())
+		}),
 	}), nil
 }
 
@@ -2116,11 +2124,17 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 	// that, a default that changes goes first.
 	convertsDefault := !changesColumnType(oldColumn, newColumn) || preservesValues(oldColumn, newColumn) || oldColumn.Default == newColumn.Default
 	if len(oldColumn.Default) > 0 && (len(newColumn.Default) == 0 || !convertsDefault) {
-		stmts = append(stmts, keepsStoredData(Statement{
+		dropDefault := Statement{
 			DDL:         fmt.Sprintf("%s DROP DEFAULT", alterColumnPrefix),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		}))
+		}
+		if newColumn.Default == "" && newColumn.Identity == nil && newColumn.HasUserDefinedType && csg.domainDefaultCanDraw {
+			dropDefault = stopFor(unprovenDefault{holder: columnObject(csg.tableName, newColumn.Name), option: optionDropDefault, set: dropDefault})
+		} else {
+			dropDefault = keepsStoredData(dropDefault)
+		}
+		stmts = append(stmts, dropDefault)
 	}
 
 	stmts = append(stmts, csg.buildUpdateIdentityStatements(oldColumn, newColumn)...)

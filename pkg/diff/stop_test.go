@@ -220,6 +220,26 @@ func TestEveryKindOfStop(t *testing.T) {
 			stops: map[string][]string{`default of column "public"."t"."id"`: {"set-default"}},
 		},
 		{
+			name:  "a default that computes otherwise with the same sequence",
+			old:   `CREATE SEQUENCE numbers; CREATE TABLE t (id BIGINT DEFAULT nextval('numbers')); INSERT INTO t DEFAULT VALUES;`,
+			new:   `CREATE SEQUENCE numbers; CREATE TABLE t (id BIGINT DEFAULT nextval('numbers') - 1);`,
+			stops: map[string][]string{`default of column "public"."t"."id"`: {"stated-next-value"}},
+		},
+		{
+			name:  "a default of a domain that draws from a sequence",
+			old:   `CREATE SEQUENCE numbers; CREATE DOMAIN number AS BIGINT; CREATE TABLE t (id number); INSERT INTO t VALUES (1);`,
+			new:   `CREATE SEQUENCE numbers; CREATE DOMAIN number AS BIGINT DEFAULT nextval('numbers'); CREATE TABLE t (id number);`,
+			stops: map[string][]string{`default of domain "public"."number"`: {"set-default"}},
+		},
+		{
+			name: "a dropped default that leaves the one of the domain",
+			old: `CREATE SEQUENCE numbers; CREATE FUNCTION next_id() RETURNS BIGINT LANGUAGE sql AS $$ SELECT nextval('numbers') $$;
+				CREATE DOMAIN number AS BIGINT DEFAULT next_id(); CREATE TABLE t (id number DEFAULT 7); INSERT INTO t VALUES (1);`,
+			new: `CREATE SEQUENCE numbers; CREATE FUNCTION next_id() RETURNS BIGINT LANGUAGE sql AS $$ SELECT nextval('numbers') $$;
+				CREATE DOMAIN number AS BIGINT DEFAULT next_id(); CREATE TABLE t (id number);`,
+			stops: map[string][]string{`default of column "public"."t"."id"`: {"drop-default"}},
+		},
+		{
 			name:  "a dropped extension",
 			old:   `CREATE EXTENSION btree_gist;`,
 			new:   ``,
@@ -657,6 +677,32 @@ func TestAnUnrelatedErrorIsNotSearchedForInEveryRename(t *testing.T) {
 		return factory.created
 	}
 	assert.Equal(t, 2, databases(4)-databases(2), "one for each pair more")
+}
+
+// TestAnUnloggedIdentityOfRowsIsAStop: a crash sets the new sequence back to its start, and the rows stay.
+func TestAnUnloggedIdentityOfRowsIsAStop(t *testing.T) {
+	server := newRowsServer(t)
+	pool, _ := server.database(t, `CREATE TABLE t (id INT NOT NULL); INSERT INTO t VALUES (1);`)
+	if queryText(t, pool, "SELECT current_setting('server_version_num')::int >= 150000") == "false" {
+		return // Sequences have no persistence of their own.
+	}
+	const target = `CREATE TABLE t (id INT GENERATED ALWAYS AS IDENTITY); ALTER SEQUENCE t_id_seq SET UNLOGGED;`
+	assert.Equal(t, map[string][]string{
+		`identity of column "public"."t"."id"`: {"after-existing-values", "stated-next-value"},
+		`sequence "public"."t_id_seq"`:         {"set-unlogged"},
+	}, stopstest.Options(server.generate(t, pool, target).Statements))
+}
+
+// TestADefaultOfADomainOnRows: the option sets the default, and a default that draws nothing needs no decision.
+func TestADefaultOfADomainOnRows(t *testing.T) {
+	server := newRowsServer(t)
+	const drawingFunction = `CREATE SEQUENCE numbers START 10; CREATE FUNCTION next_id() RETURNS BIGINT LANGUAGE sql AS $$ SELECT nextval('numbers') $$;`
+	pool, _ := server.database(t, drawingFunction+`CREATE DOMAIN number AS BIGINT; CREATE TABLE t (id number); INSERT INTO t VALUES (1);`)
+	require.NoError(t, server.migrate(t, pool, drawingFunction+`CREATE DOMAIN number AS BIGINT DEFAULT next_id(); CREATE TABLE t (id number);`, "set-default"))
+	_, err := pool.Exec("INSERT INTO t DEFAULT VALUES")
+	require.NoError(t, err)
+	assert.Equal(t, "1,10", queryText(t, pool, "SELECT id::bigint FROM t"))
+	require.NoError(t, server.migrate(t, pool, drawingFunction+`CREATE DOMAIN number AS BIGINT DEFAULT 3; CREATE TABLE t (id number);`))
 }
 
 func TestAStatedNextValueThatARowHasReachedFails(t *testing.T) {

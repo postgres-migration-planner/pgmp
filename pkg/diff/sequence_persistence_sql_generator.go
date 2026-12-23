@@ -19,8 +19,10 @@ func sequencePersistencePartialGraph(diff schemaDiff) partialSQLGraph {
 		return partialSQLGraph{}
 	}
 	tablesByName := buildSchemaObjByNameMap(diff.new.Tables)
+	tableExists := make(map[string]bool)
 	changedTables := make(map[string]bool)
 	for _, d := range diff.tableDiffs.alters {
+		tableExists[d.new.GetName()] = true
 		changedTables[d.new.GetName()] = d.old.IsUnlogged != d.new.IsUnlogged
 	}
 
@@ -45,7 +47,14 @@ func sequencePersistencePartialGraph(diff schemaDiff) partialSQLGraph {
 
 	for _, seq := range diff.sequenceDiffs.adds {
 		if seq.IsIdentity && seq.Owner != nil && seq.IsUnlogged != tablesByName[seq.Owner.TableName.GetName()].IsUnlogged {
-			set(seq, keepsStoredData(sequencePersistenceStatement(seq)), seq.Owner)
+			statement := sequencePersistenceStatement(seq)
+			if seq.IsUnlogged && tableExists[seq.Owner.TableName.GetName()] {
+				// Its rows stay after a crash, which sets the sequence back.
+				statement = stopFor(unloggedRelation{name: sequenceObject(seq.SchemaQualifiedName), set: statement})
+			} else {
+				statement = keepsStoredData(statement)
+			}
+			set(seq, statement, seq.Owner)
 		}
 	}
 	for _, d := range diff.sequenceDiffs.alters {

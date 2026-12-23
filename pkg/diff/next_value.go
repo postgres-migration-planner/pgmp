@@ -53,7 +53,7 @@ func setDefaultStatement(table schema.SchemaQualifiedName, old, new schema.Colum
 	case new.DefaultDrawsNothing:
 		return keepsStoredData(set)
 	case !drawsFromKnown || len(new.DefaultDependsOnFunctions) > 0:
-		return stopFor(unprovenDefault{table: table, column: new, set: set})
+		return stopFor(unprovenDefault{holder: columnObject(table, new.Name), option: optionSetDefault, set: set})
 	case startsDrawingNextValue(old, new, targetSequences):
 		return stopFor(nextValueOfDefault(table, new, targetSequences))
 	default:
@@ -61,15 +61,16 @@ func setDefaultStatement(table schema.SchemaQualifiedName, old, new schema.Colum
 	}
 }
 
-// startsDrawingNextValue reports whether a column that exists gets a default that draws from a sequence that
-// the old default does not draw from.
+// startsDrawingNextValue reports whether a column that exists gets a default that draws from a sequence and can
+// give another value than the old default would: it draws from another one, or computes otherwise with what it
+// draws.
 func startsDrawingNextValue(old, new schema.Column, targetSequences []schema.Sequence) bool {
-	sequence, _, draws := drawnSequence(new.Default, targetSequences)
+	sequence, isWholeDefault, draws := drawnSequence(new.Default, targetSequences)
 	if !draws {
 		return false
 	}
-	before, _, drewBefore := drawnSequence(old.Default, targetSequences)
-	return !drewBefore || before.GetName() != sequence.GetName()
+	before, wasWholeDefault, drewBefore := drawnSequence(old.Default, targetSequences)
+	return !drewBefore || before.GetName() != sequence.GetName() || !isWholeDefault || !wasWholeDefault
 }
 
 // nextValueChange is a statement after which a sequence gives another value than a row might need.

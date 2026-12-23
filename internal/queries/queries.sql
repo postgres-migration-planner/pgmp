@@ -358,29 +358,7 @@ SELECT
     -- itself; 18: dependencies of its pg_attrdef row), so both are read.
     pg_catalog.format_type(a.atttypid, a.atttypmod) AS column_type,
     -- The lower identifiers are of what PostgreSQL ships.
-    a.atttypid >= 16384 AS has_user_defined_type,
-    -- Whether the default or the generation expression, if there is one, draws
-    -- from no sequence. A function of PostgreSQL that is not volatile does not,
-    -- and neither do the volatile ones named here. The stored expression names
-    -- every function that it calls, also the one behind an operator or a cast.
-    NOT EXISTS (
-        SELECT 1
-        FROM
-            REGEXP_MATCHES(
-                d.adbin::TEXT, ':(?:funcid|opfuncid) (\d+)', 'g'
-            ) AS function_call (oids)
-        INNER JOIN pg_catalog.pg_proc AS called_proc
-            ON called_proc.oid = function_call.oids[1]::OID
-        WHERE
-            called_proc.pronamespace != 'pg_catalog'::REGNAMESPACE
-            OR (
-                called_proc.provolatile = 'v'
-                AND called_proc.proname NOT IN (
-                    'clock_timestamp', 'gen_random_uuid', 'random',
-                    'timeofday', 'uuidv4', 'uuidv7'
-                )
-            )
-    ) AS expression_draws_nothing
+    a.atttypid >= 16384 AS has_user_defined_type
 FROM pg_catalog.pg_attribute AS a
 LEFT JOIN
     pg_catalog.pg_attrdef AS d
@@ -399,6 +377,55 @@ WHERE
     AND a.attnum > 0
     AND NOT a.attisdropped
 ORDER BY a.attnum;
+
+-- name: GetDefaultsThatDrawNothing :many
+-- Returns the columns and the domains (with an empty column name) that have a
+-- default which is known to draw from no sequence. A function of PostgreSQL
+-- that is not volatile does not, and neither do the volatile ones named here.
+-- The stored expression names every function that it calls, also the one behind
+-- an operator or a cast.
+WITH stored_default AS (
+    SELECT
+        d.adrelid AS object_oid,
+        a.attname::TEXT AS column_name,
+        d.adbin::TEXT AS default_expression
+    FROM pg_catalog.pg_attrdef AS d
+    INNER JOIN pg_catalog.pg_attribute AS a
+        ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    WHERE a.attgenerated = ''
+    UNION ALL
+    SELECT
+        t.oid AS object_oid,
+        ''::TEXT AS column_name,
+        t.typdefaultbin::TEXT AS default_expression
+    FROM pg_catalog.pg_type AS t
+    WHERE t.typtype = 'd' AND t.typdefaultbin IS NOT null
+)
+
+SELECT
+    stored_default.object_oid,
+    stored_default.column_name
+FROM stored_default
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM
+        REGEXP_MATCHES(
+            stored_default.default_expression,
+            ':(?:funcid|opfuncid) (\d+)',
+            'g'
+        ) AS function_call (oids)
+    INNER JOIN pg_catalog.pg_proc AS called_proc
+        ON called_proc.oid = function_call.oids[1]::OID
+    WHERE
+        called_proc.pronamespace != 'pg_catalog'::REGNAMESPACE
+        OR (
+            called_proc.provolatile = 'v'
+            AND called_proc.proname NOT IN (
+                'clock_timestamp', 'gen_random_uuid', 'random',
+                'timeofday', 'uuidv4', 'uuidv7'
+            )
+        )
+);
 
 -- name: GetIndexes :many
 SELECT

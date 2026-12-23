@@ -29,6 +29,8 @@ Option — one way to go on, with every statement that depends on the choice.
 - A statement about which nothing is said MUST be a stop.
 - A statement inserted with `--insert-statement` MUST be a stop. Reason: the planner
   does not read what it does.
+- The claim MUST be about the statement itself. What a function, a trigger or a
+  foreign key action does later, when somebody writes a row, is the target's own rule.
 - What a materialized view holds MUST NOT count as stored data. Reason: its query
   gives it again.
 - A dropped table or column MUST be a stop.
@@ -48,12 +50,17 @@ Option — one way to go on, with every statement that depends on the choice.
     instead.
 - A column that exists and gets an identity, or a default that draws from
   another sequence, MUST be a stop.
-- A new default of a column that exists MUST be a stop unless every function that it
-  calls is known to draw from no sequence (`expression_draws_nothing` in
-  `internal/queries/queries.sql`).
+- A new default of a column that exists, or of a domain, MUST be a stop unless every
+  function that it calls is known to draw from no sequence
+  (`GetDefaultsThatDrawNothing` in `internal/queries/queries.sql`).
+  - A default that only draws, from the sequence that the old one only drew from,
+    gives the values that the old one would.
+- A dropped default of a column MUST be a stop where the default of its domain is not
+  known to draw from no sequence. Reason: the column takes that one then.
 - A sequence or an identity whose limits, start, increment or cycle change MUST
   be a stop.
-- A table or a sequence that becomes unlogged MUST be a stop.
+- A table or a sequence that becomes unlogged, and an unlogged sequence of a new
+  identity of a table that exists, MUST be a stop.
   Reason: PostgreSQL empties it after a crash.
 
 ## Renamed, or dropped and created

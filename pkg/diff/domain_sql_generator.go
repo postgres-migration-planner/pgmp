@@ -162,11 +162,17 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 				LockTimeout: lockTimeoutDefault,
 			}))
 		} else {
-			statements = append(statements, keepsStoredData(Statement{
+			setDefault := Statement{
 				DDL:         fmt.Sprintf("%s SET DEFAULT %s", alterPrefix, new.Default),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			}))
+			}
+			if new.DefaultDrawsNothing {
+				setDefault = keepsStoredData(setDefault)
+			} else {
+				setDefault = stopFor(unprovenDefault{holder: domainObject(new.SchemaQualifiedName), option: optionSetDefault, set: setDefault})
+			}
+			statements = append(statements, setDefault)
 		}
 	}
 
@@ -214,6 +220,7 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 	oldCopy := old
 	oldCopy.Constraints = new.Constraints
 	oldCopy.Default = new.Default
+	oldCopy.DefaultDrawsNothing = new.DefaultDrawsNothing
 	oldCopy.IsNotNull = new.IsNotNull
 	oldCopy.DependsOnFunctions = new.DependsOnFunctions
 	oldCopy.DependsOnDomains = new.DependsOnDomains
