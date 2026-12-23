@@ -48,7 +48,7 @@ func (p procedureSQLVertexGenerator) Add(s schema.Procedure) (partialSQLGraph, e
 		deps = append(deps, mustRun(buildProcedureVertexId(s.SchemaQualifiedName, diffTypeAddAlter)).after(buildRelationVertexId(relation, diffTypeAddAlter)))
 	}
 
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         s.Def,
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
@@ -60,7 +60,7 @@ func (p procedureSQLVertexGenerator) Add(s schema.Procedure) (partialSQLGraph, e
 				"this statement. For adds, this means you need to ensure that all objects this function depends on " +
 				"are added before this statement.",
 		}},
-	}}
+	})}
 	stmts = append(stmts, ownerDDLForAdd(ownershipTarget("PROCEDURE", s.SchemaQualifiedName), s.Owner)...)
 	stmts = append(stmts, commentDDLForAdd(commentTargetProcedure(s.SchemaQualifiedName), s.Description)...)
 	privilegeStmts, err := p.startingPrivileges.statementsToReach(s.Privileges, newProcedurePrivilegeSQLVertexGenerator(s.SchemaQualifiedName),
@@ -112,7 +112,7 @@ func (p procedureSQLVertexGenerator) Delete(s schema.Procedure) (partialSQLGraph
 		vertices: []sqlVertex{{
 			id:       buildProcedureVertexId(s.SchemaQualifiedName, diffTypeDelete),
 			priority: sqlPriorityLater,
-			statements: []Statement{{
+			statements: []Statement{keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("DROP PROCEDURE %s", s.GetFQEscapedName()),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
@@ -123,7 +123,7 @@ func (p procedureSQLVertexGenerator) Delete(s schema.Procedure) (partialSQLGraph
 						"this statement. For drops, this means you need to ensure that all objects this function depends on " +
 						"are dropped after this statement.",
 				}},
-			}},
+			})},
 		}},
 		dependencies: deps,
 	}, nil

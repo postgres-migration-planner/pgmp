@@ -786,9 +786,6 @@ var triggerAcceptanceTestCases = []acceptanceTestCase{
                EXECUTE PROCEDURE "increment version"();
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
 		name: "alter - non-constraint trigger to constraint trigger",

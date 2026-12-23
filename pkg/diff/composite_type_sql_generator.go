@@ -41,11 +41,11 @@ func newCompositeTypeSQLVertexGenerator(oldSchema, newSchema schema.Schema, recr
 func (c *compositeTypeSQLVertexGenerator) Add(ct schema.CompositeType) (partialSQLGraph, error) {
 	addVertexId := buildCompositeTypeVertexId(ct.SchemaQualifiedName, diffTypeAddAlter)
 
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         buildCreateCompositeTypeDDL(ct),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}
+	})}
 	stmts = append(stmts, commentDDLForAdd(commentTargetType(ct.SchemaQualifiedName), ct.Description)...)
 	for _, attr := range ct.Attributes {
 		stmts = append(stmts, commentDDLForAdd(commentTargetColumn(ct.SchemaQualifiedName, attr.Name), attr.Description)...)
@@ -91,11 +91,11 @@ func (c *compositeTypeSQLVertexGenerator) Delete(ct schema.CompositeType) (parti
 		vertices: []sqlVertex{{
 			id:       deleteVertexId,
 			priority: sqlPriorityDropsLast,
-			statements: []Statement{{
+			statements: []Statement{keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("DROP TYPE %s", ct.GetFQEscapedName()),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			}},
+			})},
 		}},
 		dependencies: deps,
 	}, nil

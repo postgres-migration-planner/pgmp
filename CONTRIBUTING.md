@@ -64,6 +64,43 @@ before the work is done.
    plan again: the second plan must be empty), so a construct the tool refuses
    or does not converge on cannot be listed there.
 
+## Writing Specifications
+
+The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY in this repository's
+specifications are to be interpreted as described in BCP 14
+([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119),
+[RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) when, and only when, they
+appear in all capitals.
+
+- Every normative statement MUST be one bullet using one of those key words.
+- A bullet MUST hold one obligation; a sentence with two obligations becomes two
+  bullets.
+- SHOULD MUST be used only for a genuine preference; a hard rule MUST NOT be
+  written as SHOULD.
+- An exception MUST be a sub-bullet under the rule it qualifies, naming the
+  object and its reason in one clause.
+- Rationale MUST be omitted unless it decides an edge case or prevents a
+  plausible wrong edit; then it is one sentence starting `Reason:` under the
+  rule.
+- A definition MUST be one line, `Term — definition.`, at the top of the
+  section that uses it.
+- An example MUST be code, at most one per construct, and only where the rule
+  cannot be read without it.
+- A specification MUST NOT carry history, dated quotes or the evolution of a
+  decision; the decision is the rule.
+- A rule MUST be stated in one document; another document links to it instead
+  of restating it.
+- A specification MUST state a mechanism, not an inventory of what the code
+  declares: no list or table of every scope, role, grant, registered kind,
+  job, setting or file of a kind; it says where the code declares the set.
+  Reason: the code is the truth, and a copy drifts from it.
+  - A single object a rule is about MAY be named in that rule.
+  - A list that is itself the decision the code carries out (a door's
+    refusal codes, a vocabulary with the meaning of each code) is a rule, not
+    an inventory.
+- A section heading that other documents link to MUST NOT change without
+  updating every link to it in the same change.
+
 ## The documentation site
 
 The site is built from `README.md` and `docs/`; those files stay the only

@@ -281,8 +281,8 @@ var (
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
 			GRANT UPDATE (content) ON schema_2.foo TO some_role_2 WITH GRANT OPTION;
 		`},
-			expectedHash:           "fc882a2d3c74f733",
-			expectedHashBeforePG15: "bfbbe25308661238",
+			expectedHash:           "e5af7d13e279d468",
+			expectedHashBeforePG15: "25c8a724273fd3b",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -353,7 +353,8 @@ var (
 						SchemaQualifiedName: SchemaQualifiedName{SchemaName: "schema_1", EscapedName: "\"dependent_domain\""},
 						BaseType:            "schema_1.foobar_domain",
 						// Postgres copies the base domain's default into the derived domain.
-						Default: "'foobar'::text",
+						Default:             "'foobar'::text",
+						DefaultDrawsNothing: true,
 						Constraints: []DomainConstraint{
 							{Name: "dependent_domain_check", Def: "CHECK ((function_with_dependencies(length((VALUE)::text), 1) > 0))"},
 						},
@@ -370,6 +371,7 @@ var (
 						BaseType:            "text",
 						IsNotNull:           true,
 						Default:             "'foobar'::text",
+						DefaultDrawsNothing: true,
 						Collation:           cCollation,
 						Constraints: []DomainConstraint{
 							{Name: "foobar_domain_check", Def: "CHECK ((length(VALUE) > 0))"},
@@ -384,10 +386,10 @@ var (
 						Columns: []Column{
 							{Name: "id", Type: "integer", Size: 4, Default: "nextval('schema_2.foo_id_seq'::regclass)"},
 							{Name: "author", Type: "text", IsNullable: true, Size: -1, Collation: cCollation},
-							{Name: "content", Type: "text", Default: "''::text", Size: -1, Collation: defaultCollation},
-							{Name: "created_at", Type: "timestamp without time zone", Default: "CURRENT_TIMESTAMP", Size: 8},
-							{Name: "version", Type: "integer", Default: "0", Size: 4},
-							{Name: "added_col", Type: "text", Default: "'some_default'::text", IsNullable: true, Size: -1, Collation: defaultCollation, HasMissingValOptimization: true},
+							{Name: "content", Type: "text", Default: "''::text", DefaultDrawsNothing: true, Size: -1, Collation: defaultCollation},
+							{Name: "created_at", Type: "timestamp without time zone", Default: "CURRENT_TIMESTAMP", DefaultDrawsNothing: true, Size: 8},
+							{Name: "version", Type: "integer", Default: "0", DefaultDrawsNothing: true, Size: 4},
+							{Name: "added_col", Type: "text", Default: "'some_default'::text", DefaultDrawsNothing: true, IsNullable: true, Size: -1, Collation: defaultCollation, HasMissingValOptimization: true},
 						},
 						CheckConstraints: []CheckConstraint{
 							{Name: "author_content_check", Expression: "((length(content) > 0) AND (length(author) > 0))", KeyColumns: []string{"author", "content"}},
@@ -730,8 +732,8 @@ var (
 			ALTER TABLE foo_fk_1 ADD CONSTRAINT foo_fk_1_fk FOREIGN KEY (author, content) REFERENCES foo_1 (author, content)
 				NOT VALID;
 		`},
-			expectedHash:           "1a9e174a36a91fba",
-			expectedHashBeforePG15: "1f0840a43ec1f274",
+			expectedHash:           "ee73cc20948425b1",
+			expectedHashBeforePG15: "770ce7b1079f6815",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -742,9 +744,9 @@ var (
 						Columns: []Column{
 							{Name: "id", Type: "integer", Size: 4, Default: "nextval('foo_id_seq'::regclass)"},
 							{Name: "author", Type: "text", Size: -1, Collation: cCollation},
-							{Name: "content", Type: "text", Default: "''::text", IsNullable: true, Size: -1, Collation: defaultCollation},
+							{Name: "content", Type: "text", Default: "''::text", DefaultDrawsNothing: true, IsNullable: true, Size: -1, Collation: defaultCollation},
 							{Name: "genre", Type: "character varying(256)", Size: -1, Collation: defaultCollation},
-							{Name: "created_at", Type: "timestamp without time zone", Default: "CURRENT_TIMESTAMP", Size: 8},
+							{Name: "created_at", Type: "timestamp without time zone", Default: "CURRENT_TIMESTAMP", DefaultDrawsNothing: true, Size: 8},
 							{Name: "version", Type: "integer", Size: 4,
 								Identity: &ColumnIdentity{Type: "a", MinValue: 1, MaxValue: 2147483647, StartValue: 1, Increment: 1, CacheSize: 1, Cycle: false},
 							},
@@ -763,9 +765,9 @@ var (
 						Columns: []Column{
 							{Name: "id", Type: "integer", Size: 4, Default: "nextval('foo_id_seq'::regclass)"},
 							{Name: "author", Type: "text", Size: -1, Collation: cCollation},
-							{Name: "content", Type: "text", Default: "''::text", Size: -1, Collation: defaultCollation},
+							{Name: "content", Type: "text", Default: "''::text", DefaultDrawsNothing: true, Size: -1, Collation: defaultCollation},
 							{Name: "genre", Type: "character varying(256)", Size: -1, Collation: defaultCollation},
-							{Name: "created_at", Type: "timestamp without time zone", Default: "CURRENT_TIMESTAMP", Size: 8},
+							{Name: "created_at", Type: "timestamp without time zone", Default: "CURRENT_TIMESTAMP", DefaultDrawsNothing: true, Size: 8},
 							{Name: "version", Type: "integer", Size: 4},
 						},
 						CheckConstraints: nil,
@@ -778,9 +780,9 @@ var (
 						Columns: []Column{
 							{Name: "id", Type: "integer", Size: 4, Default: "nextval('foo_id_seq'::regclass)"},
 							{Name: "author", Type: "text", Size: -1, Collation: cCollation},
-							{Name: "content", Type: "text", Default: "''::text", IsNullable: true, Size: -1, Collation: defaultCollation},
+							{Name: "content", Type: "text", Default: "''::text", DefaultDrawsNothing: true, IsNullable: true, Size: -1, Collation: defaultCollation},
 							{Name: "genre", Type: "character varying(256)", Size: -1, Collation: defaultCollation},
-							{Name: "created_at", Type: "timestamp without time zone", Default: "CURRENT_TIMESTAMP", Size: 8},
+							{Name: "created_at", Type: "timestamp without time zone", Default: "CURRENT_TIMESTAMP", DefaultDrawsNothing: true, Size: 8},
 							{Name: "version", Type: "integer", IsNullable: false, Size: 4},
 						},
 						CheckConstraints: nil,
@@ -793,9 +795,9 @@ var (
 						Columns: []Column{
 							{Name: "id", Type: "integer", Size: 4, Default: "nextval('foo_id_seq'::regclass)"},
 							{Name: "author", Type: "text", Size: -1, Collation: cCollation},
-							{Name: "content", Type: "text", Default: "''::text", IsNullable: true, Size: -1, Collation: defaultCollation},
+							{Name: "content", Type: "text", Default: "''::text", DefaultDrawsNothing: true, IsNullable: true, Size: -1, Collation: defaultCollation},
 							{Name: "genre", Type: "character varying(256)", Size: -1, Collation: defaultCollation},
-							{Name: "created_at", Type: "timestamp without time zone", Default: "CURRENT_TIMESTAMP", Size: 8},
+							{Name: "created_at", Type: "timestamp without time zone", Default: "CURRENT_TIMESTAMP", DefaultDrawsNothing: true, Size: 8},
 							{Name: "version", Type: "integer", IsNullable: false, Size: 4},
 						},
 						CheckConstraints: nil,
@@ -822,12 +824,13 @@ var (
 								Size:       4,
 							},
 							{
-								Name:       "content",
-								Type:       "text",
-								Collation:  SchemaQualifiedName{SchemaName: "pg_catalog", EscapedName: "\"default\""},
-								Default:    "''::text",
-								IsNullable: true,
-								Size:       -1,
+								Name:                "content",
+								Type:                "text",
+								Collation:           SchemaQualifiedName{SchemaName: "pg_catalog", EscapedName: "\"default\""},
+								Default:             "''::text",
+								DefaultDrawsNothing: true,
+								IsNullable:          true,
+								Size:                -1,
 							},
 						},
 						CheckConstraints: nil,
@@ -856,12 +859,13 @@ var (
 								Size:       4,
 							},
 							{
-								Name:       "content",
-								Type:       "text",
-								Collation:  SchemaQualifiedName{SchemaName: "pg_catalog", EscapedName: "\"default\""},
-								Default:    "''::text",
-								IsNullable: true,
-								Size:       -1,
+								Name:                "content",
+								Type:                "text",
+								Collation:           SchemaQualifiedName{SchemaName: "pg_catalog", EscapedName: "\"default\""},
+								Default:             "''::text",
+								DefaultDrawsNothing: true,
+								IsNullable:          true,
+								Size:                -1,
 							},
 						},
 						CheckConstraints: nil,
@@ -1142,16 +1146,16 @@ var (
 					{
 						SchemaQualifiedName: SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foo\""},
 						Columns: []Column{
-							{Name: "varchar", Type: "character varying(128)", Default: "''::character varying", Size: -1, Collation: defaultCollation},
-							{Name: "text", Type: "text", Default: "''::text", Size: -1, Collation: defaultCollation},
-							{Name: "bool", Type: "boolean", Default: "false", Size: 1},
-							{Name: "blob", Type: "bytea", Default: `'\x'::bytea`, Size: -1},
-							{Name: "smallint", Type: "smallint", Default: "0", Size: 2},
-							{Name: "real", Type: "real", Default: "0.0", Size: 4},
-							{Name: "double_precision", Type: "double precision", Default: "0.0", Size: 8},
-							{Name: "integer", Type: "integer", Default: "0", Size: 4},
-							{Name: "big_integer", Type: "bigint", Default: "0", Size: 8},
-							{Name: "decimal", Type: "numeric(65,10)", Default: "0.0", Size: -1},
+							{Name: "varchar", Type: "character varying(128)", Default: "''::character varying", DefaultDrawsNothing: true, Size: -1, Collation: defaultCollation},
+							{Name: "text", Type: "text", Default: "''::text", DefaultDrawsNothing: true, Size: -1, Collation: defaultCollation},
+							{Name: "bool", Type: "boolean", Default: "false", DefaultDrawsNothing: true, Size: 1},
+							{Name: "blob", Type: "bytea", Default: `'\x'::bytea`, DefaultDrawsNothing: true, Size: -1},
+							{Name: "smallint", Type: "smallint", Default: "0", DefaultDrawsNothing: true, Size: 2},
+							{Name: "real", Type: "real", Default: "0.0", DefaultDrawsNothing: true, Size: 4},
+							{Name: "double_precision", Type: "double precision", Default: "0.0", DefaultDrawsNothing: true, Size: 8},
+							{Name: "integer", Type: "integer", Default: "0", DefaultDrawsNothing: true, Size: 4},
+							{Name: "big_integer", Type: "bigint", Default: "0", DefaultDrawsNothing: true, Size: 8},
+							{Name: "decimal", Type: "numeric(65,10)", Default: "0.0", DefaultDrawsNothing: true, Size: -1},
 							{Name: "serial", Type: "integer", Collation: SchemaQualifiedName{}, Default: "nextval('foo_serial_seq'::regclass)", IsNullable: false, Size: 4},
 							{Name: "identity_always", Type: "bigint", Size: 8,
 								Identity: &ColumnIdentity{
@@ -1429,7 +1433,7 @@ var (
 								GenerationDependsOnColumns: []string{"id", "b"},
 							},
 							{Name: "b", Type: "integer", IsNullable: true, Size: 4},
-							{Name: "c", Type: "integer", Default: "5", IsNullable: true, Size: 4},
+							{Name: "c", Type: "integer", Default: "5", DefaultDrawsNothing: true, IsNullable: true, Size: 4},
 						},
 						CheckConstraints: nil,
 						ReplicaIdentity:  ReplicaIdentityDefault,

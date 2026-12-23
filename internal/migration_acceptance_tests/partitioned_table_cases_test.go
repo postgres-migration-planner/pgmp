@@ -249,9 +249,6 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             ALTER TABLE schema_2."FOOBAR_1" ADD CONSTRAINT foobar_1_fk FOREIGN KEY (foo) REFERENCES foobar_fk_1(foo);
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 		newSchemaDDL: nil,
 	},
 	{
@@ -276,9 +273,6 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             CREATE SCHEMA schema_4;
             CREATE TABLE schema_4.foobar_1 PARTITION OF schema_3.foobar FOR VALUES IN ('foo_1');
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -481,7 +475,6 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
 			diff.MigrationHazardTypeIndexDropped,
 			diff.MigrationHazardTypeIndexBuild,
@@ -601,9 +594,6 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             ALTER TABLE foobar ADD CONSTRAINT foobar_fk FOREIGN KEY (foo, bar) REFERENCES foobar_fk(foo, bar);
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
 		name: "Unpartitioned to partitioned and child tables already exist",
@@ -719,9 +709,6 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             ALTER TABLE schema_1.foobar ADD CONSTRAINT foobar_fk FOREIGN KEY (foo, bar) REFERENCES foobar_fk(foo, bar);
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
 		name: "Partitioned to unpartitioned",
@@ -806,9 +793,6 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             ALTER TABLE foobar_fk ADD CONSTRAINT foobar_fk_fk FOREIGN KEY (foo, bar) REFERENCES foobar(foo, bar);
             ALTER TABLE foobar ADD CONSTRAINT foobar_fk FOREIGN KEY (foo, bar) REFERENCES foobar_fk(foo, bar);
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -920,9 +904,6 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             ALTER TABLE foobar_fk ADD CONSTRAINT foobar_fk_foo_bar_fkey FOREIGN KEY (foo, bar) REFERENCES foobar(foo, bar);
             ALTER TABLE foobar ADD CONSTRAINT foobar_foo_bar_fkey FOREIGN KEY (foo, bar) REFERENCES foobar_fk(foo, bar);
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -1233,9 +1214,6 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             ALTER TABLE foobar_1 ADD CONSTRAINT foobar_1_fk FOREIGN KEY (foo, bar) REFERENCES foobar_fk_1(foo, bar);
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
 		name: "Can handle scenario where partition is not attached",
@@ -1287,9 +1265,6 @@ var partitionedTableAcceptanceTestCases = []acceptanceTestCase{
             -- local indexes
             CREATE INDEX some_local_idx ON schema_2.foobar_1(foo, bar);
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 }

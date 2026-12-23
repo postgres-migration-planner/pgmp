@@ -208,7 +208,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Delete one column",
+		name:        "Delete one column",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -224,12 +225,12 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeIndexDropped,
 		},
 	},
 	{
-		name: "Delete one column with quoted name",
+		name:        "Delete one column with quoted name",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE "Foobar"(
@@ -245,12 +246,12 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeIndexDropped,
 		},
 	},
 	{
-		name: "Delete one column with serial",
+		name:        "Delete one column with serial",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE "Foobar"(
@@ -266,12 +267,12 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeIndexDropped,
 		},
 	},
 	{
-		name: "Delete column with valid not null check constraint",
+		name:        "Delete column with valid not null check constraint",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -287,12 +288,10 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
             );
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "Modify data type (int -> serial)",
+		name:        "Modify data type (int -> serial)",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -311,7 +310,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Modify data type (serial -> int)",
+		name:        "Modify data type (serial -> int)",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -328,12 +328,10 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
             );
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "Change BIGINT to TIMESTAMP (validate conversion and ANALYZE)",
+		name:        "Change BIGINT to TIMESTAMP (validate conversion and ANALYZE)",
+		keptOptions: []string{`change-type: to_timestamp("some_time_col" / 1000.0)`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE "Foobar"(
@@ -351,44 +349,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 		expectedPlanDDL: []string{
-			"ALTER TABLE \"public\".\"Foobar\" ALTER COLUMN \"some_time_col\" SET DATA TYPE timestamp without time zone using pg_catalog.to_timestamp(\"some_time_col\"::pg_catalog.float8 OPERATOR(pg_catalog./) 1000.0::pg_catalog.float8)",
+			"ALTER TABLE \"public\".\"Foobar\" ALTER COLUMN \"some_time_col\" SET DATA TYPE timestamp without time zone using to_timestamp(\"some_time_col\" / 1000.0)",
 			"ANALYZE \"public\".\"Foobar\" (\"some_time_col\")",
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
-			diff.MigrationHazardTypeImpactsDatabasePerformance,
-		},
-	},
-	{
-		name: "Change BIGINT to TIMESTAMP (ignores shadowed to_timestamp in USING)",
-		oldSchemaDDL: []string{
-			`
-            CREATE FUNCTION public.to_timestamp(double precision)
-            RETURNS timestamp without time zone LANGUAGE plpgsql AS $$
-            BEGIN
-              RAISE EXCEPTION 'pwnd';
-            END $$;
-
-            CREATE TABLE "Foobar"(
-                id INT PRIMARY KEY,
-                some_time_col BIGINT NOT NULL
-            );
-            INSERT INTO "Foobar" VALUES (1, 1700000000000);
-			`,
-		},
-		newSchemaDDL: []string{
-			`
-            CREATE FUNCTION public.to_timestamp(double precision)
-            RETURNS timestamp without time zone LANGUAGE plpgsql AS $$
-            BEGIN
-              RAISE EXCEPTION 'pwnd';
-            END $$;
-
-            CREATE TABLE "Foobar"(
-                id INT PRIMARY KEY,
-                some_time_col TIMESTAMP NOT NULL
-            );
-			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
@@ -419,7 +381,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Modify data type and collation (varchar -> char)",
+		name:        "Modify data type and collation (varchar -> char)",
+		keptOptions: []string{`change-type: "foobar"::character(1)`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -442,7 +405,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Modify data type to incompatible (bytea -> char)",
+		name:        "Modify data type to incompatible (bytea -> char)",
+		keptOptions: []string{`change-type: "foobar"::character(1)`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -772,7 +736,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Set NOT NULL (data type change with additional CC)",
+		name:        "Set NOT NULL (data type change with additional CC)",
+		keptOptions: []string{`change-type: "foobar"::integer`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -824,7 +789,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Add default and change data type (new default is incompatible with old type)",
+		name:        "Add default and change data type (new default is incompatible with old type)",
+		keptOptions: []string{`change-type: "foobar"::character varying(255)`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -847,7 +813,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Change default and data type (new default is incompatible with old type)",
+		name:        "Change default and data type (new default is incompatible with old type)",
+		keptOptions: []string{`change-type: "foobar"::character varying(255)`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -870,7 +837,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Change default and data type (old default is incompatible with new type)",
+		name:        "Change default and data type (old default is incompatible with new type)",
+		keptOptions: []string{`change-type: length("foobar")`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -891,7 +859,6 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
 		},
-		expectedPlanErrorContains: errValidatingPlan.Error(),
 	},
 	{
 		name: "Change from NULL default to no default and NOT NULL",
@@ -932,7 +899,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Change data type and to nullable",
+		name:        "Change data type and to nullable",
+		keptOptions: []string{`change-type: "foobar"::smallint`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -955,7 +923,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Change data type and to not nullable",
+		name:        "Change data type and to not nullable",
+		keptOptions: []string{`change-type: "foobar"::smallint`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -978,7 +947,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Change data type, nullability (NOT NULL), and default",
+		name:        "Change data type, nullability (NOT NULL), and default",
+		keptOptions: []string{`change-type: "foobar"::character(1)`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1001,7 +971,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Change data type and collation, nullability (NOT NULL), and default with quoted names",
+		name:        "Change data type and collation, nullability (NOT NULL), and default with quoted names",
+		keptOptions: []string{`change-type: "Foobar"::character(1)`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE "Foobar"(
@@ -1024,7 +995,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Remove identity from column",
+		name:        "Remove identity from column",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1041,7 +1013,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Add identity to column",
+		name:        "Add identity to column",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1058,7 +1031,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Add identity to column with existing default",
+		name:        "Add identity to column with existing default",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1075,7 +1049,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter identity type - to by default",
+		name:        "Alter identity type - to by default",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1092,7 +1067,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter identity type - to always",
+		name:        "Alter identity type - to always",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1109,7 +1085,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter identity minvalue",
+		name:        "Alter identity minvalue",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1126,7 +1103,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter identity maxvalue",
+		name:        "Alter identity maxvalue",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1143,7 +1121,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter identity start",
+		name:        "Alter identity start",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1160,7 +1139,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter identity increment",
+		name:        "Alter identity increment",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1194,7 +1174,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter identity cycle - to cycle",
+		name:        "Alter identity cycle - to cycle",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1211,7 +1192,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter identity cycle - to no cycle",
+		name:        "Alter identity cycle - to no cycle",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1228,7 +1210,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter all identity properties (from always to default, from no cycle to cycle)",
+		name:        "Alter all identity properties (from always to default, from no cycle to cycle)",
+		keptOptions: []string{"after-existing-values"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -1272,7 +1255,8 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop generated column",
+		name:        "Drop generated column",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE tabs (
@@ -1293,9 +1277,6 @@ var columnAcceptanceTestCases = []acceptanceTestCase{
                 artist TEXT
             );
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{

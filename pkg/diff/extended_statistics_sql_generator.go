@@ -26,11 +26,11 @@ func newExtendedStatisticsSQLVertexGenerator(diff schemaDiff) sqlVertexGenerator
 }
 
 func (e *extendedStatisticsSQLVertexGenerator) Add(stats schema.ExtendedStatistics) ([]Statement, error) {
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         stats.Def,
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}
+	})}
 	stmts = append(stmts, ownerDDLForAdd(ownershipTarget("STATISTICS", stats.SchemaQualifiedName), stats.Owner)...)
 	if stats.Target != schema.ExtendedStatisticsDefaultTarget {
 		stmts = append(stmts, extendedStatisticsTargetStatement(stats))
@@ -42,12 +42,12 @@ func (e *extendedStatisticsSQLVertexGenerator) Delete(stats schema.ExtendedStati
 	if e.droppedRelationsByName[stats.OwningRelName.GetName()] {
 		return nil, nil
 	}
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("DROP STATISTICS %s", stats.GetFQEscapedName()),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{migrationHazardExtendedStatisticsDropped},
-	}}, nil
+	})}, nil
 }
 
 func (e *extendedStatisticsSQLVertexGenerator) Alter(diff extendedStatisticsDiff) ([]Statement, error) {
@@ -68,11 +68,11 @@ func (e *extendedStatisticsSQLVertexGenerator) Alter(diff extendedStatisticsDiff
 }
 
 func extendedStatisticsTargetStatement(stats schema.ExtendedStatistics) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("ALTER STATISTICS %s SET STATISTICS %d", stats.GetFQEscapedName(), stats.Target),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}
+	})
 }
 
 func (e *extendedStatisticsSQLVertexGenerator) GetSQLVertexId(stats schema.ExtendedStatistics, diffType diffType) sqlVertexId {

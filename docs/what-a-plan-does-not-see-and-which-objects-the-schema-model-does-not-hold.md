@@ -115,7 +115,8 @@ of them:
 - a trigger on a foreign table.
 
 Such a schema can be planned only with validation switched off
-(`--disable-plan-validation`). The bodies of routines are then checked nowhere;
+(`--disable-plan-validation`), and not at all while a table or a column could
+have been renamed, because the options are worked out on a temporary database. The bodies of routines are then checked nowhere;
 see
 [How a plan is validated](how-a-plan-is-validated-against-a-temporary-database-and-what-validation-proves.md).
 

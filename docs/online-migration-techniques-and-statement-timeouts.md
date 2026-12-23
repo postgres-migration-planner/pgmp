@@ -135,5 +135,6 @@ If more than one pattern matches, the last one wins.
 
 `--insert-statement 'index=1 statement="SELECT pg_sleep(5)" timeout=5s lock_timeout=1s'`
 makes a statement of your own the first statement of the plan (the position
-counts from 1). It carries the
-`IS_USER_GENERATED` hazard.
+counts from 1). It is a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md):
+keep its option `run` in the printed plan.

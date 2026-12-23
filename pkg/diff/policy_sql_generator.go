@@ -64,40 +64,40 @@ var (
 // the SQL could fail because, e.g., the policy references a column that no longer exists.
 
 func enableRLSForTable(t schema.Table) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s ENABLE ROW LEVEL SECURITY", alterTablePrefix(t.SchemaQualifiedName)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{migrationHazardRLSEnabled},
-	}
+	})
 }
 
 func disableRLSForTable(t schema.Table) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s DISABLE ROW LEVEL SECURITY", alterTablePrefix(t.SchemaQualifiedName)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{migrationHazardRLSDisabled},
-	}
+	})
 }
 
 func forceRLSForTable(t schema.Table) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s FORCE ROW LEVEL SECURITY", alterTablePrefix(t.SchemaQualifiedName)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{migrationHazardRLSForced},
-	}
+	})
 
 }
 
 func unforceRLSForTable(t schema.Table) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s NO FORCE ROW LEVEL SECURITY", alterTablePrefix(t.SchemaQualifiedName)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{migrationHazardRLSUnforced},
-	}
+	})
 }
 
 // escapeRoleNames escapes role names for use in SQL policy statements.
@@ -179,12 +179,12 @@ func (s policySQL) create(p schema.Policy) ([]Statement, error) {
 		hazard = migrationHazardPermissivePolicyAdded
 	}
 
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         sb.String(),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{hazard},
-	}}
+	})}
 	stmts = append(stmts, commentDDLForAdd(commentTargetPolicy(p.EscapedName, s.table), p.Description)...)
 	return stmts, nil
 }
@@ -211,12 +211,12 @@ func (s policySQL) drop(p schema.Policy) Statement {
 	if p.IsPermissive {
 		hazard = migrationHazardPermissivePolicyRemoved
 	}
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("DROP POLICY %s ON %s", p.EscapedName, s.table.GetFQEscapedName()),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{hazard},
-	}
+	})
 }
 
 // alter returns the ALTER POLICY and COMMENT ON POLICY statements that change diff.old into
@@ -264,12 +264,12 @@ func (s policySQL) alter(diff policyDiff) ([]Statement, error) {
 	sb.WriteString(fmt.Sprintf("ALTER POLICY %s ON %s\n\t", diff.new.EscapedName, s.table.GetFQEscapedName()))
 	sb.WriteString(strings.Join(alterPolicyParts, "\n\t"))
 
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         sb.String(),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{migrationHazardPolicyAltered},
-	}}
+	})}
 	stmts = append(stmts, commentStmts...)
 	return stmts, nil
 }

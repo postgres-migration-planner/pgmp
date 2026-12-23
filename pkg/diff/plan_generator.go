@@ -124,6 +124,9 @@ func WithNoConcurrentIndexOps() PlanOpt {
 // targetSchema:	The (source of the) schema you want to migrate the database to. Use DDLSchemaSource if the new
 // schema is encoded in DDL.
 // opts: 			Additional options to configure the plan generation
+//
+// A step that can lose or distort data, or that has more than one meaning, is in the plan as a statement with a
+// Stop: it fails when it is run, and a person keeps one of its options.
 func Generate(
 	ctx context.Context,
 	fromSchema SchemaSource,
@@ -174,9 +177,9 @@ func Generate(
 		return Plan{}, err
 	}
 
-	statements, err := generateMigrationStatements(currentSchema, newSchema, planOptions)
+	statements, err := generateStatementsWithRenames(ctx, currentSchema, newSchema, planOptions)
 	if err != nil {
-		return Plan{}, fmt.Errorf("generating plan statements: %w", err)
+		return Plan{}, err
 	}
 
 	hash, err := currentSchema.Hash()
@@ -187,15 +190,6 @@ func Generate(
 	plan := Plan{
 		Statements:        statements,
 		CurrentSchemaHash: hash,
-	}
-
-	if planOptions.validatePlan {
-		if planOptions.tempDbFactory == nil {
-			return Plan{}, fmt.Errorf("cannot validate plan without a tempDbFactory: %w", errTempDbFactoryRequired)
-		}
-		if err := assertValidPlan(ctx, planOptions.tempDbFactory, currentSchema, newSchema, plan, planOptions); err != nil {
-			return Plan{}, fmt.Errorf("validating migration plan: %w \n%# v", err, pretty.Formatter(plan))
-		}
 	}
 
 	return plan, nil
@@ -214,7 +208,7 @@ func generateMigrationStatements(oldSchema, newSchema schema.Schema, planOptions
 	for {
 		statements, err := generateMigrationStatementsRecreatingViews(oldSchema, newSchema, planOptions, recreatedViews)
 		if err == nil {
-			return deferRoutineBodyChecks(statements), nil
+			return allJudged(deferRoutineBodyChecks(statements)), nil
 		}
 		var cycleErr *graph.CycleError
 		if !errors.As(err, &cycleErr) {

@@ -13,11 +13,11 @@ type namedSchemaSQLGenerator struct {
 }
 
 func (n *namedSchemaSQLGenerator) Add(s schema.NamedSchema) ([]Statement, error) {
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         buildCreateSchemaDDL(s),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}
+	})}
 	stmts = append(stmts, commentDDLForAdd(commentTargetSchema(s.Name), s.Description)...)
 
 	privilegeStmts, err := n.startingPrivileges.statementsToReach(schemaPrivilegesOfOthers(s),
@@ -43,11 +43,11 @@ func buildCreateSchemaDDL(s schema.NamedSchema) string {
 }
 
 func (n *namedSchemaSQLGenerator) Delete(s schema.NamedSchema) ([]Statement, error) {
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("DROP SCHEMA %s", schema.EscapeIdentifier(s.Name)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}, nil
+	})}, nil
 }
 
 func (n *namedSchemaSQLGenerator) Alter(diff namedSchemaDiff) ([]Statement, error) {
@@ -67,7 +67,7 @@ func (n *namedSchemaSQLGenerator) Alter(diff namedSchemaDiff) ([]Statement, erro
 }
 
 func buildAlterSchemaOwnerStatement(schemaName, owner string) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("ALTER SCHEMA %s OWNER TO %s", schema.EscapeIdentifier(schemaName), schema.EscapeIdentifier(owner)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
@@ -75,5 +75,5 @@ func buildAlterSchemaOwnerStatement(schemaName, owner string) Statement {
 			Type:    MigrationHazardTypeAuthzUpdate,
 			Message: "Changing schema ownership changes implicit privileges for the old and new owners.",
 		}},
-	}
+	})
 }

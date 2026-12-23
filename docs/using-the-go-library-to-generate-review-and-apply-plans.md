@@ -111,11 +111,16 @@ The options:
 
 `Statement` holds the `DDL` (without a trailing semicolon; `ToSQL()` adds
 it), the `Timeout` and `LockTimeout` to set before running it, the `Hazards`,
-and `SkipValidation`. Methods of `Plan` change a plan before it is applied:
+`SkipValidation`, and `StoredData`: `KeepsStoredData{}` or a `*Stop`. `Stop()` returns
+the stop. A statement with one fails when it is run: run the statements of one of its
+`Options` in its place (see
+[Stops](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)). Methods of `Plan` change a plan before it is applied:
 
 - `ApplyStatementTimeoutModifier(regexp, duration)`
 - `ApplyLockTimeoutModifier(regexp, duration)`
-- `InsertStatement(index, statement)`
+- `InsertStatement(index, statement)`. Set `StoredData: diff.KeepsStoredData{}` when
+  the statement loses and rewrites nothing; the claim is yours, and nothing checks it.
+  Without it the plan gets a stop.
 
 A feature the tool refuses returns an error that wraps `diff.ErrNotImplemented`.
 

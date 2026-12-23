@@ -29,13 +29,13 @@ func (cpg *columnPrivilegeSQLVertexGenerator) Add(p schema.ColumnPrivilege) ([]S
 		ddl += " WITH GRANT OPTION"
 	}
 
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:            ddl,
 		Timeout:        statementTimeoutDefault,
 		LockTimeout:    lockTimeoutDefault,
 		Hazards:        []MigrationHazard{migrationHazardPrivilegeGranted},
 		SkipValidation: true,
-	}}, nil
+	})}, nil
 }
 
 func (cpg *columnPrivilegeSQLVertexGenerator) Delete(p schema.ColumnPrivilege) ([]Statement, error) {
@@ -46,13 +46,13 @@ func (cpg *columnPrivilegeSQLVertexGenerator) Delete(p schema.ColumnPrivilege) (
 		privilegeGranteeSQL(p.Grantee),
 	)
 
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:            ddl,
 		Timeout:        statementTimeoutDefault,
 		LockTimeout:    lockTimeoutDefault,
 		Hazards:        []MigrationHazard{migrationHazardPrivilegeRevoked},
 		SkipValidation: true,
-	}}, nil
+	})}, nil
 }
 
 func (cpg *columnPrivilegeSQLVertexGenerator) Alter(diff columnPrivilegeDiff) ([]Statement, error) {

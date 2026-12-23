@@ -95,7 +95,8 @@ var domainAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "drop domain and the column using it",
+		name:        "drop domain and the column using it",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -114,9 +115,6 @@ var domainAcceptanceTestCases = []acceptanceTestCase{
                 id INT PRIMARY KEY
             );
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -221,7 +219,8 @@ var domainAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "rename a domain is a drop and a create",
+		name:        "rename a domain is a drop and a create",
+		keptOptions: []string{`change-type: "amount"::new_name`},
 		oldSchemaDDL: []string{
 			`
             CREATE DOMAIN old_name AS NUMERIC(10, 2)
@@ -356,7 +355,8 @@ var domainAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "drop a domain whose CHECK calls an immutable function, dropping the function too",
+		name:        "drop a domain whose CHECK calls an immutable function, dropping the function too",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -385,7 +385,6 @@ var domainAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeHasUntrackableDependencies,
 		},
 	},
@@ -517,7 +516,8 @@ var domainAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "drop a domain a view casts to before dropping the view",
+		name:        "drop a domain a view casts to before dropping the view",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE DOMAIN purpose_code AS TEXT;
@@ -527,10 +527,10 @@ var domainAcceptanceTestCases = []acceptanceTestCase{
 		newSchemaDDL: []string{
 			``,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
 	},
 	{
-		name: "drop a domain a materialized view casts to before dropping the view",
+		name:        "drop a domain a materialized view casts to before dropping the view",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE DOMAIN purpose_code AS TEXT;
@@ -540,7 +540,6 @@ var domainAcceptanceTestCases = []acceptanceTestCase{
 		newSchemaDDL: []string{
 			``,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
 	},
 	{
 		name: "recreate a domain used by a composite type",

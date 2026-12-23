@@ -467,15 +467,13 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 		`},
 	},
 	{
-		name: "drop composite type before dropping the table whose row type it uses",
+		name:        "drop composite type before dropping the table whose row type it uses",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
 			CREATE TABLE artwork (id bigint, title text);
 			CREATE TYPE artwork_write_outcome AS (artwork artwork, reason text);
 		`},
 		newSchemaDDL: []string{},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
 		name: "add attribute typed by the row type of a newly created table to an existing composite type",
@@ -499,7 +497,8 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 		`},
 	},
 	{
-		name: "remove attribute typed by a table's row type while dropping the table",
+		name:        "remove attribute typed by a table's row type while dropping the table",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
 			CREATE TABLE artwork (id bigint, title text);
 			CREATE TYPE artwork_write_outcome AS (reason text, artwork artwork);
@@ -507,9 +506,6 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 		newSchemaDDL: []string{`
 			CREATE TYPE artwork_write_outcome AS (reason text);
 		`},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
 		name:         "create table whose column uses a composite type created in the same plan",

@@ -22,11 +22,11 @@ func (e *enumSQLGenerator) Add(enum schema.Enum) ([]Statement, error) {
 		escapedEnumVals = append(escapedEnumVals, schema.EscapeLiteral(val))
 	}
 	stmts := []Statement{
-		{
+		keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("CREATE TYPE %s AS ENUM (%s)", enum.GetFQEscapedName(), strings.Join(escapedEnumVals, ", ")),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		},
+		}),
 	}
 	stmts = append(stmts, commentDDLForAdd(commentTargetType(enum.SchemaQualifiedName), enum.Description)...)
 	stmts = append(stmts, ownerDDLForAdd(ownershipTarget("TYPE", enum.SchemaQualifiedName), enum.Owner)...)
@@ -41,11 +41,11 @@ func (e *enumSQLGenerator) Add(enum schema.Enum) ([]Statement, error) {
 
 func (e *enumSQLGenerator) Delete(enum schema.Enum) ([]Statement, error) {
 	return []Statement{
-		{
+		keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("DROP TYPE %s", enum.GetFQEscapedName()),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		},
+		}),
 	}, nil
 }
 
@@ -94,11 +94,11 @@ func (e *enumSQLGenerator) Alter(diff enumDiff) ([]Statement, error) {
 		if i < len(diff.new.Labels)-1 {
 			sb.WriteString(fmt.Sprintf(" BEFORE %s", schema.EscapeLiteral(diff.new.Labels[i+1])))
 		}
-		stmts = append(stmts, Statement{
+		stmts = append(stmts, keepsStoredData(Statement{
 			DDL:         sb.String(),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		})
+		}))
 	}
 	oldCopy.Labels = diff.new.Labels
 	stmts = append(stmts, ownerDDLForAlter(ownershipTarget("TYPE", diff.new.SchemaQualifiedName), diff.old.Owner, diff.new.Owner)...)

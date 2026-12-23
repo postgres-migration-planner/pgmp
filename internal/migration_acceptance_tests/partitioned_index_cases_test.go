@@ -632,7 +632,6 @@ var partitionedIndexAcceptanceTestCases = []acceptanceTestCase{
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
 			diff.MigrationHazardTypeIndexDropped,
-			diff.MigrationHazardTypeDeletesData,
 		},
 		expectedPlanDDL: []string{
 			"DROP INDEX CONCURRENTLY \"public\".\"foobar_1_some_local_idx\"",
@@ -871,7 +870,6 @@ var partitionedIndexAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeIndexDropped,
 		},
 	},

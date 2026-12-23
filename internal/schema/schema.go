@@ -494,6 +494,8 @@ type Domain struct {
 	IsNotNull bool
 	// Default is the SQL string of the domain's default value. Empty means no default.
 	Default string
+	// DefaultDrawsNothing is what it is for a Column.
+	DefaultDrawsNothing bool
 	// Collation is only set if the domain's collation differs from its base type's collation.
 	Collation   SchemaQualifiedName
 	Constraints []DomainConstraint
@@ -611,9 +613,18 @@ func (p ColumnPrivilege) GetName() string {
 type ColumnIdentityType string
 
 const (
-	ColumnIdentityTypeAlways    = "a"
-	ColumnIdentityTypeByDefault = "d"
+	ColumnIdentityTypeAlways    ColumnIdentityType = "a"
+	ColumnIdentityTypeByDefault ColumnIdentityType = "d"
 )
+
+func parseColumnIdentityType(attidentity string) (ColumnIdentityType, error) {
+	switch identityType := ColumnIdentityType(attidentity); identityType {
+	case ColumnIdentityTypeAlways, ColumnIdentityTypeByDefault:
+		return identityType, nil
+	default:
+		return "", fmt.Errorf("unknown identity type %q", attidentity)
+	}
+}
 
 type (
 	ColumnIdentity struct {
@@ -666,6 +677,9 @@ type (
 		// column's generation expression, calls. PostgreSQL refuses to drop such a function while
 		// the default or the generated column exists.
 		DefaultDependsOnFunctions []SchemaQualifiedName
+		// DefaultDrawsNothing is whether the column has a default and every function that it calls is known to
+		// draw from no sequence. False beside a default means that nothing says so.
+		DefaultDrawsNothing bool
 	}
 )
 
@@ -1841,6 +1855,10 @@ func (s *schemaFetcher) fetchDomains(ctx context.Context, privilegesByName map[s
 	if err != nil {
 		return nil, fmt.Errorf("GetDomains: %w", err)
 	}
+	defaultsThatDrawNothing, err := s.fetchDefaultsThatDrawNothing(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fetchDefaultsThatDrawNothing(): %w", err)
+	}
 
 	var domains []Domain
 	for _, rawDomain := range rawDomains {
@@ -1893,15 +1911,16 @@ func (s *schemaFetcher) fetchDomains(ctx context.Context, privilegesByName map[s
 				SchemaName:  rawDomain.DomainSchemaName,
 				EscapedName: EscapeIdentifier(rawDomain.DomainName),
 			},
-			Owner:              rawDomain.OwnerName,
-			BaseType:           rawDomain.BaseType,
-			IsNotNull:          rawDomain.IsNotNull,
-			Default:            keepNestedChains(rawDomain.DefaultValue),
-			Collation:          collation,
-			Constraints:        constraints,
-			DependsOnFunctions: dedupeSchemaQualifiedNames(dependsOnFunctions),
-			DependsOnDomains:   dedupeSchemaQualifiedNames(dependsOnDomains),
-			Description:        rawDomain.Description,
+			Owner:               rawDomain.OwnerName,
+			BaseType:            rawDomain.BaseType,
+			IsNotNull:           rawDomain.IsNotNull,
+			Default:             keepNestedChains(rawDomain.DefaultValue),
+			DefaultDrawsNothing: defaultsThatDrawNothing[defaultHolder{oid: fmt.Sprint(rawDomain.Oid)}],
+			Collation:           collation,
+			Constraints:         constraints,
+			DependsOnFunctions:  dedupeSchemaQualifiedNames(dependsOnFunctions),
+			DependsOnDomains:    dedupeSchemaQualifiedNames(dependsOnDomains),
+			Description:         rawDomain.Description,
 			Privileges: privilegesByName[buildNameFromUnescaped(
 				rawDomain.DomainName, rawDomain.DomainSchemaName).GetFQEscapedName()],
 		})
@@ -2014,12 +2033,17 @@ func (s *schemaFetcher) fetchTables(ctx context.Context) ([]Table, error) {
 		columnPrivilegesByTable[p.table.GetFQEscapedName()] = append(columnPrivilegesByTable[p.table.GetFQEscapedName()], p.privilege)
 	}
 
+	defaultsThatDrawNothing, err := s.fetchDefaultsThatDrawNothing(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fetchDefaultsThatDrawNothing(): %w", err)
+	}
+
 	goroutineRunner := s.goroutineRunnerFactory()
 	var tableFutures []concurrent.Future[Table]
 	for _, _rawTable := range rawTables {
 		rawTable := _rawTable // Capture loop variables for go routine
 		tableFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() (Table, error) {
-			return s.buildTable(ctx, rawTable, checkConsByTable, policiesByTable, privilegesByTable, columnPrivilegesByTable)
+			return s.buildTable(ctx, rawTable, checkConsByTable, policiesByTable, privilegesByTable, columnPrivilegesByTable, defaultsThatDrawNothing)
 		})
 		if err != nil {
 			return nil, fmt.Errorf("starting table future: %w", err)
@@ -2042,6 +2066,21 @@ func (s *schemaFetcher) fetchTables(ctx context.Context) ([]Table, error) {
 	return tables, nil
 }
 
+// defaultHolder is a column of a table, or a domain, which has an empty column name.
+type defaultHolder struct{ oid, columnName string }
+
+func (s *schemaFetcher) fetchDefaultsThatDrawNothing(ctx context.Context) (map[defaultHolder]bool, error) {
+	rows, err := s.q.GetDefaultsThatDrawNothing(ctx)
+	if err != nil {
+		return nil, err
+	}
+	holders := make(map[defaultHolder]bool)
+	for _, row := range rows {
+		holders[defaultHolder{fmt.Sprint(row.ObjectOid), row.ColumnName}] = true
+	}
+	return holders, nil
+}
+
 func (s *schemaFetcher) buildTable(
 	ctx context.Context,
 	table queries.GetTablesRow,
@@ -2049,6 +2088,7 @@ func (s *schemaFetcher) buildTable(
 	policiesByTable map[string][]Policy,
 	privilegesByTable map[string][]TablePrivilege,
 	columnPrivilegesByTable map[string][]ColumnPrivilege,
+	defaultsThatDrawNothing map[defaultHolder]bool,
 ) (Table, error) {
 	rawColumns, err := s.q.GetColumnsForTable(ctx, table.Oid)
 	if err != nil {
@@ -2084,8 +2124,12 @@ func (s *schemaFetcher) buildTable(
 		var identity *ColumnIdentity
 		if len(column.IdentityType) > 0 && table.ParentTableName == "" {
 			// Exclude identity columns from table partitions because they are owned by the parent.
+			identityType, err := parseColumnIdentityType(column.IdentityType)
+			if err != nil {
+				return Table{}, fmt.Errorf("reading the identity of column %q: %w", column.ColumnName, err)
+			}
 			identity = &ColumnIdentity{
-				Type:       ColumnIdentityType(column.IdentityType),
+				Type:       identityType,
 				StartValue: column.StartValue.Int64,
 				Increment:  column.IncrementValue.Int64,
 				MaxValue:   column.MaxValue.Int64,
@@ -2116,6 +2160,7 @@ func (s *schemaFetcher) buildTable(
 
 			GenerationDependsOnColumns: generationDependsOnColumns,
 			DefaultDependsOnFunctions:  defaultDependsOnFunctions,
+			DefaultDrawsNothing:        defaultsThatDrawNothing[defaultHolder{fmt.Sprint(table.Oid), column.ColumnName}],
 		})
 	}
 
