@@ -44,17 +44,17 @@ func deferRoutineBodyChecks(statements []Statement) []Statement {
 	}
 	out := make([]Statement, 0, len(statements)+2)
 	out = append(out, statements[:first]...)
-	out = append(out, Statement{
+	out = append(out, keepsStoredData(Statement{
 		DDL:         disableRoutineBodyCheckDDL,
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	})
+	}))
 	out = append(out, statements[first:last+1]...)
-	out = append(out, Statement{
+	out = append(out, keepsStoredData(Statement{
 		DDL:         restoreRoutineBodyCheckDDL,
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	})
+	}))
 	out = append(out, statements[last+1:]...)
 	return out
 }

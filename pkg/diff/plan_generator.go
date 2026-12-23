@@ -208,7 +208,7 @@ func generateMigrationStatements(oldSchema, newSchema schema.Schema, planOptions
 	for {
 		statements, err := generateMigrationStatementsRecreatingViews(oldSchema, newSchema, planOptions, recreatedViews)
 		if err == nil {
-			return deferRoutineBodyChecks(statements), nil
+			return allJudged(deferRoutineBodyChecks(statements)), nil
 		}
 		var cycleErr *graph.CycleError
 		if !errors.As(err, &cycleErr) {

@@ -97,12 +97,12 @@ func (r *renamedRelation) setName(newName string) {
 }
 
 func renameStatement(prefix, newName string) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s TO %s", prefix, schema.EscapeIdentifier(newName)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{migrationHazardRenameCannotTrackDependencies},
-	}
+	})
 }
 
 var migrationHazardRenameCannotTrackDependencies = MigrationHazard{

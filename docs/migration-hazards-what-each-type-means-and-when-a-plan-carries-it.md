@@ -105,7 +105,8 @@ Access changes:
 
 #### `UPGRADING_EXTENSION_VERSION`
 
-An extension is upgraded to a newer version.
+An extension is upgraded to a newer version. The statement is an option of a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md).
 
 #### `IS_USER_GENERATED`
 

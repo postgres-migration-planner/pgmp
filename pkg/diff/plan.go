@@ -24,7 +24,7 @@ const (
 	MigrationHazardTypeExtensionVersionUpgrade       MigrationHazardType = "UPGRADING_EXTENSION_VERSION"
 	MigrationHazardTypeAuthzUpdate                   MigrationHazardType = "AUTHZ_UPDATE"
 	// MigrationHazardTypeNeedsDecision is the hazard of a stop. It cannot be allowed: a person keeps one option
-	// of Statement.Stop.
+	// of Statement.Stop().
 	MigrationHazardTypeNeedsDecision MigrationHazardType = "NEEDS_DECISION"
 )
 
@@ -54,9 +54,9 @@ type Statement struct {
 	// database instance. This is useful for statements that depend on entities (like roles) that won't exist
 	// in the temp DB.
 	SkipValidation bool
-	// Stop is set for a statement that holds a decision. Its DDL fails, and one of the options has to be run in
-	// place of it.
-	Stop *Stop
+	// StoredData is what whoever wrote the statement says about the rows: KeepsStoredData, or a *Stop. Without it
+	// the statement reads as a stop.
+	StoredData StoredDataEffect
 
 	// withFilledHole is the statement of an option without the part that a person writes. Validation runs it.
 	withFilledHole string
@@ -67,6 +67,7 @@ type Statement struct {
 }
 
 func (s Statement) MarshalJSON() ([]byte, error) {
+	stop, _ := s.StoredData.(*Stop)
 	return json.Marshal(&struct {
 		DDL         string            `json:"ddl"`
 		Timeout     int64             `json:"timeout_ms"`
@@ -78,7 +79,7 @@ func (s Statement) MarshalJSON() ([]byte, error) {
 		Timeout:     s.Timeout.Milliseconds(),
 		LockTimeout: s.LockTimeout.Milliseconds(),
 		Hazards:     s.Hazards,
-		Stop:        s.Stop,
+		Stop:        stop,
 	})
 }
 
@@ -120,13 +121,13 @@ func (p Plan) applyStatementModifier(regex *regexp.Regexp, modifier func(Stateme
 func modifyStatements(statements []Statement, regex *regexp.Regexp, modifier func(Statement) Statement) []Statement {
 	var modifiedStmts []Statement
 	for _, stmt := range statements {
-		if stmt.Stop != nil {
-			stop := Stop{Object: stmt.Stop.Object}
-			for _, option := range stmt.Stop.Options {
+		if old, ok := stmt.StoredData.(*Stop); ok {
+			stop := Stop{Object: old.Object}
+			for _, option := range old.Options {
 				option.Statements = modifyStatements(option.Statements, regex, modifier)
 				stop.Options = append(stop.Options, option)
 			}
-			stmt.Stop = &stop
+			stmt.StoredData = &stop
 		} else if regex.MatchString(stmt.DDL) {
 			stmt = modifier(stmt)
 		}
@@ -141,6 +142,7 @@ func (p Plan) InsertStatement(index int, statement Statement) (Plan, error) {
 	if index < 0 || index > len(p.Statements) {
 		return Plan{}, fmt.Errorf("index must be >= 0 and <= %d", len(p.Statements))
 	}
+	statement = judged(statement)
 	if index == len(p.Statements) {
 		p.Statements = append(p.Statements, statement)
 		return p, nil

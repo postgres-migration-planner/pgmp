@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/kr/pretty"
@@ -22,8 +21,8 @@ type possibleRename struct {
 	table schema.SchemaQualifiedName
 	// column is empty for a table.
 	column, newName string
-	// others are the pairs that exclude this one.
-	others []string
+	// keepsType is whether a rename alone is enough.
+	keepsType bool
 }
 
 func (r possibleRename) from() string {
@@ -40,92 +39,89 @@ func (r possibleRename) to() string {
 	return columnObject(r.table, r.newName)
 }
 
-// refusedRenames says why a pair has no stop, or only one option: PostgreSQL refuses the rename, for example,
-// because a view still has the name.
-type refusedRenames struct {
-	rename        map[string][]refusedRename
-	dropAndCreate map[string]error
-}
-
+// refusedRename is a pair that has no option to be renamed: PostgreSQL refuses it, for example, because a view
+// still has the name.
 type refusedRename struct {
-	to     string
+	pair   possibleRename
 	reason error
 }
 
+func (r *refusedRename) Error() string {
+	return fmt.Sprintf("renaming %s to %s: %s", r.pair.from(), r.pair.to(), r.reason)
+}
+
+func (r *refusedRename) Unwrap() error { return r.reason }
+
+type refusedRenames []*refusedRename
+
 func (r refusedRenames) allows(pair possibleRename) bool {
-	return !slices.ContainsFunc(r.rename[pair.from()], func(refused refusedRename) bool { return refused.to == pair.to() })
+	return !slices.ContainsFunc(r, func(refused *refusedRename) bool {
+		return refused.pair.from() == pair.from() && refused.pair.to() == pair.to()
+	})
 }
 
 // comment adds to the stop of a dropped object that it was not possible to offer a rename.
 func (r refusedRenames) comment(statements []Statement) {
 	for _, stmt := range statements {
-		if stmt.Stop == nil {
+		stop, ok := stmt.StoredData.(*Stop)
+		if !ok {
 			continue
 		}
-		for _, refused := range r.rename[stmt.Stop.Object] {
-			stmt.Stop.Options[0].Comment += fmt.Sprintf(" It could have become %s, but the plan has no option for that: %s. "+
-				"To keep the data, make the rename a change of its own, and the rest of this one the next.", refused.to, refused.reason)
+		for _, refused := range r {
+			if refused.pair.from() == stop.Object {
+				stop.Options[0].Comment += fmt.Sprintf(" It could have become %s, but the plan has no option for that: %s. "+
+					"To keep the data, make the rename a change of its own, and the rest of this one the next.", refused.pair.to(), refused.reason)
+			}
 		}
 	}
 }
 
-// without returns the refused renames with one more: of the pair when the plan failed with the first option of
-// every stop, which renames, and of its other option when it failed later.
-func (r refusedRenames) without(pair possibleRename, failed renamePlan) refusedRenames {
-	r = refusedRenames{rename: maps.Clone(r.rename), dropAndCreate: maps.Clone(r.dropAndCreate)}
-	from, reason := pair.from(), shortReason(failed.err)
-	if failed.index == 0 {
-		r.rename[from] = append(slices.Clone(r.rename[from]), refusedRename{to: pair.to(), reason: reason})
-	} else {
-		r.dropAndCreate[from] = reason
-	}
-	return r
-}
-
-// renamePlan is a plan and how far it was proved.
-type renamePlan struct {
-	pairs      []possibleRename
-	statements []Statement
-	// index is the option of every stop with which the plan failed. All before it reach the target.
-	index int
-	err   error
-}
-
-// generateStatementsWithRenames returns the statements of a plan. When it does not reach the target, a possible
-// rename can be the reason: it is taken out of the plan, or loses its other option, and the plan is made again.
+// generateStatementsWithRenames returns the statements of a plan. A pair whose rename fails has no option to be
+// renamed.
 func generateStatementsWithRenames(ctx context.Context, current, target schema.Schema, options *planOptions) ([]Statement, error) {
-	refused := refusedRenames{rename: make(map[string][]refusedRename), dropAndCreate: make(map[string]error)}
-	plan := planWithRenames(ctx, current, target, options, refused)
-	for plan.err != nil {
-		var suspects []possibleRename
-		for _, pair := range plan.pairs {
-			if _, hasOneOption := refused.dropAndCreate[pair.from()]; plan.index == 0 || !hasOneOption {
-				suspects = append(suspects, pair)
-			}
+	var refused refusedRenames
+	for {
+		pairs, stops, renamed, err := planPossibleRenames(ctx, current, target, options, refused)
+		var failed *refusedRename
+		if errors.As(err, &failed) && ctx.Err() == nil {
+			refused = append(refused, failed)
+			continue
 		}
-		if len(suspects) == 0 || ctx.Err() != nil {
-			return nil, plan.err
+		if err != nil {
+			return nil, fmt.Errorf("planning possible renames: %w", err)
 		}
-		// One of them alone is the reason more often than several are. The last one was planned when an error
-		// stopped the plan. Without a single reason, the first that was tried stays out.
-		slices.Reverse(suspects)
-		failed := plan
-		var nextRefused refusedRenames
-		for i, pair := range suspects {
-			trialRefused := refused.without(pair, failed)
-			trial := planWithRenames(ctx, current, target, options, trialRefused)
-			isProgress := trial.err == nil || trial.index > failed.index
-			if i == 0 || isProgress {
-				plan, nextRefused = trial, trialRefused
+		statements, err := planFrom(ctx, current, renamed, target, stops, options)
+		if err != nil && len(pairs) > 0 && ctx.Err() == nil {
+			// What a dropped object takes along can be something that no statement is planned for on a renamed one.
+			for _, pair := range pairs {
+				refused = append(refused, &refusedRename{pair: pair, reason: shortReason(err)})
 			}
-			if isProgress {
-				break
-			}
+			statements, err = planFrom(ctx, current, current, target, nil, options)
 		}
-		refused = nextRefused
+		if err != nil {
+			return nil, err
+		}
+		refused.comment(statements)
+		return statements, nil
 	}
-	refused.comment(plan.statements)
-	return plan.statements, nil
+}
+
+// planFrom adds to the stops the statements that lead from the schema that they leave to the target, and runs the
+// plan with every option.
+func planFrom(ctx context.Context, current, renamed, target schema.Schema, stops []Statement, options *planOptions) ([]Statement, error) {
+	rest, err := generateMigrationStatements(renamed, target, options)
+	if err != nil {
+		return nil, fmt.Errorf("generating plan statements: %w", err)
+	}
+	statements := append(stops, rest...)
+	if options.validatePlan {
+		for i := range mostOptions(statements) {
+			if err := validateStatements(ctx, current, target, withOption(statements, i), options); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return statements, nil
 }
 
 // shortReason leaves out the plan that the error of a validation prints.
@@ -160,86 +156,39 @@ func validateStatements(ctx context.Context, current, target schema.Schema, stat
 	return nil
 }
 
-// planWithRenames makes a plan with a stop for each possible rename and runs it with every option.
-func planWithRenames(ctx context.Context, current, target schema.Schema, options *planOptions, refused refusedRenames) renamePlan {
-	pairs, stops, renamed, err := planPossibleRenames(ctx, current, target, options, refused)
-	plan := renamePlan{pairs: pairs}
-	if err != nil {
-		plan.err = fmt.Errorf("planning possible renames: %w", err)
-		return plan
-	}
-	statements, err := generateMigrationStatements(renamed, target, options)
-	if err != nil {
-		plan.err = fmt.Errorf("generating plan statements: %w", err)
-		return plan
-	}
-	plan.statements = append(stops, statements...)
-	for options.validatePlan && plan.index < mostOptions(plan.statements) {
-		if plan.err = validateStatements(ctx, current, target, withOption(plan.statements, plan.index), options); plan.err != nil {
-			return plan
-		}
-		plan.index++
-	}
-	return plan
-}
-
 // planPossibleRenames returns the stops of the possible renames and the schema that the rest of the plan starts
-// from.
+// from. The error of a pair that cannot be renamed is a *refusedRename.
 func planPossibleRenames(ctx context.Context, current, target schema.Schema, options *planOptions, refused refusedRenames) ([]possibleRename, []Statement, schema.Schema, error) {
-	next, ok, err := findPossibleRename(current, target, refused)
-	if err != nil || !ok {
+	group, err := findPossibleRenames(current, target, refused)
+	if err != nil || len(group.pairs) == 0 {
 		return nil, nil, current, err
 	}
 	if options.tempDbFactory == nil {
-		return nil, nil, current, fmt.Errorf("%s could have become %s: %w", next.from(), next.to(), errTempDbFactoryRequired)
+		return nil, nil, current, fmt.Errorf("%s could have become %s: %w", group.pairs[0].from(), group.pairs[0].to(), errTempDbFactoryRequired)
 	}
 	var pairs []possibleRename
 	var stops []Statement
+	// firstGroups holds the pairs of each table, and of all tables, before one of them was taken.
+	firstGroups := make(map[string]renameGroup)
 	err = withTempDb(ctx, options.tempDbFactory, options.logger, func(tempDb *tempdb.Database) error {
 		if err := setSchemaForEmptyDatabase(ctx, tempDb, current, options); err != nil {
 			return fmt.Errorf("copying the current schema: %w", err)
 		}
-		for ok {
+		for len(group.pairs) > 0 {
+			next := group.pairs[0]
+			if _, ok := firstGroups[group.name]; !ok {
+				firstGroups[group.name] = group
+			}
+			stop, renamed, err := planPossibleRename(ctx, tempDb, next, current, target, options)
+			if err != nil {
+				return &refusedRename{pair: next, reason: err}
+			}
+			stop.others, stop.canBeSwapped = firstGroups[group.name].others(next)
+			stops = append(stops, stopFor(stop))
 			pairs = append(pairs, next)
-			objects := newRenamedObjects(current, target)
-			objects.renamePossible(next)
-			objects.followOwners(current)
-			renamed, err := objects.renamedSchema(ctx, tempDb, current, options)
-			if err != nil {
-				return err
-			}
-			// A created column has the type of the target and fills the rows with its default, so a renamed one gets
-			// both in the same option.
-			column := withTargetColumn(renamed, target, next)
-			alterColumn, err := generateMigrationStatements(renamed, column.schema, options)
-			if err != nil {
-				return err
-			}
-			if len(alterColumn) > 0 {
-				if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, withOption(alterColumn, 0)); err != nil {
-					return err
-				}
-				// What reads the column can have changed with it.
-				if renamed, err = rereadSchema(ctx, tempDb, column.schema, options); err != nil {
-					return err
-				}
-			}
-			stop := ambiguousRename{
-				from: next.from(), to: next.to(), others: next.others,
-				rename:        append(objects.statements, firstOptions(alterColumn)...),
-				changesValues: column.changesValues,
-				keepsDefault:  column.keepsDefault,
-				notPlanned:    refused.dropAndCreate[next.from()],
-			}
-			dropAndCreate, err := generateMigrationStatements(current, renamed, options)
-			if err != nil {
-				stop.notPlanned = err
-			}
-			stop.dropAndCreate = withOption(dropAndCreate, 0)
-			stops = append(stops, stopStatement(stop))
 
 			current = renamed
-			if next, ok, err = findPossibleRename(current, target, refused); err != nil {
+			if group, err = findPossibleRenames(current, target, refused); err != nil {
 				return err
 			}
 		}
@@ -248,67 +197,127 @@ func planPossibleRenames(ctx context.Context, current, target schema.Schema, opt
 	return pairs, stops, current, err
 }
 
-// findPossibleRename returns the first dropped table or column that could have become an added one. Tables come
-// first: the columns of a renamed one are compared after it.
-func findPossibleRename(current, target schema.Schema, refused refusedRenames) (possibleRename, bool, error) {
+// planPossibleRename runs the rename in the temporary database, which holds the current schema, and returns its
+// stop with the schema that both options lead to.
+func planPossibleRename(ctx context.Context, tempDb *tempdb.Database, pair possibleRename, current, target schema.Schema, options *planOptions) (ambiguousRename, schema.Schema, error) {
+	fail := func(err error) (ambiguousRename, schema.Schema, error) {
+		return ambiguousRename{}, schema.Schema{}, err
+	}
+	objects := newRenamedObjects(current, target)
+	objects.renamePossible(pair)
+	objects.followOwners(current)
+	renamed, err := objects.renamedSchema(ctx, tempDb, current, options)
+	if err != nil {
+		return fail(err)
+	}
+	// A created column has the type of the target and fills the rows with its default, so a renamed one gets
+	// both in the same option.
+	column := withTargetColumn(renamed, target, pair)
+	alterColumn, err := generateMigrationStatements(renamed, column.schema, options)
+	if err != nil {
+		return fail(err)
+	}
+	if len(alterColumn) > 0 {
+		if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, withOption(alterColumn, 0)); err != nil {
+			return fail(err)
+		}
+		// What reads the column can have changed with it.
+		if renamed, err = rereadSchema(ctx, tempDb, column.schema, options); err != nil {
+			return fail(err)
+		}
+	}
+	stop := ambiguousRename{
+		from: pair.from(), to: pair.to(),
+		rename:        append(objects.statements, firstOptions(alterColumn)...),
+		changesValues: column.changesValues,
+		keepsDefault:  column.keepsDefault,
+	}
+	dropAndCreate, err := generateMigrationStatements(current, renamed, options)
+	stop.dropAndCreate = withOption(dropAndCreate, 0)
+	if err == nil && options.validatePlan {
+		err = validateStatements(ctx, current, renamed, stop.dropAndCreate, options)
+	}
+	if err != nil {
+		stop.notPlanned = shortReason(err)
+	}
+	return stop, renamed, nil
+}
+
+// renameGroup is every pair of the dropped and the added tables, or of the columns of one table, that could be a
+// rename. The most similar pair is the first.
+type renameGroup struct {
+	name  string
+	pairs []possibleRename
+}
+
+// others returns the pairs that a rename of this one excludes, and whether two of them could be the true ones in
+// place of this one and another: the values are then swapped when both are kept.
+func (g renameGroup) others(pair possibleRename) (names []string, canBeSwapped bool) {
+	var fromHere, toHere []possibleRename
+	for _, other := range g.pairs {
+		isSameFrom, isSameTo := other.from() == pair.from(), other.to() == pair.to()
+		if isSameFrom == isSameTo {
+			continue
+		}
+		names = append(names, fmt.Sprintf("%s to %s", other.from(), other.to()))
+		if isSameFrom {
+			fromHere = append(fromHere, other)
+		} else {
+			toHere = append(toHere, other)
+		}
+	}
+	for _, a := range fromHere {
+		for _, b := range toHere {
+			canBeSwapped = canBeSwapped || (pair.keepsType && a.keepsType && b.keepsType)
+		}
+	}
+	return names, canBeSwapped
+}
+
+// findPossibleRenames returns the dropped and added tables, or columns of a table, that could be renames. Tables
+// come first: the columns of a renamed one are compared after it.
+func findPossibleRenames(current, target schema.Schema, refused refusedRenames) (renameGroup, error) {
 	diff, _, err := buildSchemaDiff(current, target, nil)
 	if err != nil {
-		return possibleRename{}, false, err
+		return renameGroup{}, err
 	}
 	tables := func(from, to schema.Table) possibleRename {
-		return possibleRename{table: from.SchemaQualifiedName, newName: unescapeIdentifier(to.EscapedName)}
+		return possibleRename{table: from.SchemaQualifiedName, newName: unescapeIdentifier(to.EscapedName), keepsType: true}
 	}
-	if pair, ok := bestPair(diff.tableDiffs.deletes, diff.tableDiffs.adds, tables, tableSimilarity, refused); ok {
-		return pair, true, nil
+	if pairs := possiblePairs(diff.tableDiffs.deletes, diff.tableDiffs.adds, tables, tableSimilarity, refused); len(pairs) > 0 {
+		return renameGroup{pairs: pairs}, nil
 	}
 	for _, d := range diff.tableDiffs.alters {
 		columns := func(from, to schema.Column) possibleRename {
-			return possibleRename{table: d.new.SchemaQualifiedName, column: from.Name, newName: to.Name}
+			return possibleRename{table: d.new.SchemaQualifiedName, column: from.Name, newName: to.Name, keepsType: !changesColumnType(from, to)}
 		}
-		if pair, ok := bestPair(d.columnsDiff.deletes, d.columnsDiff.adds, columns, columnSimilarity, refused); ok {
-			return pair, true, nil
+		if pairs := possiblePairs(d.columnsDiff.deletes, d.columnsDiff.adds, columns, columnSimilarity, refused); len(pairs) > 0 {
+			return renameGroup{name: d.new.GetName(), pairs: pairs}, nil
 		}
 	}
-	return possibleRename{}, false, nil
+	return renameGroup{}, nil
 }
 
-// bestPair returns the most similar dropped and added object, and the first of equally similar ones.
-// A similarity of 0 means that a rename cannot turn one into the other. Its others are the pairs that are not
-// possible any more once this one is a rename.
-func bestPair[S schema.Object](
+// possiblePairs returns the dropped and added objects of which a rename can turn one into the other. The most
+// similar pair is the first; a similarity of 0 means that it cannot.
+func possiblePairs[S schema.Object](
 	dropped, added []S,
 	pairOf func(dropped, added S) possibleRename,
 	similarity func(dropped, added S) int,
 	refused refusedRenames,
-) (possibleRename, bool) {
-	similarityOf := func(d, a S) int {
-		if !refused.allows(pairOf(d, a)) {
-			return 0
-		}
-		return similarity(d, a)
-	}
-	var from, to S
-	best := 0
+) []possibleRename {
+	var pairs []possibleRename
+	similarities := make(map[possibleRename]int)
 	for _, d := range dropped {
 		for _, a := range added {
-			if s := similarityOf(d, a); s > best {
-				from, to, best = d, a, s
+			if pair := pairOf(d, a); similarity(d, a) > 0 && refused.allows(pair) {
+				pairs = append(pairs, pair)
+				similarities[pair] = similarity(d, a)
 			}
 		}
 	}
-	if best == 0 {
-		return possibleRename{}, false
-	}
-	pair := pairOf(from, to)
-	for _, d := range dropped {
-		for _, a := range added {
-			isOther := (d.GetName() == from.GetName()) != (a.GetName() == to.GetName())
-			if isOther && similarityOf(d, a) > 0 {
-				pair.others = append(pair.others, fmt.Sprintf("%s to %s", d.GetName(), a.GetName()))
-			}
-		}
-	}
-	return pair, true
+	slices.SortStableFunc(pairs, func(a, b possibleRename) int { return similarities[b] - similarities[a] })
+	return pairs
 }
 
 // tableSimilarity counts the columns with the same name, and those with the same type once more.
@@ -362,10 +371,9 @@ type targetColumn struct {
 	keepsDefault bool
 }
 
-// withTargetColumn returns the schema with the default of the renamed column as the target has it, and lets the
-// column be null where the target does. A default stays as it is when it needs something that the plan creates
-// later, or a sequence, whose next value is a stop of its own. The type is the target's when the change needs an
-// expression: another change keeps every value and is a part of the rest of the plan.
+// withTargetColumn returns the schema with the type and the default of the renamed column as the target has them,
+// and lets the column be null where the target does. A default stays as it is when it needs something that the plan
+// creates later, or a sequence, whose next value is a stop of its own.
 func withTargetColumn(renamed, target schema.Schema, r possibleRename) targetColumn {
 	result := targetColumn{schema: renamed}
 	if r.column == "" {
@@ -381,28 +389,25 @@ func withTargetColumn(renamed, target schema.Schema, r possibleRename) targetCol
 	}
 
 	result.changesValues = !preservesValues(*column, new)
-	if result.changesValues {
-		column.Type, column.Collation = new.Type, new.Collation
-		column.HasUserDefinedType, column.Size = new.HasUserDefinedType, new.Size
-	}
+	column.Type, column.Collation = new.Type, new.Collation
+	column.HasUserDefinedType, column.Size = new.HasUserDefinedType, new.Size
 
 	functions := buildSchemaObjByNameMap(renamed.Functions)
 	needsLater := slices.ContainsFunc(new.DefaultDependsOnFunctions, func(f schema.SchemaQualifiedName) bool {
 		_, exists := functions[f.GetName()]
 		return !exists
 	})
-	_, _, drawsNextValue := drawnSequence(new.Default, target.Sequences)
 	switch {
 	case column.Identity != nil:
 		result.keepsDefault = new.Default != ""
-	case needsLater || drawsNextValue || new.HasUserDefinedType:
+	case needsLater || !new.DefaultDrawsNothing || new.HasUserDefinedType:
 		result.keepsDefault = new.Default != column.Default
 		if result.changesValues {
 			// The old one is a value of the old type.
-			column.Default, column.DefaultDependsOnFunctions = "", nil
+			column.Default, column.DefaultDependsOnFunctions, column.DefaultDrawsNothing = "", nil, true
 		}
 	default:
-		column.Default, column.DefaultDependsOnFunctions = new.Default, new.DefaultDependsOnFunctions
+		column.Default, column.DefaultDependsOnFunctions, column.DefaultDrawsNothing = new.Default, new.DefaultDependsOnFunctions, true
 	}
 
 	isInPrimaryKey := slices.ContainsFunc(renamed.Indexes, func(i schema.Index) bool {

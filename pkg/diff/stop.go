@@ -7,6 +7,45 @@ import (
 	"github.com/postgres-migration-planner/pgmp/internal/schema"
 )
 
+// StoredDataEffect is KeepsStoredData or a *Stop.
+type StoredDataEffect interface{ isStoredDataEffect() }
+
+// KeepsStoredData is the claim that a statement loses, rewrites and reinterprets nothing that the rows hold, and
+// that no row comes to repeat a value because of it.
+type KeepsStoredData struct{}
+
+func (KeepsStoredData) isStoredDataEffect() {}
+
+func (*Stop) isStoredDataEffect() {}
+
+// keepsStoredData returns the statement with the claim of the generator that writes it.
+func keepsStoredData(stmt Statement) Statement {
+	stmt.StoredData = KeepsStoredData{}
+	return stmt
+}
+
+// judged returns the statement, or a stop in place of one about which nothing is said.
+func judged(stmt Statement) Statement {
+	if stmt.StoredData == nil {
+		return stopFor(unjudgedStatement{stmt})
+	}
+	return stmt
+}
+
+func allJudged(statements []Statement) []Statement {
+	var result []Statement
+	for _, stmt := range statements {
+		result = append(result, judged(stmt))
+	}
+	return result
+}
+
+// Stop returns the stop that the statement of a plan holds, and nil when the statement keeps the stored data.
+func (s Statement) Stop() *Stop {
+	stop, _ := judged(s).StoredData.(*Stop)
+	return stop
+}
+
 // Stop is a place in a plan where a step can lose or distort data, or has more than one meaning. The planner
 // does not take it: a person keeps one option.
 type Stop struct {
@@ -20,7 +59,8 @@ type Stop struct {
 type StopOption struct {
 	Name string `json:"name"`
 	// Comment says what the option loses, or what a person has to write in it.
-	Comment    string      `json:"comment"`
+	Comment string `json:"comment"`
+	// Statements make no claim about the stored data: whoever keeps the option decides about it.
 	Statements []Statement `json:"statements"`
 }
 
@@ -40,11 +80,16 @@ const (
 	optionKeepNextValue   = "keep-next-value"
 	optionStatedNextValue = "stated-next-value"
 	optionSetUnlogged     = "set-unlogged"
+	optionSetExpression   = "set-expression"
+	optionSetDefault      = "set-default"
+	optionUpdate          = "update"
+	optionRun             = "run"
 )
 
 // stopKind is a step that the planner never takes by itself. The types of this package that implement it are
-// all there are: ambiguousRename, droppedTable, droppedColumn, droppedSequence, droppedIdentity, changedType,
-// changedNextValue and unloggedRelation.
+// all there are: ambiguousRename, droppedTable, droppedColumn, droppedSequence, droppedIdentity, droppedExtension,
+// updatedExtension, changedType, changedExpression, changedNextValue, unprovenDefault, unloggedRelation and
+// unjudgedStatement.
 type stopKind interface {
 	object() string
 	// reason says why a person has to decide.
@@ -52,15 +97,15 @@ type stopKind interface {
 	options() []StopOption
 }
 
-// stopStatement is the statement of a plan that holds the stop. It fails when it is run.
-func stopStatement(kind stopKind) Statement {
+// stopStatement returns the statement of a plan that holds the stop. It fails when it is run.
+func stopFor(kind stopKind) Statement {
 	return Statement{
 		DDL: fmt.Sprintf("DO $pgmp$ BEGIN RAISE EXCEPTION USING MESSAGE = %s; END $pgmp$",
 			schema.EscapeLiteral(fmt.Sprintf("decide about %s: %s", kind.object(), kind.reason()))),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{{Type: MigrationHazardTypeNeedsDecision, Message: kind.reason()}},
-		Stop:        &Stop{Object: kind.object(), Options: kind.options()},
+		StoredData:  &Stop{Object: kind.object(), Options: kind.options()},
 	}
 }
 
@@ -69,11 +114,12 @@ func stopStatement(kind stopKind) Statement {
 func withOption(statements []Statement, index int) []Statement {
 	var chosen []Statement
 	for _, stmt := range statements {
-		if stmt.Stop == nil {
+		stop, ok := stmt.StoredData.(*Stop)
+		if !ok {
 			chosen = append(chosen, stmt)
 			continue
 		}
-		options := stmt.Stop.Options
+		options := stop.Options
 		for _, s := range withOption(options[min(index, len(options)-1)].Statements, index) {
 			if s.withFilledHole != "" {
 				s.DDL = s.withFilledHole
@@ -88,11 +134,11 @@ func withOption(statements []Statement, index int) []Statement {
 func firstOptions(statements []Statement) []Statement {
 	var first []Statement
 	for _, stmt := range statements {
-		if stmt.Stop == nil {
-			first = append(first, stmt)
+		if stop, ok := stmt.StoredData.(*Stop); ok {
+			first = append(first, stop.Options[0].Statements...)
 			continue
 		}
-		first = append(first, stmt.Stop.Options[0].Statements...)
+		first = append(first, stmt)
 	}
 	return first
 }
@@ -102,8 +148,8 @@ func firstOptions(statements []Statement) []Statement {
 func mostOptions(statements []Statement) int {
 	most := 1
 	for _, stmt := range statements {
-		if stmt.Stop != nil {
-			most = max(most, len(stmt.Stop.Options))
+		if stop, ok := stmt.StoredData.(*Stop); ok {
+			most = max(most, len(stop.Options))
 		}
 	}
 	return most
@@ -128,7 +174,9 @@ type ambiguousRename struct {
 	from, to string
 	// others are the pairs that could be a rename in place of this one.
 	others []string
-	rename []Statement
+	// canBeSwapped is whether another rename of the plan fits crosswise with this one.
+	canBeSwapped bool
+	rename       []Statement
 	// changesValues is whether the renamed column also gets a type that does not hold every value.
 	changesValues bool
 	// keepsDefault is whether the created column does not get the default of the target.
@@ -150,9 +198,8 @@ func (a ambiguousRename) options() []StopOption {
 	if a.changesValues {
 		comments = append(comments, "The type changes as well: write the expression that gives each row its new value. The values can change.")
 	}
-	if len(a.others) > 0 {
-		comments = append(comments, fmt.Sprintf("The plan has no option for the other pairs that could be a rename: %s.", strings.Join(a.others, ", ")))
-	}
+	others := a.aboutOthers()
+	comments = append(comments, others...)
 	if a.notPlanned != nil {
 		comments = append(comments, fmt.Sprintf("The plan has no option to drop and create it: %s", strings.ReplaceAll(a.notPlanned.Error(), "\n", " ")))
 		rename.Comment = strings.Join(comments, " ")
@@ -165,9 +212,22 @@ func (a ambiguousRename) options() []StopOption {
 	}
 	return []StopOption{rename, {
 		Name:       optionDropAndCreate,
-		Comment:    loss,
+		Comment:    strings.Join(append([]string{loss}, others...), " "),
 		Statements: a.dropAndCreate,
 	}}
+}
+
+// aboutOthers says what else the objects could have become. The pair is only the most similar one.
+func (a ambiguousRename) aboutOthers() []string {
+	if len(a.others) == 0 {
+		return nil
+	}
+	comments := []string{fmt.Sprintf("The plan has no option for the other pairs that could be a rename: %s.", strings.Join(a.others, ", "))}
+	if a.canBeSwapped {
+		comments = append(comments, "If one of those is the true one, keeping rename in both stops swaps the values, "+
+			"and no check of the schema sees it.")
+	}
+	return comments
 }
 
 type droppedTable struct {
@@ -222,6 +282,75 @@ func (d droppedIdentity) reason() string {
 }
 func (d droppedIdentity) options() []StopOption {
 	return []StopOption{{Name: optionDrop, Comment: "Loses the next value of the identity.", Statements: []Statement{d.drop}}}
+}
+
+// droppedExtension can have tables of its own, which the schema model does not hold.
+type droppedExtension struct {
+	extension schema.Extension
+	drop      Statement
+}
+
+func (d droppedExtension) object() string { return "extension " + d.extension.EscapedName }
+func (d droppedExtension) reason() string {
+	return "the tables that belong to the extension are dropped with it, with every row"
+}
+func (d droppedExtension) options() []StopOption {
+	return []StopOption{{Name: optionDrop, Comment: "Loses every row of the tables that belong to the extension.", Statements: []Statement{d.drop}}}
+}
+
+// updatedExtension runs a script that the planner does not read.
+type updatedExtension struct {
+	extension schema.Extension
+	update    Statement
+}
+
+func (u updatedExtension) object() string { return "extension " + u.extension.EscapedName }
+func (u updatedExtension) reason() string {
+	return "the update runs a script of the extension, which can change the rows of its tables and columns of its types"
+}
+func (u updatedExtension) options() []StopOption {
+	return []StopOption{{Name: optionUpdate, Comment: "Read what the versions in between change.", Statements: []Statement{u.update}}}
+}
+
+// changedExpression is a stored generated column whose values are computed again.
+type changedExpression struct {
+	table  schema.SchemaQualifiedName
+	column schema.Column
+	set    Statement
+}
+
+func (c changedExpression) object() string { return columnObject(c.table, c.column.Name) }
+func (c changedExpression) reason() string {
+	return "the new expression replaces the stored value of every row"
+}
+func (c changedExpression) options() []StopOption {
+	return []StopOption{{Name: optionSetExpression, Comment: "Loses the values that the old expression gave, in every row.", Statements: []Statement{c.set}}}
+}
+
+// unprovenDefault can draw from a sequence that the planner cannot name, so it has no next value to offer.
+type unprovenDefault struct {
+	table  schema.SchemaQualifiedName
+	column schema.Column
+	set    Statement
+}
+
+func (u unprovenDefault) object() string { return "default of " + columnObject(u.table, u.column.Name) }
+func (u unprovenDefault) reason() string {
+	return "the plan cannot tell whether the default draws from a sequence, so a new row could repeat a value that a row has"
+}
+func (u unprovenDefault) options() []StopOption {
+	return []StopOption{{Name: optionSetDefault, Comment: "Check first that it gives no value that a row has.", Statements: []Statement{u.set}}}
+}
+
+// unjudgedStatement is one whose author did not say what it does to the stored data.
+type unjudgedStatement struct{ statement Statement }
+
+func (u unjudgedStatement) object() string { return "statement " + u.statement.DDL }
+func (u unjudgedStatement) reason() string {
+	return "nothing says whether it changes what the rows hold"
+}
+func (u unjudgedStatement) options() []StopOption {
+	return []StopOption{{Name: optionRun, Comment: "Read what it does to the rows.", Statements: []Statement{u.statement}}}
 }
 
 // changedType is a column whose new type is not in the table of the changes that keep every value (see

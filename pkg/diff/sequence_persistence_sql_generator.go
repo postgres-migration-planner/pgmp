@@ -45,7 +45,7 @@ func sequencePersistencePartialGraph(diff schemaDiff) partialSQLGraph {
 
 	for _, seq := range diff.sequenceDiffs.adds {
 		if seq.IsIdentity && seq.Owner != nil && seq.IsUnlogged != tablesByName[seq.Owner.TableName.GetName()].IsUnlogged {
-			set(seq, sequencePersistenceStatement(seq), seq.Owner)
+			set(seq, keepsStoredData(sequencePersistenceStatement(seq)), seq.Owner)
 		}
 	}
 	for _, d := range diff.sequenceDiffs.alters {
@@ -65,7 +65,9 @@ func sequencePersistencePartialGraph(diff schemaDiff) partialSQLGraph {
 		if !isReached {
 			statement := sequencePersistenceStatement(d.new)
 			if !d.old.IsUnlogged && d.new.IsUnlogged {
-				statement = stopStatement(unloggedRelation{name: sequenceObject(d.new.SchemaQualifiedName), set: statement})
+				statement = stopFor(unloggedRelation{name: sequenceObject(d.new.SchemaQualifiedName), set: statement})
+			} else {
+				statement = keepsStoredData(statement)
 			}
 			set(d.new, statement, d.old.Owner, d.new.Owner)
 		}

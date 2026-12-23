@@ -24,10 +24,23 @@ Option — one way to go on, with every statement that depends on the choice.
 
 - The kinds of stop MUST be one closed set of types in the code
   (`pkg/diff/stop.go`).
+- The code that writes a statement MUST say what it does to the stored data: it
+  keeps it, or it is a stop (`Statement.StoredData`).
+- A statement about which nothing is said MUST be a stop.
+- A statement inserted with `--insert-statement` is decided by the person who writes
+  it, so it is not a stop.
+- What a materialized view holds MUST NOT count as stored data. Reason: its query
+  gives it again.
 - A dropped table or column MUST be a stop.
 - A dropped sequence or identity MUST be a stop.
   - A sequence that goes with its column or table is part of the stop of that
     one.
+- A dropped extension MUST be a stop. Reason: its own tables go with it, and the
+  schema model does not hold them.
+- An extension that changes its version MUST be a stop. Reason: the update runs a
+  script that the planner does not read.
+- A stored generated column whose expression changes MUST be a stop. Reason: every
+  row gets another value.
 - A change of type MUST be a stop unless the table
   `valuePreservingTypeChanges` (`pkg/diff/value_change.go`) has it.
   - A change of the type of a generated column is
@@ -35,6 +48,9 @@ Option — one way to go on, with every statement that depends on the choice.
     instead.
 - A column that exists and gets an identity, or a default that draws from
   another sequence, MUST be a stop.
+- A new default of a column that exists MUST be a stop unless every function that it
+  calls is known to draw from no sequence (`default_draws_nothing` in
+  `internal/queries/queries.sql`).
 - A sequence or an identity whose limits, start, increment or cycle change MUST
   be a stop.
 - A table or a sequence that becomes unlogged MUST be a stop.
@@ -53,10 +69,16 @@ Option — one way to go on, with every statement that depends on the choice.
 - A renamed table MUST be compared with the target again, so that a column that
   was renamed in it has a stop of its own.
 - Where several dropped objects fit several new ones, the plan has a stop for the
-  most similar pairs, and its comment MUST name the other pairs.
+  most similar pairs, and the comments of both its options MUST name the other
+  pairs.
+- Where two renames could be the two crosswise ones, the comments MUST say that
+  keeping both can swap the values.
 - A possible rename that does not reach the target MUST NOT be an option. The
   comment of `drop` MUST name it, give the reason (a view that still has the new
   name, for example) and say that the rename can be a change of its own.
+- A plan that fails with its possible renames MUST be made once more without any of
+  them. Reason: a dropped table takes along what no statement is planned for, such
+  as a rule, and a renamed one keeps it.
 - Where `drop-and-create` does not reach the target, the comment of `rename` MUST
   give the reason.
 
@@ -90,6 +112,12 @@ ALTER TABLE "public"."orders" DROP COLUMN "total";
 A stop is resolved by editing the printed plan: keep the statements of one option
 and remove the failing statement and the other options. The planner has no command
 that reads the edited plan.
+
+- A printed plan MUST be made and applied in one landing, with no other change of the
+  schema in between. Reason: the printed statements do not check that the database
+  still has the schema that they were made from.
+- Whoever applies it SHOULD compare the schema of the database with the target
+  before and after.
 
 `psql` goes on after a statement that fails. Run a printed plan with
 `ON_ERROR_STOP`, so that a stop which was left in it stops the rest.

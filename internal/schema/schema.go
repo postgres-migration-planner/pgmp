@@ -611,9 +611,18 @@ func (p ColumnPrivilege) GetName() string {
 type ColumnIdentityType string
 
 const (
-	ColumnIdentityTypeAlways    = "a"
-	ColumnIdentityTypeByDefault = "d"
+	ColumnIdentityTypeAlways    ColumnIdentityType = "a"
+	ColumnIdentityTypeByDefault ColumnIdentityType = "d"
 )
+
+func parseColumnIdentityType(attidentity string) (ColumnIdentityType, error) {
+	switch identityType := ColumnIdentityType(attidentity); identityType {
+	case ColumnIdentityTypeAlways, ColumnIdentityTypeByDefault:
+		return identityType, nil
+	default:
+		return "", fmt.Errorf("unknown identity type %q", attidentity)
+	}
+}
 
 type (
 	ColumnIdentity struct {
@@ -666,6 +675,9 @@ type (
 		// column's generation expression, calls. PostgreSQL refuses to drop such a function while
 		// the default or the generated column exists.
 		DefaultDependsOnFunctions []SchemaQualifiedName
+		// DefaultDrawsNothing is whether every function that the default calls is known to draw from no
+		// sequence. False means that nothing says so.
+		DefaultDrawsNothing bool
 	}
 )
 
@@ -2084,8 +2096,12 @@ func (s *schemaFetcher) buildTable(
 		var identity *ColumnIdentity
 		if len(column.IdentityType) > 0 && table.ParentTableName == "" {
 			// Exclude identity columns from table partitions because they are owned by the parent.
+			identityType, err := parseColumnIdentityType(column.IdentityType)
+			if err != nil {
+				return Table{}, fmt.Errorf("reading the identity of column %q: %w", column.ColumnName, err)
+			}
 			identity = &ColumnIdentity{
-				Type:       ColumnIdentityType(column.IdentityType),
+				Type:       identityType,
 				StartValue: column.StartValue.Int64,
 				Increment:  column.IncrementValue.Int64,
 				MaxValue:   column.MaxValue.Int64,
@@ -2116,6 +2132,7 @@ func (s *schemaFetcher) buildTable(
 
 			GenerationDependsOnColumns: generationDependsOnColumns,
 			DefaultDependsOnFunctions:  defaultDependsOnFunctions,
+			DefaultDrawsNothing:        column.DefaultDrawsNothing,
 		})
 	}
 

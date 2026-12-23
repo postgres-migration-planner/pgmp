@@ -383,6 +383,7 @@ var unmodelledObjectCases = []acceptanceTestCase{
 	},
 	{
 		name:         "Drop an extension with the privileges changed on its function",
+		keptOptions:  []string{"drop"},
 		oldSchemaDDL: []string{`CREATE EXTENSION btree_gist; REVOKE EXECUTE ON FUNCTION gbt_int4_compress(INTERNAL) FROM PUBLIC;`},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeHasUntrackableDependencies,

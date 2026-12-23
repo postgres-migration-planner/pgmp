@@ -1298,11 +1298,11 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 
 	var stmts []Statement
 
-	stmts = append(stmts, Statement{
+	stmts = append(stmts, keepsStoredData(Statement{
 		DDL:         createTableDDL(table),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	})
+	}))
 	stmts = append(stmts, ownerDDLForAdd(ownershipTarget("TABLE", table.SchemaQualifiedName), table.Owner)...)
 
 	// Emit COMMENT ON TABLE / COMMENT ON COLUMN immediately after CREATE TABLE so that
@@ -1405,7 +1405,7 @@ func (t *tableSQLVertexGenerator) Delete(table schema.Table) ([]Statement, error
 		// It will be dropped when the parent table is dropped
 		return nil, nil
 	}
-	return []Statement{stopStatement(droppedTable{table: table, drop: Statement{
+	return []Statement{stopFor(droppedTable{table: table, drop: Statement{
 		DDL:         fmt.Sprintf("DROP TABLE %s", table.GetFQEscapedName()),
 		Timeout:     statementTimeoutTableDrop,
 		LockTimeout: lockTimeoutDefault,
@@ -1447,25 +1447,27 @@ func (t *tableSQLVertexGenerator) Alter(diff tableDiff) ([]Statement, error) {
 	if optionsToSet, optionsToReset := diffTableOptions(diff.old.Options, diff.new.Options); len(optionsToSet) > 0 || len(optionsToReset) > 0 {
 		tableName := diff.new.SchemaQualifiedName
 		if len(optionsToSet) > 0 {
-			stmts = append(stmts, Statement{
+			stmts = append(stmts, keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("%s SET (%s)", alterTablePrefix(tableName), buildTableOptionsClause(optionsToSet)),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			})
+			}))
 		}
 		if len(optionsToReset) > 0 {
-			stmts = append(stmts, Statement{
+			stmts = append(stmts, keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("%s RESET (%s)", alterTablePrefix(tableName), strings.Join(optionsToReset, ", ")),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			})
+			}))
 		}
 	}
 
 	if diff.old.IsUnlogged != diff.new.IsUnlogged {
 		setPersistence := alterTablePersistenceStatement(diff.new.SchemaQualifiedName, diff.new.IsUnlogged)
 		if diff.new.IsUnlogged {
-			setPersistence = stopStatement(unloggedRelation{name: tableObject(diff.new.SchemaQualifiedName), set: setPersistence})
+			setPersistence = stopFor(unloggedRelation{name: tableObject(diff.new.SchemaQualifiedName), set: setPersistence})
+		} else {
+			setPersistence = keepsStoredData(setPersistence)
 		}
 		stmts = append(stmts, setPersistence)
 	}
@@ -1711,13 +1713,13 @@ func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, e
 
 		alterColumnPrefix := fmt.Sprintf("%s ALTER COLUMN %s", alterTablePrefix(diff.new.SchemaQualifiedName), schema.EscapeIdentifier(colDiff.new.Name))
 		if colDiff.new.IsNullable {
-			stmts = append(stmts, Statement{
+			stmts = append(stmts, keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("%s DROP NOT NULL", alterColumnPrefix),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			})
+			}))
 		} else {
-			stmts = append(stmts, Statement{
+			stmts = append(stmts, keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("%s SET NOT NULL", alterColumnPrefix),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
@@ -1728,7 +1730,7 @@ func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, e
 							"writes on the partition",
 					},
 				},
-			})
+			}))
 		}
 	}
 
@@ -1736,7 +1738,7 @@ func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, e
 }
 
 func alterReplicaIdentityStatement(table schema.SchemaQualifiedName, identity schema.ReplicaIdentity) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s REPLICA IDENTITY %s", alterTablePrefix(table), identity),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
@@ -1744,7 +1746,7 @@ func alterReplicaIdentityStatement(table schema.SchemaQualifiedName, identity sc
 			Type:    MigrationHazardTypeCorrectness,
 			Message: "Changing replica identity may change the behavior of processes dependent on logical replication",
 		}},
-	}
+	})
 }
 
 func (t *tableSQLVertexGenerator) GetSQLVertexId(table schema.Table, diffType diffType) sqlVertexId {
@@ -2029,11 +2031,11 @@ func addedColumnsInAddOrder(newTable schema.Table, addedColumns []schema.Column)
 }
 
 func (csg *columnSQLVertexGenerator) Add(column schema.Column) ([]Statement, error) {
-	stmt := Statement{
+	stmt := keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s ADD COLUMN %s", alterTablePrefix(csg.tableName), buildColumnDefinition(column)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}
+	})
 	if newColumnRequiresFullTableRewrite(column) {
 		stmt.Hazards = append(stmt.Hazards, migrationHazardNewColumnFullTableRewrite)
 	}
@@ -2057,7 +2059,7 @@ func newColumnRequiresFullTableRewrite(column schema.Column) bool {
 }
 
 func (csg *columnSQLVertexGenerator) Delete(column schema.Column) ([]Statement, error) {
-	return []Statement{stopStatement(droppedColumn{table: csg.tableName, column: column, drop: Statement{
+	return []Statement{stopFor(droppedColumn{table: csg.tableName, column: column, drop: Statement{
 		DDL:         fmt.Sprintf("%s DROP COLUMN %s", alterTablePrefix(csg.tableName), schema.EscapeIdentifier(column.Name)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
@@ -2093,11 +2095,11 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 	// Adding a "NOT NULL" constraint must come before updating a column to be an identity column, otherwise
 	// the add statement will fail because a column must be non-nullable to become an identity column.
 	if oldColumn.IsNullable != newColumn.IsNullable && !newColumn.IsNullable {
-		stmts = append(stmts, Statement{
+		stmts = append(stmts, keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("%s SET NOT NULL", alterColumnPrefix),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		})
+		}))
 	}
 
 	// Drop the default before type conversion. This will allow type conversions
@@ -2114,11 +2116,11 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 	// that, a default that changes goes first.
 	convertsDefault := !changesColumnType(oldColumn, newColumn) || preservesValues(oldColumn, newColumn) || oldColumn.Default == newColumn.Default
 	if len(oldColumn.Default) > 0 && (len(newColumn.Default) == 0 || !convertsDefault) {
-		stmts = append(stmts, Statement{
+		stmts = append(stmts, keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("%s DROP DEFAULT", alterColumnPrefix),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		})
+		}))
 	}
 
 	stmts = append(stmts, csg.buildUpdateIdentityStatements(oldColumn, newColumn)...)
@@ -2126,11 +2128,11 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 	// Removing a "NOT NULL" constraint must come after updating a column to no longer be an identity column, otherwise
 	// the "DROP NOT NULL" statement will fail because the column will still be an identity column.
 	if becomesNullable {
-		stmts = append(stmts, Statement{
+		stmts = append(stmts, keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("%s DROP NOT NULL", alterColumnPrefix),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		})
+		}))
 		stmts = append(stmts, setExpressionStmts...)
 	}
 
@@ -2141,8 +2143,10 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 		}
 		changeType := typeChangeStatement(csg.tableName, newColumn, fmt.Sprintf("%s::%s", schema.EscapeIdentifier(newColumn.Name), newColumn.Type))
 		changeType.Hazards = append(changeType.Hazards, hazards...)
-		if !preservesValues(oldColumn, newColumn) {
-			changeType = stopStatement(changedType{table: csg.tableName, old: oldColumn, new: newColumn, hazards: hazards})
+		if preservesValues(oldColumn, newColumn) {
+			changeType = keepsStoredData(changeType)
+		} else {
+			changeType = stopFor(changedType{table: csg.tableName, old: oldColumn, new: newColumn, hazards: hazards})
 		}
 		stmts = append(stmts,
 			[]Statement{
@@ -2157,15 +2161,7 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 	if oldColumn.Default != newColumn.Default && len(newColumn.Default) > 0 {
 		// Set the default after the type conversion. This will allow type conversions
 		// between incompatible types if the previous column has no default and the new column has a default
-		setDefault := Statement{
-			DDL:         setDefaultDDL(csg.tableName, newColumn),
-			Timeout:     statementTimeoutDefault,
-			LockTimeout: lockTimeoutDefault,
-		}
-		if startsDrawingNextValue(oldColumn, newColumn, csg.targetSequences) {
-			setDefault = stopStatement(nextValueOfDefault(csg.tableName, newColumn, csg.targetSequences))
-		}
-		stmts = append(stmts, setDefault)
+		stmts = append(stmts, setDefaultStatement(csg.tableName, oldColumn, newColumn, csg.targetSequences))
 	}
 
 	stmts = append(stmts, commentDDLForAlter(commentTargetColumn(csg.tableName, newColumn.Name), oldColumn.Description, newColumn.Description)...)
@@ -2174,7 +2170,7 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 }
 
 func (csg *columnSQLVertexGenerator) analyzeStatement(column schema.Column) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("ANALYZE %s (%s)", csg.tableName.GetFQEscapedName(), schema.EscapeIdentifier(column.Name)),
 		Timeout:     statementTimeoutAnalyzeColumn,
 		LockTimeout: lockTimeoutDefault,
@@ -2186,7 +2182,7 @@ func (csg *columnSQLVertexGenerator) analyzeStatement(column schema.Column) Stat
 					"the table, but it could affect performance when executing queries.",
 			},
 		},
-	}
+	})
 }
 
 // refuseUnplannedChange fails the plan when a column changes in a way Alter has no statement for, so
@@ -2208,6 +2204,7 @@ func (csg *columnSQLVertexGenerator) refuseUnplannedChange(old, new schema.Colum
 	// These follow from the properties above, or from how the rows are stored.
 	oldCopy.GenerationDependsOnColumns = new.GenerationDependsOnColumns
 	oldCopy.DefaultDependsOnFunctions = new.DefaultDependsOnFunctions
+	oldCopy.DefaultDrawsNothing = new.DefaultDrawsNothing
 	oldCopy.HasMissingValOptimization = new.HasMissingValOptimization
 	oldCopy.HasUserDefinedType = new.HasUserDefinedType
 	oldCopy.Size = new.Size
@@ -2266,7 +2263,7 @@ func (csg *columnSQLVertexGenerator) buildUpdateIdentityStatements(old, new sche
 	// Drop the old identity
 	if new.Identity == nil {
 		// ALTER [ COLUMN ] column_name DROP IDENTITY [ IF EXISTS ]
-		return []Statement{stopStatement(droppedIdentity{table: csg.tableName, column: old, drop: Statement{
+		return []Statement{stopFor(droppedIdentity{table: csg.tableName, column: old, drop: Statement{
 			DDL:         fmt.Sprintf("%s DROP IDENTITY", csg.alterColumnPrefix(old)),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
@@ -2276,17 +2273,17 @@ func (csg *columnSQLVertexGenerator) buildUpdateIdentityStatements(old, new sche
 	// Add the new identity
 	if old.Identity == nil {
 		// ALTER [ COLUMN ] column_name ADD GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY [ ( sequence_options ) ]
-		return []Statement{stopStatement(nextValueOfIdentity(csg.tableName, old, new))}
+		return []Statement{stopFor(nextValueOfIdentity(csg.tableName, old, new))}
 	}
 
 	if changesNextValues(*old.Identity, *new.Identity) {
-		return []Statement{stopStatement(nextValueOfIdentity(csg.tableName, old, new))}
+		return []Statement{stopFor(nextValueOfIdentity(csg.tableName, old, new))}
 	}
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:         alterIdentityDDL(csg.tableName, old, new),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}
+	})}
 }
 
 func addIdentityDDL(table schema.SchemaQualifiedName, new schema.Column) string {
@@ -2403,11 +2400,11 @@ func (rsg *renameConflictingIndexSQLVertexGenerator) Add(index schema.Index) ([]
 
 	rsg.indexRenamesByOldName[index.GetName()] = newName
 
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("ALTER INDEX %s RENAME TO %s", index.GetSchemaQualifiedName().GetFQEscapedName(), schema.EscapeIdentifier(newName)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}, nil
+	})}, nil
 }
 
 func (rsg *renameConflictingIndexSQLVertexGenerator) generateNonConflictingName(index schema.Index) (string, error) {
@@ -2568,11 +2565,11 @@ func (isg *indexSQLVertexGenerator) addIdxStmtsWithHazards(index schema.Index) (
 		// If the table is the base table of a partitioned table, the constraint should "ONLY" be added to the base
 		//table. We can then concurrently build all of the partitioned indexes and attach them.
 		// Without "ONLY", all the partitioned indexes will be automatically built
-		stmts := []Statement{{
+		stmts := []Statement{keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("ALTER TABLE ONLY %s ADD CONSTRAINT %s %s", index.OwningRelName.GetFQEscapedName(), index.Constraint.EscapedConstraintName, index.Constraint.ConstraintDef),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		}}
+		})}
 		stmts = append(stmts, commentDDLForAdd(commentTargetConstraint(index.Constraint.EscapedConstraintName, index.OwningRelName), index.Constraint.Description)...)
 		stmts = append(stmts, commentDDLForAdd(commentTargetIndex(index.GetSchemaQualifiedName()), index.Description)...)
 		return stmts, nil
@@ -2611,7 +2608,7 @@ func (isg *indexSQLVertexGenerator) addIdxStmtsWithHazards(index schema.Index) (
 // schema.IndexConstraint.CreatesItsIndex). PostgreSQL has no online way to do that: the constraint can
 // be neither attached to an index built before nor added NOT VALID.
 func addConstraintWithItsIndexStatements(index schema.Index) []Statement {
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s %s", addConstraintPrefix(index.OwningRelName, index.Constraint.EscapedConstraintName), index.Constraint.ConstraintDef),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
@@ -2621,7 +2618,7 @@ func addConstraintWithItsIndexStatements(index schema.Index) []Statement {
 				"every row is checked. The duration scales with the size of your data, and PostgreSQL has no " +
 				"online way to add such a constraint.",
 		}},
-	}}
+	})}
 	stmts = append(stmts, commentDDLForAdd(commentTargetConstraint(index.Constraint.EscapedConstraintName, index.OwningRelName), index.Constraint.Description)...)
 	return append(stmts, commentDDLForAdd(commentTargetIndex(index.GetSchemaQualifiedName()), index.Description)...)
 }
@@ -2634,18 +2631,18 @@ func (isg *indexSQLVertexGenerator) buildCreateIndexStatement(index schema.Index
 			// Exclude the lock hazard for this reason.
 			hazards = nil
 		}
-		return Statement{
+		return keepsStoredData(Statement{
 			DDL:         string(index.GetIndexDefStmt),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
 			Hazards:     hazards,
-		}, nil
+		}), nil
 	}
 	concurrentCreateIdxStmt, err := index.GetIndexDefStmt.ToCreateIndexConcurrently()
 	if err != nil {
 		return Statement{}, fmt.Errorf("modifying index def statement to concurrently: %w", err)
 	}
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         concurrentCreateIdxStmt,
 		LockTimeout: lockTimeoutDefault,
 		Timeout:     statementTimeoutConcurrentIndexBuild,
@@ -2655,7 +2652,7 @@ func (isg *indexSQLVertexGenerator) buildCreateIndexStatement(index schema.Index
 				"Concurrent index builds require a non-trivial amount of CPU, potentially affecting database performance. " +
 				"They also can take a while but do not lock out writes.",
 		}},
-	}, nil
+	}), nil
 }
 
 func (isg *indexSQLVertexGenerator) Delete(index schema.Index) ([]Statement, error) {
@@ -2702,7 +2699,7 @@ func (isg *indexSQLVertexGenerator) dropStatements(index schema.Index) ([]Statem
 		// Dropping the constraint will automatically drop the index. There is no way to drop
 		// the constraint without dropping the index
 		return []Statement{
-			{
+			keepsStoredData(Statement{
 				DDL: dropConstraintDDL(index.OwningRelName, escapedConstraintName),
 
 				Timeout:     statementTimeoutDefault,
@@ -2711,7 +2708,7 @@ func (isg *indexSQLVertexGenerator) dropStatements(index schema.Index) ([]Statem
 					migrationHazardIndexDroppedAcquiresLock,
 					migrationHazardIndexDroppedQueryPerf,
 				},
-			},
+			}),
 		}, nil
 	}
 
@@ -2728,20 +2725,20 @@ func (isg *indexSQLVertexGenerator) dropStatements(index schema.Index) ([]Statem
 
 	if isOnPartitionedTable || isg.planOptions.noConcurrentIndexOps {
 		// Currently, postgres has no good way of dropping an index partition concurrently.
-		return []Statement{{
+		return []Statement{keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("DROP INDEX %s", indexToDrop.GetSchemaQualifiedName().GetFQEscapedName()),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
 			Hazards:     []MigrationHazard{migrationHazardIndexDroppedAcquiresLock, migrationHazardIndexDroppedQueryPerf},
-		}}, nil
+		})}, nil
 	}
 
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("DROP INDEX CONCURRENTLY %s", indexToDrop.GetSchemaQualifiedName().GetFQEscapedName()),
 		Timeout:     statementTimeoutConcurrentIndexDrop,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{migrationHazardIndexDroppedQueryPerf},
-	}}, nil
+	})}, nil
 }
 
 func (isg *indexSQLVertexGenerator) Alter(diff indexDiff) ([]Statement, error) {
@@ -2822,14 +2819,14 @@ func (isg *indexSQLVertexGenerator) addIndexConstraint(index schema.Index) (Stat
 	if err != nil {
 		return Statement{}, fmt.Errorf("getting constraint type as SQL: %w", err)
 	}
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL: fmt.Sprintf("%s %s USING INDEX %s",
 			addConstraintPrefix(index.OwningRelName, index.Constraint.EscapedConstraintName),
 			sqlConstraintType,
 			index.GetSchemaQualifiedName().EscapedName),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}, nil
+	}), nil
 }
 
 func constraintTypeAsSQL(constraintType schema.IndexConstraintType) (string, error) {
@@ -2844,11 +2841,11 @@ func constraintTypeAsSQL(constraintType schema.IndexConstraintType) (string, err
 }
 
 func buildAttachIndex(index schema.Index) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("ALTER INDEX %s ATTACH PARTITION %s", index.ParentIdx.GetFQEscapedName(), index.GetSchemaQualifiedName().GetFQEscapedName()),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}
+	})
 }
 
 func (*indexSQLVertexGenerator) GetSQLVertexId(index schema.Index, diffType diffType) sqlVertexId {
@@ -3015,12 +3012,12 @@ func (csg *checkConstraintSQLVertexGenerator) createCheckConstraintStatement(con
 		})
 	}
 
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         sb.String(),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     hazards,
-	}
+	})
 }
 
 func (csg *checkConstraintSQLVertexGenerator) Delete(con schema.CheckConstraint) ([]Statement, error) {
@@ -3028,11 +3025,11 @@ func (csg *checkConstraintSQLVertexGenerator) Delete(con schema.CheckConstraint)
 }
 
 func dropCheckConstraintStatement(table schema.SchemaQualifiedName, con schema.CheckConstraint) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         dropConstraintDDL(table, schema.EscapeIdentifier(con.Name)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}
+	})
 }
 
 func (csg *checkConstraintSQLVertexGenerator) Alter(diff checkConstraintDiff) ([]Statement, error) {
@@ -3187,11 +3184,11 @@ func (*attachPartitionSQLVertexGenerator) Add(table schema.Table) ([]Statement, 
 		return nil, nil
 	}
 
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s ATTACH PARTITION %s %s", alterTablePrefix(*table.ParentTable), table.GetFQEscapedName(), table.ForValues),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}, nil
+	})}, nil
 }
 
 func (*attachPartitionSQLVertexGenerator) Alter(_ tableDiff) ([]Statement, error) {
@@ -3323,12 +3320,12 @@ func (f *foreignKeyConstraintSQLVertexGenerator) Add(con schema.ForeignKeyConstr
 				"Instead, consider adding the constraint as NOT VALID and validating it later.",
 		})
 	}
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s %s", addConstraintPrefix(con.OwningTable, con.EscapedName), con.ConstraintDef),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     hazards,
-	}}
+	})}
 	stmts = append(stmts, commentDDLForAdd(commentTargetConstraint(con.EscapedName, con.OwningTable), con.Description)...)
 	return stmts, nil
 }
@@ -3337,11 +3334,11 @@ func (f *foreignKeyConstraintSQLVertexGenerator) addAsInvalidThenValidateStateme
 	// If adding a valid constraint, we will first add the constraint as not valid then validate it in order to
 	// circumvent requiring a SHARE_ROW_EXCLUSIVE lock on the tables.
 	stmts := []Statement{
-		{
+		keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("%s %s NOT VALID", addConstraintPrefix(con.OwningTable, con.EscapedName), con.ConstraintDef),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		},
+		}),
 		validateConstraintStatement(con.OwningTable, con.EscapedName),
 	}
 	stmts = append(stmts, commentDDLForAdd(commentTargetConstraint(con.EscapedName, con.OwningTable), con.Description)...)
@@ -3352,11 +3349,11 @@ func (f *foreignKeyConstraintSQLVertexGenerator) Delete(con schema.ForeignKeyCon
 	// Always generate a drop statement even if the owning table is being deleted. This simplifies the logic a bit because
 	// if the owning table has a circular FK dependency with another table being dropped, we will need to explicitly drop
 	// one of the FK's first
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:         dropConstraintDDL(con.OwningTable, con.EscapedName),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}, nil
+	})}, nil
 }
 
 func (f *foreignKeyConstraintSQLVertexGenerator) Alter(diff foreignKeyConstraintDiff) ([]Statement, error) {
@@ -3474,7 +3471,7 @@ func (s *sequenceSQLVertexGenerator) Delete(seq schema.Sequence) ([]Statement, e
 	} else if seq.Owner == nil {
 		hazards = append(hazards, migrationHazardSequenceCannotTrackDependencies)
 	}
-	return []Statement{stopStatement(droppedSequence{sequence: seq, drop: Statement{
+	return []Statement{stopFor(droppedSequence{sequence: seq, drop: Statement{
 		DDL:         fmt.Sprintf("DROP SEQUENCE %s", seq.GetFQEscapedName()),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
@@ -3512,13 +3509,13 @@ func (s *sequenceSQLVertexGenerator) Alter(diff sequenceDiff) ([]Statement, erro
 		diff.old.StartValue != diff.new.StartValue ||
 		diff.old.CacheSize != diff.new.CacheSize ||
 		diff.old.Cycle != diff.new.Cycle {
-		alterSequence := Statement{
+		alterSequence := keepsStoredData(Statement{
 			DDL:         alterSequenceDDL(diff.new),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		}
+		})
 		if changesNextValuesOfSequence(diff.old, diff.new) {
-			alterSequence = stopStatement(nextValueOfSequence(diff.old, diff.new, s.oldTablesByName))
+			alterSequence = stopFor(nextValueOfSequence(diff.old, diff.new, s.oldTablesByName))
 		}
 		stmts = append(stmts, alterSequence)
 
@@ -3581,12 +3578,12 @@ func createSequenceStatement(seq schema.Sequence) Statement {
 	if seq.Owner == nil {
 		hazards = append(hazards, migrationHazardSequenceCannotTrackDependencies)
 	}
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         sequenceDDL(action, seq) + "\n",
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     hazards,
-	}
+	})
 }
 
 func alterSequenceDDL(seq schema.Sequence) string {
@@ -3704,11 +3701,11 @@ func (s sequenceOwnershipSQLVertexGenerator) buildAlterOwnershipStmt(new schema.
 		newOwner = schema.FQEscapedColumnName(new.Owner.TableName, new.Owner.ColumnName)
 	}
 
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("ALTER SEQUENCE %s OWNED BY %s", new.GetFQEscapedName(), newOwner),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}
+	})
 }
 
 func (s sequenceOwnershipSQLVertexGenerator) GetSQLVertexId(seq schema.Sequence, diffType diffType) sqlVertexId {
@@ -3759,51 +3756,42 @@ func (e *extensionSQLGenerator) Add(extension schema.Extension) ([]Statement, er
 		s += fmt.Sprintf(" VERSION %s", schema.EscapeIdentifier(extension.Version))
 	}
 
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         s,
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     nil,
-	}}
+	})}
 	stmts = append(stmts, commentDDLForAdd(commentTargetExtension(extension), extension.Description)...)
 	return stmts, nil
 }
 
 func (e *extensionSQLGenerator) Delete(extension schema.Extension) ([]Statement, error) {
-	return []Statement{{
+	return []Statement{stopFor(droppedExtension{extension: extension, drop: Statement{
 		DDL:         fmt.Sprintf("DROP EXTENSION %s", extension.EscapedName),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{migrationHazardExtensionDroppedCannotTrackDependencies},
-	}}, nil
+	}})}, nil
 }
 
 func (e *extensionSQLGenerator) Alter(diff extensionDiff) ([]Statement, error) {
 	var statements []Statement
 	statements = append(statements, commentDDLForAlter(commentTargetExtension(diff.new), diff.old.Description, diff.new.Description)...)
 	if diff.new.Version != diff.old.Version {
-		if len(diff.new.Version) == 0 {
-			// This is an implicit upgrade to the latest extension version.
-			statements = append(statements, Statement{
-				DDL:         fmt.Sprintf("ALTER EXTENSION %s UPDATE", diff.new.EscapedName),
-				Timeout:     statementTimeoutDefault,
-				LockTimeout: lockTimeoutDefault,
-				Hazards:     []MigrationHazard{migrationHazardExtensionAlteredVersionUpgraded},
-			})
-		} else {
+		// Without a version this is an implicit upgrade to the latest one.
+		ddl := fmt.Sprintf("ALTER EXTENSION %s UPDATE", diff.new.EscapedName)
+		if len(diff.new.Version) > 0 {
 			// We optimistically assume an update path from the old to new version exists. When we
 			// validate the plan later, any issues will be caught and an error will be thrown.
-			statements = append(statements, Statement{
-				DDL: fmt.Sprintf(
-					"ALTER EXTENSION %s UPDATE TO %s",
-					diff.new.EscapedName,
-					schema.EscapeIdentifier(diff.new.Version),
-				),
-				Timeout:     statementTimeoutDefault,
-				LockTimeout: lockTimeoutDefault,
-				Hazards:     []MigrationHazard{migrationHazardExtensionAlteredVersionUpgraded},
-			})
+			ddl += " TO " + schema.EscapeIdentifier(diff.new.Version)
 		}
+		statements = append(statements, stopFor(updatedExtension{extension: diff.new, update: Statement{
+			DDL:         ddl,
+			Timeout:     statementTimeoutDefault,
+			LockTimeout: lockTimeoutDefault,
+			Hazards:     []MigrationHazard{migrationHazardExtensionAlteredVersionUpgraded},
+		}}))
 	}
 	return statements, nil
 }
@@ -3826,11 +3814,11 @@ func dropConstraintDDL(table schema.SchemaQualifiedName, escapedConstraintName s
 }
 
 func validateConstraintStatement(owningTable schema.SchemaQualifiedName, escapedConstraintName string) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s VALIDATE CONSTRAINT %s", alterTablePrefix(owningTable), escapedConstraintName),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}
+	})
 }
 
 func alterTablePrefix(table schema.SchemaQualifiedName) string {

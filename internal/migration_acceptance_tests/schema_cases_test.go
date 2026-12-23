@@ -196,7 +196,7 @@ var schemaAcceptanceTests = []acceptanceTestCase{
 	},
 	{
 		name:        "Add/drop all objects",
-		keptOptions: []string{"drop", "drop"},
+		keptOptions: []string{"drop", "drop", "drop"},
 		roles:       []string{"role_1"},
 		oldSchemaDDL: []string{
 			`

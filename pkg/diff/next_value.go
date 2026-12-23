@@ -18,7 +18,8 @@ import (
 const identifierPattern = `("(?:[^"]|"")+"|[\pL_][\pL\pN_$]*)`
 
 var (
-	nextValueCall = regexp.MustCompile(`nextval\('(?:` + identifierPattern + `\.)?` + identifierPattern + `'::regclass\)`)
+	// PostgreSQL prints the argument with a cast of its own when it was written as text.
+	nextValueCall = regexp.MustCompile(`nextval\(\(?'(?:` + identifierPattern + `\.)?` + identifierPattern + `'(?:::text\))?::regclass\)`)
 	// numberColumnTypes compare as numbers. Any other type that a default from a sequence fits is cast.
 	numberColumnTypes = append([]string{"numeric"}, integerTypes...)
 )
@@ -27,10 +28,11 @@ var (
 func drawnSequence(columnDefault string, sequences []schema.Sequence) (sequence schema.Sequence, isWholeDefault, ok bool) {
 	// PostgreSQL doubles the quotes of a name inside the literal.
 	columnDefault = strings.ReplaceAll(columnDefault, "''", "'")
-	match := nextValueCall.FindStringSubmatch(columnDefault)
-	if match == nil {
+	matches := nextValueCall.FindAllStringSubmatch(columnDefault, 2)
+	if len(matches) != 1 {
 		return schema.Sequence{}, false, false
 	}
+	match := matches[0]
 	// PostgreSQL leaves out the schema when the search path finds the sequence without it.
 	schemaName, name := match[1], match[2]
 	i := slices.IndexFunc(sequences, func(s schema.Sequence) bool {
@@ -41,6 +43,22 @@ func drawnSequence(columnDefault string, sequences []schema.Sequence) (sequence 
 		return schema.Sequence{}, false, false
 	}
 	return sequences[i], match[0] == columnDefault, true
+}
+
+// setDefaultStatement gives a column that exists another default.
+func setDefaultStatement(table schema.SchemaQualifiedName, old, new schema.Column, targetSequences []schema.Sequence) Statement {
+	set := Statement{DDL: setDefaultDDL(table, new), Timeout: statementTimeoutDefault, LockTimeout: lockTimeoutDefault}
+	_, _, drawsFromKnown := drawnSequence(new.Default, targetSequences)
+	switch {
+	case new.DefaultDrawsNothing:
+		return keepsStoredData(set)
+	case !drawsFromKnown || len(new.DefaultDependsOnFunctions) > 0:
+		return stopFor(unprovenDefault{table: table, column: new, set: set})
+	case startsDrawingNextValue(old, new, targetSequences):
+		return stopFor(nextValueOfDefault(table, new, targetSequences))
+	default:
+		return keepsStoredData(set)
+	}
 }
 
 // startsDrawingNextValue reports whether a column that exists gets a default that draws from a sequence that

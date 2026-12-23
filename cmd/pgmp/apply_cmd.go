@@ -113,8 +113,8 @@ func failIfHazardsNotAllowed(plan diff.Plan, allowedHazardsTypesStrs []string) e
 	}
 	var disallowedHazardMsgs, stops []string
 	for i, stmt := range plan.Statements {
-		if stmt.Stop != nil {
-			stops = append(stops, fmt.Sprintf("- Statement %d: %s: %s", getDisplayableStmtIdx(i), stmt.Stop.Object, hazardMessages(stmt)))
+		if stmt.Stop() != nil {
+			stops = append(stops, fmt.Sprintf("- Statement %d: %s: %s", getDisplayableStmtIdx(i), stmt.Stop().Object, hazardMessages(stmt)))
 			continue
 		}
 		var disallowedTypes []diff.MigrationHazardType

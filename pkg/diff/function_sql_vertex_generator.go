@@ -48,13 +48,13 @@ func (f *functionSQLVertexGenerator) addStatements(function schema.Function, wit
 				"created/altered before this statement.",
 		})
 	}
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         function.FunctionDef,
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     hazards,
 		routine:     &function.SchemaQualifiedName,
-	}}
+	})}
 	stmts = append(stmts, ownerDDLForAdd(ownershipTarget("FUNCTION", function.SchemaQualifiedName), function.Owner)...)
 	stmts = append(stmts, commentDDLForAdd(commentTargetFunction(function.SchemaQualifiedName), function.Description)...)
 	if !withPrivileges {
@@ -80,12 +80,12 @@ func (f *functionSQLVertexGenerator) Delete(function schema.Function) ([]Stateme
 				"are dropped after this statement.",
 		})
 	}
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("DROP FUNCTION %s", function.GetFQEscapedName()),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     hazards,
-	}}, nil
+	})}, nil
 }
 
 func (f *functionSQLVertexGenerator) Alter(diff functionDiff) ([]Statement, error) {

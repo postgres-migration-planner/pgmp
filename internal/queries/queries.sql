@@ -323,6 +323,27 @@ SELECT
     -- silently drops the column; later versions record them on its
     -- pg_attrdef row and refuse the drop, as every version does for a
     -- default. Both are read.
+    -- A function of PostgreSQL that is not volatile draws from no sequence, and
+    -- neither do the volatile ones named here. The stored expression names
+    -- every function that it calls, also the one behind an operator or a cast.
+    NOT EXISTS (
+        SELECT 1
+        FROM
+            REGEXP_MATCHES(
+                d.adbin::TEXT, ':(?:funcid|opfuncid) (\d+)', 'g'
+            ) AS function_call (oids)
+        INNER JOIN pg_catalog.pg_proc AS called_proc
+            ON called_proc.oid = function_call.oids[1]::OID
+        WHERE
+            called_proc.pronamespace != 'pg_catalog'::REGNAMESPACE
+            OR (
+                called_proc.provolatile = 'v'
+                AND called_proc.proname NOT IN (
+                    'clock_timestamp', 'gen_random_uuid', 'random',
+                    'timeofday', 'uuidv4', 'uuidv7'
+                )
+            )
+    ) AS default_draws_nothing,
     ARRAY(
         SELECT ref_attr.attname::TEXT
         FROM pg_catalog.pg_attribute AS ref_attr

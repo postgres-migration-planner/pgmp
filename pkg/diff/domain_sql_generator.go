@@ -40,11 +40,11 @@ func (d *domainSQLVertexGenerator) Add(domain schema.Domain) (partialSQLGraph, e
 	deps = append(deps, d.dependsOnDepsForAddAlter(domain)...)
 	deps = append(deps, d.consumerDepsForAddAlter(domain)...)
 
-	statements := append([]Statement{{
+	statements := append([]Statement{keepsStoredData(Statement{
 		DDL:         buildCreateDomainDDL(domain),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}, commentDDLForAdd(commentTargetDomain(domain.SchemaQualifiedName), domain.Description)...)
+	})}, commentDDLForAdd(commentTargetDomain(domain.SchemaQualifiedName), domain.Description)...)
 	statements = append(statements, ownerDDLForAdd(ownershipTarget("DOMAIN", domain.SchemaQualifiedName), domain.Owner)...)
 	privilegeStmts, err := newStartingPrivileges(d.oldSchema, d.newSchema).statementsToReach(domain.Privileges, newTypePrivilegeSQLVertexGenerator(domain.SchemaQualifiedName, "DOMAIN"),
 		createdObject{objectType: "TYPES", schemaName: domain.SchemaName, owner: domain.Owner})
@@ -83,12 +83,12 @@ func (d *domainSQLVertexGenerator) Delete(domain schema.Domain) (partialSQLGraph
 		vertices: []sqlVertex{{
 			id:       deleteVertexId,
 			priority: sqlPriorityDropsLast,
-			statements: []Statement{{
+			statements: []Statement{keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("DROP DOMAIN %s", domain.GetFQEscapedName()),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
 				Hazards:     hazards,
-			}},
+			})},
 		}},
 		dependencies: deps,
 	}, nil
@@ -147,32 +147,32 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 		if newConstraint, ok := newConstraintsByName[oldConstraint.Name]; ok && newConstraint.Def == oldConstraint.Def {
 			continue
 		}
-		statements = append(statements, Statement{
+		statements = append(statements, keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("%s DROP CONSTRAINT %s", alterPrefix, schema.EscapeIdentifier(oldConstraint.Name)),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		})
+		}))
 	}
 
 	if old.Default != new.Default {
 		if new.Default == "" {
-			statements = append(statements, Statement{
+			statements = append(statements, keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("%s DROP DEFAULT", alterPrefix),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			})
+			}))
 		} else {
-			statements = append(statements, Statement{
+			statements = append(statements, keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("%s SET DEFAULT %s", alterPrefix, new.Default),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			})
+			}))
 		}
 	}
 
 	if old.IsNotNull != new.IsNotNull {
 		if new.IsNotNull {
-			statements = append(statements, Statement{
+			statements = append(statements, keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("%s SET NOT NULL", alterPrefix),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
@@ -181,13 +181,13 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 					Message: "Marking a domain as not null requires a full scan of every table with a column of " +
 						"that domain, which will lock out writes on those tables",
 				}},
-			})
+			}))
 		} else {
-			statements = append(statements, Statement{
+			statements = append(statements, keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("%s DROP NOT NULL", alterPrefix),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			})
+			}))
 		}
 	}
 
@@ -196,7 +196,7 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 		if oldConstraint, ok := oldConstraintsByName[newConstraint.Name]; ok && oldConstraint.Def == newConstraint.Def {
 			continue
 		}
-		statements = append(statements, Statement{
+		statements = append(statements, keepsStoredData(Statement{
 			DDL: fmt.Sprintf("%s ADD CONSTRAINT %s %s", alterPrefix,
 				schema.EscapeIdentifier(newConstraint.Name), newConstraint.Def),
 			Timeout:     statementTimeoutDefault,
@@ -206,7 +206,7 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 				Message: "Adding a constraint to a domain requires a full scan of every table with a column of " +
 					"that domain, which will lock out writes on those tables",
 			}},
-		})
+		}))
 	}
 
 	// Assert the diff is fully resolved: copy over everything the statements above handle and

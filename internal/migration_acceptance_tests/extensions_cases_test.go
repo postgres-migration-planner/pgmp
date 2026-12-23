@@ -36,7 +36,8 @@ var extensionAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "drop one extension",
+		name:        "drop one extension",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -52,7 +53,8 @@ var extensionAcceptanceTestCases = []acceptanceTestCase{
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
 	},
 	{
-		name: "upgrade an extension implicitly and explicitly",
+		name:        "upgrade an extension implicitly and explicitly",
+		keptOptions: []string{"update", "update"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;

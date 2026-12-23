@@ -30,10 +30,10 @@ func ownershipTarget(kind string, name schema.SchemaQualifiedName) string {
 }
 
 func buildAlterOwnerStatement(kindAndTarget, owner string) Statement {
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("ALTER %s OWNER TO %s", kindAndTarget, schema.EscapeIdentifier(owner)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{migrationHazardOwnerChanged},
-	}
+	})
 }

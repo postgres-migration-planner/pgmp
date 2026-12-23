@@ -544,6 +544,8 @@ func applyPlanModifiers(
 				Type:    diff.MigrationHazardTypeIsUserGenerated,
 				Message: "This statement is user-generated",
 			}},
+			// The person who writes it for this plan has decided about it.
+			StoredData: diff.KeepsStoredData{},
 		})
 		if err != nil {
 			return diff.Plan{}, fmt.Errorf("inserting %+v: %w", is, err)
@@ -584,19 +586,24 @@ func planToPrettyS(plan diff.Plan) string {
 
 func statementToPrettyS(stmt diff.Statement) string {
 	sb := strings.Builder{}
-	if stmt.Stop != nil {
-		sb.WriteString(fmt.Sprintf("Decide about %s: %s", stmt.Stop.Object, hazardMessages(stmt)))
-		for _, option := range stmt.Stop.Options {
+	if stop := stmt.Stop(); stop != nil {
+		sb.WriteString(fmt.Sprintf("Decide about %s: %s", stop.Object, hazardMessages(stmt)))
+		for _, option := range stop.Options {
 			sb.WriteString(fmt.Sprintf("\n\tOption %s", option.Name))
 			if option.Comment != "" {
 				sb.WriteString(fmt.Sprintf("\n\t-- %s", option.Comment))
 			}
 			for _, s := range option.Statements {
-				sb.WriteString("\n\t" + strings.ReplaceAll(statementToPrettyS(s), "\n", "\n\t"))
+				sb.WriteString("\n\t" + strings.ReplaceAll(ddlToPrettyS(s), "\n", "\n\t"))
 			}
 		}
 		return sb.String()
 	}
+	return ddlToPrettyS(stmt)
+}
+
+func ddlToPrettyS(stmt diff.Statement) string {
+	sb := strings.Builder{}
 	sb.WriteString(fmt.Sprintf("%s;", stmt.DDL))
 	sb.WriteString(fmt.Sprintf("\n\t-- Statement Timeout: %s", stmt.Timeout))
 	if stmt.LockTimeout > 0 && stmt.LockTimeout < stmt.Timeout {
@@ -640,7 +647,7 @@ func planToSql(plan diff.Plan) string {
 	stops := 0
 	for i, stmt := range plan.Statements {
 		title := fmt.Sprintf("Statement %d", getDisplayableStmtIdx(i))
-		if stmt.Stop == nil {
+		if stmt.Stop() == nil {
 			parts = append(parts, statementToSql(title, stmt))
 			continue
 		}
@@ -668,11 +675,12 @@ func headerToSql(title string, stmt diff.Statement) string {
 // stopToSql writes the failing statement and then the options. The marks are for a program that reads the script;
 // every option is complete between its mark and the next.
 func stopToSql(number int, title string, stmt diff.Statement) string {
+	stop := stmt.Stop()
 	sb := strings.Builder{}
 	sb.WriteString(headerToSql(title, stmt))
-	sb.WriteString(fmt.Sprintf(stopMark, number, onOneLine(stmt.Stop.Object)))
+	sb.WriteString(fmt.Sprintf(stopMark, number, onOneLine(stop.Object)))
 	sb.WriteString(stmt.DDL + ";\n")
-	for _, option := range stmt.Stop.Options {
+	for _, option := range stop.Options {
 		sb.WriteString(fmt.Sprintf(optionMark, option.Name))
 		if option.Comment != "" {
 			sb.WriteString(fmt.Sprintf("-- %s\n", onOneLine(option.Comment)))
