@@ -63,6 +63,17 @@ func TestCloseLeavesNoFiles(t *testing.T) {
 	assert.Empty(t, left)
 }
 
+func TestAFailedStartLeavesNoFiles(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("TMPDIR", directory)
+	_, err := pgengine.StartEngineUsingPgDir(t.TempDir())
+	require.ErrorContains(t, err, "initdb")
+
+	left, err := os.ReadDir(directory)
+	require.NoError(t, err)
+	assert.Empty(t, left)
+}
+
 func assertDatabaseIsValid(t *testing.T, db *pgengine.DB, expectedName string) {
 	connPool, err := sql.Open("pgx", db.GetDSN())
 	require.NoError(t, err)

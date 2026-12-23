@@ -48,10 +48,14 @@ type Engine struct {
 	superuser string
 
 	// for cleanup purposes
-	process  *os.Process
-	dbPath   string
-	sockPath string
+	process *os.Process
+	// directory holds the data and the socket.
+	directory string
 }
+
+func dataPath(directory string) string { return path.Join(directory, "data") }
+
+func socketPath(directory string) string { return path.Join(directory, "socket") }
 
 const (
 	defaultPort      = 5432
@@ -79,40 +83,28 @@ func StartEngine() (*Engine, error) {
 }
 
 func StartEngineUsingPgDir(pgDir string) (_ *Engine, retErr error) {
-	dbPath, err := os.MkdirTemp("", "postgresql-")
+	// The path of a socket has a short limit, so the name is short.
+	directory, err := os.MkdirTemp("", "pg-")
 	if err != nil {
 		return nil, err
 	}
-
-	sockPath, err := os.MkdirTemp("", "pgsock-")
-	if err != nil {
-		return nil, err
-	}
-
-	if err := initDB(path.Join(pgDir, "initdb"), dbPath, defaultSuperuser); err != nil {
-		return nil, err
-	}
-
-	process, err := startServer(path.Join(pgDir, "postgres"), dbPath, sockPath, defaultServerConfiguration)
-	if err != nil {
-		// Cleanup temporary directories that were created
-		os.RemoveAll(dbPath)
-		os.RemoveAll(sockPath)
-		return nil, err
-	}
-
-	pgEngine := &Engine{
-		superuser: defaultSuperuser,
-
-		dbPath:   dbPath,
-		sockPath: sockPath,
-		process:  process,
-	}
+	pgEngine := &Engine{superuser: defaultSuperuser, directory: directory}
 	defer func() {
 		if retErr != nil {
 			pgEngine.Close()
 		}
 	}()
+
+	if err := os.Mkdir(socketPath(directory), 0o700); err != nil {
+		return nil, err
+	}
+	if err := initDB(path.Join(pgDir, "initdb"), dataPath(directory), defaultSuperuser); err != nil {
+		return nil, err
+	}
+	pgEngine.process, err = startServer(path.Join(pgDir, "postgres"), dataPath(directory), socketPath(directory), defaultServerConfiguration)
+	if err != nil {
+		return nil, err
+	}
 	if err := pgEngine.waitTillServingTraffic(defaultMaxConnAttemptsAtStartup, defaultWaitBetweenStartupConnAttempt); err != nil {
 		return nil, fmt.Errorf("waiting till server can serve traffic: %w", err)
 	}
@@ -194,7 +186,7 @@ func (e *Engine) testIfInstanceServingTraffic() error {
 func (e *Engine) GetPostgresDatabaseConnOpts() ConnectionOptions {
 	result := make(map[ConnectionOption]string)
 	result[ConnectionOptionDatabase] = "postgres"
-	result[ConnectionOptionHost] = e.sockPath
+	result[ConnectionOptionHost] = socketPath(e.directory)
 	result[ConnectionOptionUser] = e.superuser
 	result[ConnectionOptionPort] = strconv.Itoa(defaultPort)
 	result["sslmode"] = "disable"
@@ -208,10 +200,11 @@ func (e *Engine) GetPostgresDatabaseDSN() string {
 
 func (e *Engine) Close() error {
 	// Make best effort attempt to clean up everything
-	e.process.Signal(os.Interrupt)
-	e.process.Wait()
-	os.RemoveAll(e.dbPath)
-	os.RemoveAll(e.sockPath)
+	if e.process != nil {
+		e.process.Signal(os.Interrupt)
+		e.process.Wait()
+	}
+	os.RemoveAll(e.directory)
 
 	return nil
 }
