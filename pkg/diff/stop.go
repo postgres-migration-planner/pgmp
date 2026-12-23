@@ -84,6 +84,19 @@ func withOption(statements []Statement, index int) []Statement {
 	return chosen
 }
 
+// firstOptions returns the statements with the first option of each stop in place of it, as they are printed.
+func firstOptions(statements []Statement) []Statement {
+	var first []Statement
+	for _, stmt := range statements {
+		if stmt.Stop == nil {
+			first = append(first, stmt)
+			continue
+		}
+		first = append(first, stmt.Stop.Options[0].Statements...)
+	}
+	return first
+}
+
 // mostOptions is the number of options of the stop that has the most, and 1 without a stop: that many runs
 // take every option once.
 func mostOptions(statements []Statement) int {
@@ -116,6 +129,10 @@ type ambiguousRename struct {
 	// others are the pairs that could be a rename in place of this one.
 	others []string
 	rename []Statement
+	// changesValues is whether the renamed column also gets a type that does not hold every value.
+	changesValues bool
+	// keepsDefault is whether the created column does not get the default of the target.
+	keepsDefault bool
 	// dropAndCreate is nil when the planner cannot plan it, for the reason notPlanned.
 	dropAndCreate []Statement
 	notPlanned    error
@@ -130,6 +147,9 @@ func (a ambiguousRename) reason() string {
 func (a ambiguousRename) options() []StopOption {
 	rename := StopOption{Name: optionRename, Statements: a.rename}
 	var comments []string
+	if a.changesValues {
+		comments = append(comments, "The type changes as well: write the expression that gives each row its new value. The values can change.")
+	}
 	if len(a.others) > 0 {
 		comments = append(comments, fmt.Sprintf("The plan has no option for the other pairs that could be a rename: %s.", strings.Join(a.others, ", ")))
 	}
@@ -139,9 +159,13 @@ func (a ambiguousRename) options() []StopOption {
 		return []StopOption{rename}
 	}
 	rename.Comment = strings.Join(comments, " ")
+	loss := fmt.Sprintf("Loses the data of %s.", a.from)
+	if a.keepsDefault {
+		loss += " The rows that exist get the old default or none, because the new one needs something that the plan has only later."
+	}
 	return []StopOption{rename, {
 		Name:       optionDropAndCreate,
-		Comment:    fmt.Sprintf("Loses the data of %s.", a.from),
+		Comment:    loss,
 		Statements: a.dropAndCreate,
 	}}
 }

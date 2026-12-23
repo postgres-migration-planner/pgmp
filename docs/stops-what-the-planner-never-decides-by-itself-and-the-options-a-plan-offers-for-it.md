@@ -44,10 +44,10 @@ Option — one way to go on, with every statement that depends on the choice.
 
 - A table that disappears while one of the same schema with a column of the same
   name appears MUST be a stop with the options `rename` and `drop-and-create`.
-- A column that disappears while one appears in its table that holds its values
-  as they are MUST be such a stop too.
-  - A new column of a type that does not hold them is an addition, and the old
-    one has the option `drop` only.
+- A column that disappears while one appears in its table MUST be such a stop too.
+  - Where the new type does not hold every value, `rename` also changes the type
+    with an expression that a person writes.
+  - A generated column fits only one with the same type and expression.
 - Both options MUST lead to the same schema.
   Reason: the rest of the plan is then right after each.
 - A renamed table MUST be compared with the target again, so that a column that
@@ -55,14 +55,14 @@ Option — one way to go on, with every statement that depends on the choice.
 - Where several dropped objects fit several new ones, the plan has a stop for the
   most similar pairs, and its comment MUST name the other pairs.
 - A possible rename that does not reach the target MUST NOT be an option. The
-  comment of `drop` MUST name it and give the reason: a view that still has the
-  new name, for example.
+  comment of `drop` MUST name it, give the reason (a view that still has the new
+  name, for example) and say that the rename can be a change of its own.
 - Where `drop-and-create` does not reach the target, the comment of `rename` MUST
   give the reason.
 
 A column that is created fills the rows with the default of the target. It keeps
 the old default, or none, when the new one draws from a sequence or calls a
-function that the same plan creates.
+function that the same plan creates; the comment of the option says so.
 
 ## In the plan
 

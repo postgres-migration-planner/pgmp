@@ -61,6 +61,20 @@ func (t *renamedObjects) renamedSchema(ctx context.Context, tempDb *tempdb.Datab
 	return renamed, nil
 }
 
+// rereadSchema reads the temporary database again after statements that rename nothing. expected has what the
+// database lacks.
+func rereadSchema(ctx context.Context, tempDb *tempdb.Database, expected schema.Schema, options *planOptions) (schema.Schema, error) {
+	read, err := schemaFromTempDb(ctx, tempDb, options)
+	if err != nil {
+		return schema.Schema{}, err
+	}
+	before := newNamesBefore(newRenamedObjects(expected, expected), nil, nil, nil)
+	if err := before.restoreWhatTheCopyLacks(&read, expected); err != nil {
+		return schema.Schema{}, err
+	}
+	return read, nil
+}
+
 func routineNamesByOID(ctx context.Context, db *sql.DB) (map[int64]string, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT p.oid::BIGINT, p.proname::TEXT, pg_catalog.pg_get_function_identity_arguments(p.oid), n.nspname::TEXT
@@ -188,7 +202,12 @@ func (b namesBefore) index(name string) string {
 	return name
 }
 
-func (b namesBefore) routine(name string) string { return b.routines[name] }
+func (b namesBefore) routine(name string) string {
+	if old := b.routines[name]; old != "" {
+		return old
+	}
+	return name // The routine was created again.
+}
 
 func unchangedName(name string) string { return name }
 

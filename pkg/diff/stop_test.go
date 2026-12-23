@@ -294,9 +294,29 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "a column that is dropped while one of another type appears",
 			old:     `CREATE TABLE t (a TEXT); INSERT INTO t VALUES ('x');`,
 			new:     `CREATE TABLE t (b INT DEFAULT 4);`,
-			choices: []string{"drop"},
+			choices: []string{"drop-and-create"},
 			query:   "SELECT b FROM t",
 			expect:  "4",
+		},
+		{
+			name: "a renamed column of a type that does not hold every value",
+			old: `
+				CREATE TABLE t (id INT, a NUMERIC DEFAULT 1.5); CREATE INDEX i ON t (a);
+				CREATE VIEW v AS SELECT a AS amount FROM t; INSERT INTO t VALUES (1, 1.7);`,
+			new: `
+				CREATE TABLE t (id INT, b INT DEFAULT 4); CREATE INDEX i ON t (b);
+				CREATE VIEW v AS SELECT b AS amount FROM t;`,
+			choices: []string{"rename: floor(b)::int"},
+			query:   "SELECT amount FROM v",
+			expect:  "1",
+		},
+		{
+			name:    "the most similar column is the renamed one",
+			old:     `CREATE TABLE t (a TEXT, b INT); INSERT INTO t VALUES ('x', 2);`,
+			new:     `CREATE TABLE t (c INT);`,
+			choices: []string{"rename", "drop"},
+			query:   "SELECT c FROM t",
+			expect:  "2",
 		},
 		{
 			name:    "one column renamed and the other dropped",
@@ -305,6 +325,14 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			choices: []string{"rename", "drop"},
 			query:   "SELECT c FROM t",
 			expect:  "1",
+		},
+		{
+			name:    "a renamed column that a generated one reads",
+			old:     `CREATE TABLE t (id INT, a INT, total INT GENERATED ALWAYS AS (id + a) STORED); INSERT INTO t VALUES (1, 100);`,
+			new:     `CREATE TABLE t (id INT, b INT, total INT GENERATED ALWAYS AS (id + b) STORED);`,
+			choices: []string{"rename"},
+			query:   "SELECT b + total FROM t",
+			expect:  "201",
 		},
 		{
 			name:    "two renamed columns",
@@ -549,6 +577,60 @@ func TestARenameThatCannotBePlannedLeavesTheOthers(t *testing.T) {
 	}
 	require.NoError(t, server.migrate(t, pool, target, "rename", "drop"))
 	assert.Equal(t, "2", queryText(t, pool, "SELECT d FROM t"))
+}
+
+// TestTheCommentOfAStopSaysWhatToDo: an option that needs a person, or that cannot do everything, says so where
+// the choice is made.
+func TestTheCommentOfAStopSaysWhatToDo(t *testing.T) {
+	server := newRowsServer(t)
+	for _, tc := range []struct{ name, old, new, option, comment string }{
+		{
+			"a rename with a type that does not hold every value", `CREATE TABLE t (a NUMERIC);`, `CREATE TABLE t (b INT);`,
+			"rename", "write the expression that gives each row its new value",
+		},
+		{
+			"a new default from a sequence that the plan creates", `CREATE TABLE t (a INT);`,
+			`CREATE SEQUENCE s; CREATE TABLE t (b INT DEFAULT nextval('s'));`,
+			"drop-and-create", "get the old default or none",
+		},
+		{
+			"a new default from a function that the plan creates", `CREATE TABLE t (a INT);`,
+			`CREATE FUNCTION f() RETURNS INT LANGUAGE sql AS 'SELECT 1'; CREATE TABLE t (b INT DEFAULT f());`,
+			"drop-and-create", "get the old default or none",
+		},
+		{
+			"a rename that the plan cannot do", `CREATE TABLE t (a INT);`,
+			`CREATE TYPE mood AS ENUM ('ok'); CREATE TABLE t (b mood);`,
+			"drop", "make the rename a change of its own",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tc.old)
+			comments := make(map[string]string)
+			for _, stmt := range server.generate(t, pool, tc.new).Statements {
+				if stmt.Stop != nil && stmt.Stop.Object == `column "public"."t"."a"` {
+					for _, option := range stmt.Stop.Options {
+						comments[option.Name] = option.Comment
+					}
+				}
+			}
+			assert.Contains(t, comments[tc.option], tc.comment)
+		})
+	}
+}
+
+// TestAnOptionThatTheServerCannotDoIsNotOffered: before PostgreSQL 17 a generated column cannot read another
+// column, so the one that it reads cannot be dropped and created. The rename says why it stands alone.
+func TestAnOptionThatTheServerCannotDoIsNotOffered(t *testing.T) {
+	server := newRowsServer(t)
+	pool, _ := server.database(t, `CREATE TABLE t (id INT, a INT, total INT GENERATED ALWAYS AS (id + a) STORED);`)
+	statements := server.generate(t, pool, `CREATE TABLE t (id INT, b INT, total INT GENERATED ALWAYS AS (id + b) STORED);`).Statements
+	expected := []string{"rename", "drop-and-create"}
+	if queryText(t, pool, "SELECT current_setting('server_version_num')::int >= 170000") == "false" {
+		expected = expected[:1]
+		assert.Contains(t, statements[0].Stop.Options[0].Comment, "SET EXPRESSION needs PostgreSQL 17")
+	}
+	assert.Equal(t, map[string][]string{`column "public"."t"."a"`: expected}, stopstest.Options(statements))
 }
 
 // TestAPlanIsTheSameForTheSameSchemas: only the names of temporary objects are drawn at random.

@@ -63,7 +63,8 @@ func (r refusedRenames) comment(statements []Statement) {
 			continue
 		}
 		for _, refused := range r.rename[stmt.Stop.Object] {
-			stmt.Stop.Options[0].Comment += fmt.Sprintf(" It could have become %s, but the plan has no option for that: %s", refused.to, refused.reason)
+			stmt.Stop.Options[0].Comment += fmt.Sprintf(" It could have become %s, but the plan has no option for that: %s. "+
+				"To keep the data, make the rename a change of its own, and the rest of this one the next.", refused.to, refused.reason)
 		}
 	}
 }
@@ -207,29 +208,37 @@ func planPossibleRenames(ctx context.Context, current, target schema.Schema, opt
 			if err != nil {
 				return err
 			}
-			// A created column fills the rows with its default, so both options end with the target's.
-			withDefault := withTargetDefault(renamed, target, next)
-			setDefault, err := generateMigrationStatements(renamed, withDefault, options)
+			// A created column has the type of the target and fills the rows with its default, so a renamed one gets
+			// both in the same option.
+			column := withTargetColumn(renamed, target, next)
+			alterColumn, err := generateMigrationStatements(renamed, column.schema, options)
 			if err != nil {
 				return err
 			}
-			setDefault = withOption(setDefault, 0)
-			if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, setDefault); err != nil {
-				return err
+			if len(alterColumn) > 0 {
+				if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, withOption(alterColumn, 0)); err != nil {
+					return err
+				}
+				// What reads the column can have changed with it.
+				if renamed, err = rereadSchema(ctx, tempDb, column.schema, options); err != nil {
+					return err
+				}
 			}
 			stop := ambiguousRename{
 				from: next.from(), to: next.to(), others: next.others,
-				rename:     append(objects.statements, setDefault...),
-				notPlanned: refused.dropAndCreate[next.from()],
+				rename:        append(objects.statements, firstOptions(alterColumn)...),
+				changesValues: column.changesValues,
+				keepsDefault:  column.keepsDefault,
+				notPlanned:    refused.dropAndCreate[next.from()],
 			}
-			dropAndCreate, err := generateMigrationStatements(current, withDefault, options)
+			dropAndCreate, err := generateMigrationStatements(current, renamed, options)
 			if err != nil {
 				stop.notPlanned = err
 			}
 			stop.dropAndCreate = withOption(dropAndCreate, 0)
 			stops = append(stops, stopStatement(stop))
 
-			current = withDefault
+			current = renamed
 			if next, ok, err = findPossibleRename(current, target, refused); err != nil {
 				return err
 			}
@@ -263,7 +272,7 @@ func findPossibleRename(current, target schema.Schema, refused refusedRenames) (
 	return possibleRename{}, false, nil
 }
 
-// bestPair returns the first dropped object that is similar to an added one, with the most similar of these.
+// bestPair returns the most similar dropped and added object, and the first of equally similar ones.
 // A similarity of 0 means that a rename cannot turn one into the other. Its others are the pairs that are not
 // possible any more once this one is a rename.
 func bestPair[S schema.Object](
@@ -285,9 +294,6 @@ func bestPair[S schema.Object](
 			if s := similarityOf(d, a); s > best {
 				from, to, best = d, a, s
 			}
-		}
-		if best > 0 {
-			break
 		}
 	}
 	if best == 0 {
@@ -324,49 +330,86 @@ func tableSimilarity(dropped, added schema.Table) int {
 	return similarity
 }
 
-// columnSimilarity is 0 when the values of the dropped column do not fit the added one as they are.
+// columnSimilarity is 0 when no statement turns the dropped column into the added one. The type counts most.
 func columnSimilarity(dropped, added schema.Column) int {
-	if dropped.GeneratedColumnType != added.GeneratedColumnType || dropped.GenerationExpression != added.GenerationExpression ||
-		!preservesValues(dropped, added) {
+	isGenerated := dropped.GeneratedColumnType != "" || added.GeneratedColumnType != ""
+	if isGenerated && (dropped.GeneratedColumnType != added.GeneratedColumnType ||
+		dropped.GenerationExpression != added.GenerationExpression || changesColumnType(dropped, added)) {
 		return 0
 	}
 	similarity := 1
-	for _, isSame := range []bool{!changesColumnType(dropped, added), dropped.Default == added.Default, dropped.IsNullable == added.IsNullable} {
-		if isSame {
-			similarity++
-		}
+	if preservesValues(dropped, added) {
+		similarity += 4
+	}
+	if !changesColumnType(dropped, added) {
+		similarity += 4
+	}
+	if dropped.Default == added.Default {
+		similarity++
+	}
+	if dropped.IsNullable == added.IsNullable {
+		similarity++
 	}
 	return similarity
 }
 
-// withTargetDefault returns the schema with the default of the renamed column as the target has it, and lets the
+// targetColumn is a schema whose renamed column is closer to the target's.
+type targetColumn struct {
+	schema schema.Schema
+	// changesValues is whether the type changes in a way that does not keep every value.
+	changesValues bool
+	// keepsDefault is whether the column does not get the default of the target.
+	keepsDefault bool
+}
+
+// withTargetColumn returns the schema with the default of the renamed column as the target has it, and lets the
 // column be null where the target does. A default stays as it is when it needs something that the plan creates
-// later, or a sequence, whose next value is a decision of its own.
-func withTargetDefault(renamed, target schema.Schema, r possibleRename) schema.Schema {
+// later, or a sequence, whose next value is a stop of its own. The type is the target's when the change needs an
+// expression: another change keeps every value and is a part of the rest of the plan.
+func withTargetColumn(renamed, target schema.Schema, r possibleRename) targetColumn {
+	result := targetColumn{schema: renamed}
 	if r.column == "" {
-		return renamed
+		return result
 	}
-	renamed.Tables = slices.Clone(renamed.Tables)
-	table := &renamed.Tables[slices.IndexFunc(renamed.Tables, func(t schema.Table) bool { return t.SchemaQualifiedName == r.table })]
+	result.schema.Tables = slices.Clone(renamed.Tables)
+	table := &result.schema.Tables[slices.IndexFunc(renamed.Tables, func(t schema.Table) bool { return t.SchemaQualifiedName == r.table })]
 	table.Columns = slices.Clone(table.Columns)
 	column := &table.Columns[slices.IndexFunc(table.Columns, func(c schema.Column) bool { return c.Name == r.newName })]
 	new := buildSchemaObjByNameMap(buildSchemaObjByNameMap(target.Tables)[r.table.GetName()].Columns)[r.newName]
+	if column.GeneratedColumnType != "" {
+		return result
+	}
+
+	result.changesValues = !preservesValues(*column, new)
+	if result.changesValues {
+		column.Type, column.Collation = new.Type, new.Collation
+		column.HasUserDefinedType, column.Size = new.HasUserDefinedType, new.Size
+	}
 
 	functions := buildSchemaObjByNameMap(renamed.Functions)
 	needsLater := slices.ContainsFunc(new.DefaultDependsOnFunctions, func(f schema.SchemaQualifiedName) bool {
 		_, exists := functions[f.GetName()]
 		return !exists
 	})
-	if _, _, drawsNextValue := drawnSequence(new.Default, target.Sequences); needsLater || drawsNextValue ||
-		new.HasUserDefinedType || column.GeneratedColumnType != "" || column.Identity != nil {
-		return renamed
+	_, _, drawsNextValue := drawnSequence(new.Default, target.Sequences)
+	switch {
+	case column.Identity != nil:
+		result.keepsDefault = new.Default != ""
+	case needsLater || drawsNextValue || new.HasUserDefinedType:
+		result.keepsDefault = new.Default != column.Default
+		if result.changesValues {
+			// The old one is a value of the old type.
+			column.Default, column.DefaultDependsOnFunctions = "", nil
+		}
+	default:
+		column.Default, column.DefaultDependsOnFunctions = new.Default, new.DefaultDependsOnFunctions
 	}
-	column.Default, column.DefaultDependsOnFunctions = new.Default, new.DefaultDependsOnFunctions
+
 	isInPrimaryKey := slices.ContainsFunc(renamed.Indexes, func(i schema.Index) bool {
 		return i.IsPk() && i.OwningRelName == r.table && slices.ContainsFunc(i.Columns, func(c schema.IndexColumn) bool { return c.Name == r.newName })
 	})
-	column.IsNullable = column.IsNullable || (new.IsNullable && !isInPrimaryKey)
-	return renamed
+	column.IsNullable = column.IsNullable || (new.IsNullable && !isInPrimaryKey && column.Identity == nil)
+	return result
 }
 
 func (t *renamedObjects) renamePossible(r possibleRename) {
