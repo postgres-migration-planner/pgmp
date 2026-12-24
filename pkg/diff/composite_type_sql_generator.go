@@ -2,6 +2,7 @@ package diff
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/go-cmp/cmp"
@@ -15,10 +16,9 @@ import (
 // functions, procedures, and triggers, which may reference the type in column
 // types, parameter types, or return types.
 //
-// Phase 1 scope: Add and Drop only. ALTER (when attributes change) is
-// returned as ErrNotImplemented so the diff machinery fails loudly rather
-// than silently dropping the change. A future phase can extend Alter to
-// drop+recreate cascade for the function-only-dependents case.
+// Attributes added at the end are added in place. Any other change of the attributes
+// re-creates the type and what uses it, or is refused when a table does (see
+// identifyCompositeTypesToRecreate).
 type compositeTypeSQLVertexGenerator struct {
 	// newSchema and oldSchema are used to set up dependency edges between a
 	// composite type's add/delete vertices and the tables, functions and
@@ -102,49 +102,119 @@ func (c *compositeTypeSQLVertexGenerator) Delete(ct schema.CompositeType) (parti
 }
 
 func (c *compositeTypeSQLVertexGenerator) Alter(d compositeTypeDiff) (partialSQLGraph, error) {
+	appended, ok := appendedAttributes(d.old.Attributes, d.new.Attributes)
+	if !ok {
+		// Such a type is re-created, or refused (see identifyCompositeTypesToRecreate).
+		return partialSQLGraph{}, fmt.Errorf("altering composite type attributes: %w", ErrNotImplemented)
+	}
 	// Comments — on the type or on its attributes — the owner and the privileges have statements of
 	// their own and do not require touching the type itself.
 	oldCopy := d.old
 	oldCopy.Owner = d.new.Owner
 	oldCopy.Description = d.new.Description
 	oldCopy.Privileges = d.new.Privileges
-	oldCopy.Attributes = withAttributeDescriptionsOf(d.old.Attributes, d.new.Attributes)
+	oldCopy.Attributes = d.new.Attributes
+	// These follow from the attributes.
+	oldCopy.DependsOnCompositeTypes = d.new.DependsOnCompositeTypes
+	oldCopy.DependsOnRelations = d.new.DependsOnRelations
+	oldCopy.DependsOnDomains = d.new.DependsOnDomains
 	// Which tables use the type is a fact about the tables, and they have statements of their own.
 	oldCopy.IsUsedByTable = d.new.IsUsedByTable
-	if cmp.Equal(oldCopy, d.new) {
-		stmts := commentDDLForAlter(commentTargetType(d.new.SchemaQualifiedName), d.old.Description, d.new.Description)
-		// The attribute lists are equal apart from their comments here, so the
-		// two lists pair by position.
-		for i, attr := range d.new.Attributes {
-			stmts = append(stmts, commentDDLForAlter(
-				commentTargetColumn(d.new.SchemaQualifiedName, attr.Name),
-				d.old.Attributes[i].Description, attr.Description,
-			)...)
-		}
-		stmts = append(stmts, ownerDDLForAlter(ownershipTarget("TYPE", d.new.SchemaQualifiedName), d.old.Owner, d.new.Owner)...)
-		privilegeStmts, err := generateTypePrivilegeStatements(d.new.SchemaQualifiedName, "TYPE", d.privilegesDiff)
-		if err != nil {
-			return partialSQLGraph{}, err
-		}
-		stmts = append(stmts, privilegeStmts...)
-		if len(stmts) == 0 {
-			return partialSQLGraph{}, nil
-		}
-		return partialSQLGraph{
-			vertices: []sqlVertex{{
-				id:         buildCompositeTypeVertexId(d.new.SchemaQualifiedName, diffTypeAddAlter),
-				priority:   sqlPrioritySooner,
-				statements: stmts,
-			}},
-		}, nil
+	if diff := cmp.Diff(oldCopy, d.new); diff != "" {
+		return partialSQLGraph{}, fmt.Errorf("altering composite type to resolve the following diff %s: %w", diff, ErrNotImplemented)
 	}
 
-	// Anything beyond a description change requires altering the type's
-	// attribute list. Phase 2 (drop dependent functions → drop type → recreate
-	// type → recreate functions) is not implemented yet. For now we surface
-	// ErrNotImplemented so the user gets an explicit error rather than a
-	// silent drop.
-	return partialSQLGraph{}, fmt.Errorf("altering composite type attributes: %w", ErrNotImplemented)
+	id := buildCompositeTypeVertexId(d.new.SchemaQualifiedName, diffTypeAddAlter)
+	var stmts []Statement
+	var deps []dependency
+	if len(appended) > 0 {
+		stmts = append(stmts, addAttributesStatement(d.new.SchemaQualifiedName, appended))
+		deps = c.appendedAttributeDeps(d.new)
+	}
+	stmts = append(stmts, commentDDLForAlter(commentTargetType(d.new.SchemaQualifiedName), d.old.Description, d.new.Description)...)
+	for i, attr := range d.new.Attributes {
+		oldDescription := ""
+		if i < len(d.old.Attributes) {
+			oldDescription = d.old.Attributes[i].Description
+		}
+		stmts = append(stmts, commentDDLForAlter(commentTargetColumn(d.new.SchemaQualifiedName, attr.Name), oldDescription, attr.Description)...)
+	}
+	stmts = append(stmts, ownerDDLForAlter(ownershipTarget("TYPE", d.new.SchemaQualifiedName), d.old.Owner, d.new.Owner)...)
+	privilegeStmts, err := generateTypePrivilegeStatements(d.new.SchemaQualifiedName, "TYPE", d.privilegesDiff)
+	if err != nil {
+		return partialSQLGraph{}, err
+	}
+	stmts = append(stmts, privilegeStmts...)
+	if len(stmts) == 0 {
+		return partialSQLGraph{}, nil
+	}
+	return partialSQLGraph{
+		vertices:     []sqlVertex{{id: id, priority: sqlPrioritySooner, statements: stmts}},
+		dependencies: deps,
+	}, nil
+}
+
+// appendedAttributes returns the attributes that new has after the ones of old, and false when that is not all
+// that changes. The comments of the others can differ.
+func appendedAttributes(old, new []schema.CompositeTypeAttribute) ([]schema.CompositeTypeAttribute, bool) {
+	if len(new) < len(old) {
+		return nil, false
+	}
+	kept := new[:len(old)]
+	if !slices.Equal(withAttributeDescriptionsOf(old, kept), kept) {
+		return nil, false
+	}
+	return new[len(old):], true
+}
+
+// addAttributesStatement adds the attributes in place. The type stays the same one, so nothing that uses it is
+// touched, and the attribute is NULL in the values that are stored.
+func addAttributesStatement(name schema.SchemaQualifiedName, attributes []schema.CompositeTypeAttribute) Statement {
+	var actions []string
+	for _, attr := range attributes {
+		actions = append(actions, "ADD ATTRIBUTE "+buildAttributeDefinition(attr))
+	}
+	return keepsStoredData(Statement{
+		DDL:         fmt.Sprintf("ALTER TYPE %s %s", name.GetFQEscapedName(), strings.Join(actions, ", ")),
+		Timeout:     statementTimeoutDefault,
+		LockTimeout: lockTimeoutDefault,
+	})
+}
+
+// appendedAttributeDeps orders the added attributes after the types and relations that the plan creates for them,
+// and before what uses the type.
+func (c *compositeTypeSQLVertexGenerator) appendedAttributeDeps(ct schema.CompositeType) []dependency {
+	id := buildCompositeTypeVertexId(ct.SchemaQualifiedName, diffTypeAddAlter)
+
+	var deps []dependency
+	oldTypes := buildSchemaObjByNameMap(c.oldSchema.CompositeTypes)
+	for _, dep := range ct.DependsOnCompositeTypes {
+		if _, exists := oldTypes[dep.GetName()]; !exists {
+			deps = append(deps, mustRun(id).after(buildCompositeTypeVertexId(dep, diffTypeAddAlter)))
+		}
+	}
+	oldDomains := buildSchemaObjByNameMap(c.oldSchema.Domains)
+	for _, dep := range ct.DependsOnDomains {
+		if _, exists := oldDomains[dep.GetName()]; !exists {
+			deps = append(deps, mustRun(id).after(buildDomainVertexId(dep, diffTypeAddAlter)))
+		}
+	}
+	oldRelations := make(map[string]bool)
+	for _, t := range c.oldSchema.Tables {
+		oldRelations[t.GetName()] = true
+	}
+	for _, v := range c.oldSchema.Views {
+		oldRelations[v.GetName()] = true
+	}
+	for _, v := range c.oldSchema.MaterializedViews {
+		oldRelations[v.GetName()] = true
+	}
+	for _, dep := range ct.DependsOnRelations {
+		if !oldRelations[dep.GetName()] {
+			deps = append(deps, mustRun(id).after(buildRelationVertexId(dep, diffTypeAddAlter)))
+		}
+	}
+	return append(deps, c.beforeConsumers(ct)...)
 }
 
 // withAttributeDescriptionsOf returns attrs with each attribute's comment
@@ -178,13 +248,17 @@ func buildCreateCompositeTypeDDL(ct schema.CompositeType) string {
 	}
 	var attrDefs []string
 	for _, a := range ct.Attributes {
-		def := fmt.Sprintf("\t%s %s", schema.EscapeIdentifier(a.Name), a.Type)
-		if !a.Collation.IsEmpty() {
-			def += fmt.Sprintf(" COLLATE %s", a.Collation.GetFQEscapedName())
-		}
-		attrDefs = append(attrDefs, def)
+		attrDefs = append(attrDefs, "\t"+buildAttributeDefinition(a))
 	}
 	return fmt.Sprintf("CREATE TYPE %s AS (\n%s\n)", ct.GetFQEscapedName(), strings.Join(attrDefs, ",\n"))
+}
+
+func buildAttributeDefinition(a schema.CompositeTypeAttribute) string {
+	def := fmt.Sprintf("%s %s", schema.EscapeIdentifier(a.Name), a.Type)
+	if !a.Collation.IsEmpty() {
+		def += fmt.Sprintf(" COLLATE %s", a.Collation.GetFQEscapedName())
+	}
+	return def
 }
 
 // dependsOnAnyRecreatedType reports whether any of the given composite-type
@@ -208,6 +282,16 @@ func dependsOnAnyRecreatedType(deps []schema.SchemaQualifiedName, recreated map[
 // cycle the catalog does not have.
 func (c *compositeTypeSQLVertexGenerator) consumerDepsForAddAlter(ct schema.CompositeType) []dependency {
 	addVertexId := buildCompositeTypeVertexId(ct.SchemaQualifiedName, diffTypeAddAlter)
+
+	deps := c.beforeConsumers(ct)
+	for _, relation := range ct.DependsOnRelations {
+		deps = append(deps, mustRun(addVertexId).after(buildRelationVertexId(relation, diffTypeAddAlter)))
+	}
+	return deps
+}
+
+func (c *compositeTypeSQLVertexGenerator) beforeConsumers(ct schema.CompositeType) []dependency {
+	addVertexId := buildCompositeTypeVertexId(ct.SchemaQualifiedName, diffTypeAddAlter)
 	ctName := ct.GetName()
 
 	var deps []dependency
@@ -217,8 +301,15 @@ func (c *compositeTypeSQLVertexGenerator) consumerDepsForAddAlter(ct schema.Comp
 		}
 		deps = append(deps, mustRun(addVertexId).before(buildTableVertexId(t.SchemaQualifiedName, diffTypeAddAlter)))
 	}
-	for _, relation := range ct.DependsOnRelations {
-		deps = append(deps, mustRun(addVertexId).after(buildRelationVertexId(relation, diffTypeAddAlter)))
+	for _, v := range c.newSchema.Views {
+		if consumerStillDependsOnType(v.DependsOnCompositeTypes, ctName) {
+			deps = append(deps, mustRun(addVertexId).before(buildRelationKindVertexId(schema.RelationKindView, v.SchemaQualifiedName, diffTypeAddAlter)))
+		}
+	}
+	for _, mv := range c.newSchema.MaterializedViews {
+		if consumerStillDependsOnType(mv.DependsOnCompositeTypes, ctName) {
+			deps = append(deps, mustRun(addVertexId).before(buildMaterializedViewVertexId(mv.SchemaQualifiedName, diffTypeAddAlter)))
+		}
 	}
 	for _, f := range c.newSchema.Functions {
 		if !consumerStillDependsOnType(f.DependsOnCompositeTypes, ctName) {

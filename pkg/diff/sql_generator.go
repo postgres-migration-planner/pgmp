@@ -329,8 +329,8 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		return schemaDiff{}, false, fmt.Errorf("diffing domains: %w", err)
 	}
 
-	// compositeTypesBeingRecreated tracks types whose attribute layout is changing,
-	// including composite types that must be recreated because one of their
+	// compositeTypesBeingRecreated tracks types whose attribute layout is changing in
+	// another way than by attributes added at the end, including composite types that must be recreated because one of their
 	// attribute types is being recreated. Functions and procedures that reference
 	// any of these must be force-recreated so they pick up the new layout —
 	// `CREATE OR REPLACE FUNCTION` cannot change a function's argument or return type.
@@ -1140,9 +1140,7 @@ func identifyCompositeTypesToRecreate(old, new []schema.CompositeType, recreated
 		if !ok {
 			continue
 		}
-		// An attribute's comment is not part of the type's layout: a comment-only
-		// change is a COMMENT statement, never a re-creation.
-		if !cmp.Equal(withAttributeDescriptionsOf(oldType.Attributes, newType.Attributes), newType.Attributes) {
+		if _, ok := appendedAttributes(oldType.Attributes, newType.Attributes); !ok {
 			if oldType.IsUsedByTable {
 				return nil, fmt.Errorf("changing attributes of composite type %s used by a table column: %w", newType.GetFQEscapedName(), ErrNotImplemented)
 			}

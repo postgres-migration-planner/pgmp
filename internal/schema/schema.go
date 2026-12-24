@@ -239,6 +239,7 @@ func normalizeView(v View) View {
 
 	v.Privileges = sortSchemaObjectsByName(v.Privileges)
 	v.DependsOnFunctions = sortSchemaObjectsByName(v.DependsOnFunctions)
+	v.DependsOnCompositeTypes = sortSchemaObjectsByName(v.DependsOnCompositeTypes)
 
 	return v
 }
@@ -251,6 +252,7 @@ func normalizeMaterializedView(mv MaterializedView) MaterializedView {
 	}
 	mv.TableDependencies = normTableDeps
 	mv.DependsOnFunctions = sortSchemaObjectsByName(mv.DependsOnFunctions)
+	mv.DependsOnCompositeTypes = sortSchemaObjectsByName(mv.DependsOnCompositeTypes)
 	mv.Privileges = sortSchemaObjectsByName(mv.Privileges)
 	return mv
 }
@@ -1132,7 +1134,10 @@ type View struct {
 	// them against the view's rewrite rule and refuses to drop such a function while the view
 	// exists, so the view is created after them and dropped before them.
 	DependsOnFunctions []SchemaQualifiedName
-	Privileges         []TablePrivilege
+	// DependsOnCompositeTypes is the list of user-defined composite types the view's definition names or
+	// reads an attribute of. The view is created after them.
+	DependsOnCompositeTypes []SchemaQualifiedName
+	Privileges              []TablePrivilege
 	// Description is the comment attached to the view (pg_description). Empty means no comment.
 	Description string
 }
@@ -1171,6 +1176,8 @@ type MaterializedView struct {
 	// DependsOnFunctions is the list of functions the materialized view's definition calls. See
 	// View.DependsOnFunctions.
 	DependsOnFunctions []SchemaQualifiedName
+	// DependsOnCompositeTypes — see View.DependsOnCompositeTypes.
+	DependsOnCompositeTypes []SchemaQualifiedName
 	// Privileges are the grants on the materialized view.
 	Privileges []TablePrivilege
 	// Description is the comment attached to the materialized view (pg_description). Empty means no comment.
@@ -2946,6 +2953,10 @@ func (s *schemaFetcher) fetchViews(ctx context.Context) ([]View, error) {
 		if err != nil {
 			return nil, fmt.Errorf("fetchDependsOnFunctions(%s): %w", v.ViewName, err)
 		}
+		dependsOnCompositeTypes, err := s.fetchDependsOnCompositeTypes(ctx, "pg_rewrite", v.RuleOid)
+		if err != nil {
+			return nil, fmt.Errorf("fetchDependsOnCompositeTypes(%s): %w", v.ViewName, err)
+		}
 
 		schemaQualifiedName := buildNameFromUnescaped(v.ViewName, v.SchemaName)
 		views = append(views, View{
@@ -2955,10 +2966,11 @@ func (s *schemaFetcher) fetchViews(ctx context.Context) ([]View, error) {
 			Options:             options,
 			Columns:             buildViewColumns(v.ColumnNames, v.ColumnTypes, v.ColumnDescriptions),
 
-			TableDependencies:  tableDependencies,
-			DependsOnFunctions: dedupeSchemaQualifiedNames(dependsOnFunctions),
-			Privileges:         privilegesByView[schemaQualifiedName.GetFQEscapedName()],
-			Description:        v.Description,
+			TableDependencies:       tableDependencies,
+			DependsOnFunctions:      dedupeSchemaQualifiedNames(dependsOnFunctions),
+			DependsOnCompositeTypes: dependsOnCompositeTypes,
+			Privileges:              privilegesByView[schemaQualifiedName.GetFQEscapedName()],
+			Description:             v.Description,
 		})
 	}
 
@@ -3022,6 +3034,10 @@ func (s *schemaFetcher) fetchMaterializedViews(ctx context.Context) ([]Materiali
 		if err != nil {
 			return nil, fmt.Errorf("fetchDependsOnFunctions(%s): %w", mv.ViewName, err)
 		}
+		dependsOnCompositeTypes, err := s.fetchDependsOnCompositeTypes(ctx, "pg_rewrite", mv.RuleOid)
+		if err != nil {
+			return nil, fmt.Errorf("fetchDependsOnCompositeTypes(%s): %w", mv.ViewName, err)
+		}
 
 		schemaQualifiedName := buildNameFromUnescaped(mv.ViewName, mv.SchemaName)
 		materializedViews = append(materializedViews, MaterializedView{
@@ -3033,10 +3049,11 @@ func (s *schemaFetcher) fetchMaterializedViews(ctx context.Context) ([]Materiali
 			Tablespace:          mv.TablespaceName,
 			Columns:             buildViewColumns(mv.ColumnNames, mv.ColumnTypes, mv.ColumnDescriptions),
 
-			TableDependencies:  tableDependencies,
-			DependsOnFunctions: dedupeSchemaQualifiedNames(dependsOnFunctions),
-			Privileges:         privilegesByMaterializedView[schemaQualifiedName.GetFQEscapedName()],
-			Description:        mv.Description,
+			TableDependencies:       tableDependencies,
+			DependsOnFunctions:      dedupeSchemaQualifiedNames(dependsOnFunctions),
+			DependsOnCompositeTypes: dependsOnCompositeTypes,
+			Privileges:              privilegesByMaterializedView[schemaQualifiedName.GetFQEscapedName()],
+			Description:             mv.Description,
 		})
 	}
 
