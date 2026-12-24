@@ -371,7 +371,7 @@ var foreignKeyConstraintCases = []acceptanceTestCase{
 	},
 	{
 		name:        "Add and drop FK (conflicting schemas)",
-		keptOptions: []string{"drop"},
+		keptOptions: []string{"drop-and-create"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;

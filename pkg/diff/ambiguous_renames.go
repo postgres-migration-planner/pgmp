@@ -11,7 +11,8 @@ import (
 	"github.com/postgres-migration-planner/pgmp/pkg/tempdb"
 )
 
-// Two schemas do not say whether a table or a column was renamed, or dropped while another one was created. For
+// Two schemas do not say whether a table or a column was renamed, or dropped while another one was created. A
+// table that moves to another schema under its name is the same question, and a rename means that too here. For
 // each pair that could be a rename the plan begins with a stop. Both of its options lead from the schema before
 // the rename to the one after it: the first one renames, and the second one is the plan between the two schemas.
 // So the stops follow each other, and the rest of the plan starts from the last schema, whatever was kept.
@@ -19,8 +20,10 @@ import (
 // possibleRename is a pair of a dropped and an added table, or of columns of a table that stays.
 type possibleRename struct {
 	table schema.SchemaQualifiedName
-	// column is empty for a table.
-	column, newName string
+	// newTable is the added table. It is the same one as table for a column.
+	newTable schema.SchemaQualifiedName
+	// column and newColumn are empty for a table.
+	column, newColumn string
 	// keepsType is whether a rename alone is enough.
 	keepsType bool
 }
@@ -34,9 +37,14 @@ func (r possibleRename) from() string {
 
 func (r possibleRename) to() string {
 	if r.column == "" {
-		return tableObject(schema.SchemaQualifiedName{SchemaName: r.table.SchemaName, EscapedName: schema.EscapeIdentifier(r.newName)})
+		return tableObject(r.newTable)
 	}
-	return columnObject(r.table, r.newName)
+	return columnObject(r.newTable, r.newColumn)
+}
+
+// isMove reports whether the pair is a table that goes to another schema.
+func (r possibleRename) isMove() bool {
+	return r.table.SchemaName != r.newTable.SchemaName
 }
 
 // refusedRename is a pair that has no option to be renamed: PostgreSQL refuses it, for example, because a view
@@ -203,10 +211,18 @@ func planPossibleRename(ctx context.Context, tempDb *tempdb.Database, pair possi
 	fail := func(err error) (ambiguousRename, schema.Schema, error) {
 		return ambiguousRename{}, schema.Schema{}, err
 	}
-	objects := newRenamedObjects(current, target)
-	objects.renamePossible(pair)
-	objects.followOwners(current)
-	renamed, err := objects.renamedSchema(ctx, tempDb, current, options)
+	withNewSchema := withNamedSchemaOf(current, target, pair.newTable.SchemaName)
+	createSchema, err := generateMigrationStatements(current, withNewSchema, options)
+	if err != nil {
+		return fail(err)
+	}
+	if err := executeStatementsIgnoreTimeouts(ctx, tempDb.ConnPool, createSchema); err != nil {
+		return fail(err)
+	}
+	objects := newRenamedObjects(withNewSchema, target)
+	objects.renamePossible(pair, withNewSchema)
+	objects.followOwners(withNewSchema)
+	renamed, err := objects.renamedSchema(ctx, tempDb, withNewSchema, options)
 	if err != nil {
 		return fail(err)
 	}
@@ -228,7 +244,8 @@ func planPossibleRename(ctx context.Context, tempDb *tempdb.Database, pair possi
 	}
 	stop := ambiguousRename{
 		from: pair.from(), to: pair.to(),
-		rename:        append(objects.statements, firstOptions(alterColumn)...),
+		isMove:        pair.isMove(),
+		rename:        slices.Concat(createSchema, objects.statements, firstOptions(alterColumn)),
 		changesValues: column.changesValues,
 		keepsDefault:  column.keepsDefault,
 	}
@@ -282,14 +299,17 @@ func findPossibleRenames(current, target schema.Schema, refused refusedRenames) 
 		return renameGroup{}, err
 	}
 	tables := func(from, to schema.Table) possibleRename {
-		return possibleRename{table: from.SchemaQualifiedName, newName: unescapeIdentifier(to.EscapedName), keepsType: true}
+		return possibleRename{table: from.SchemaQualifiedName, newTable: to.SchemaQualifiedName, keepsType: true}
 	}
 	if pairs := possiblePairs(diff.tableDiffs.deletes, diff.tableDiffs.adds, tables, tableSimilarity, refused); len(pairs) > 0 {
 		return renameGroup{pairs: pairs}, nil
 	}
 	for _, d := range diff.tableDiffs.alters {
 		columns := func(from, to schema.Column) possibleRename {
-			return possibleRename{table: d.new.SchemaQualifiedName, column: from.Name, newName: to.Name, keepsType: !changesColumnType(from, to)}
+			return possibleRename{
+				table: d.new.SchemaQualifiedName, newTable: d.new.SchemaQualifiedName,
+				column: from.Name, newColumn: to.Name, keepsType: !changesColumnType(from, to),
+			}
 		}
 		if pairs := possiblePairs(d.columnsDiff.deletes, d.columnsDiff.adds, columns, columnSimilarity, refused); len(pairs) > 0 {
 			return renameGroup{name: d.new.GetName(), pairs: pairs}, nil
@@ -320,9 +340,10 @@ func possiblePairs[S schema.Object](
 	return pairs
 }
 
-// tableSimilarity counts the columns with the same name, and those with the same type once more.
+// tableSimilarity counts the columns with the same name, and those with the same type once more. A table that has
+// both another name and another schema is another table.
 func tableSimilarity(dropped, added schema.Table) int {
-	if dropped.SchemaName != added.SchemaName {
+	if dropped.SchemaName != added.SchemaName && dropped.EscapedName != added.EscapedName {
 		return 0
 	}
 	similarity := 0
@@ -362,6 +383,15 @@ func columnSimilarity(dropped, added schema.Column) int {
 	return similarity
 }
 
+// withNamedSchemaOf returns the schema with the named one as the target has it, when it does not exist yet.
+func withNamedSchemaOf(current, target schema.Schema, name string) schema.Schema {
+	hasName := func(s schema.NamedSchema) bool { return s.Name == name }
+	if i := slices.IndexFunc(target.NamedSchemas, hasName); i >= 0 && !slices.ContainsFunc(current.NamedSchemas, hasName) {
+		current.NamedSchemas = append(slices.Clone(current.NamedSchemas), target.NamedSchemas[i])
+	}
+	return current
+}
+
 // targetColumn is a schema whose renamed column is closer to the target's.
 type targetColumn struct {
 	schema schema.Schema
@@ -382,8 +412,8 @@ func withTargetColumn(renamed, target schema.Schema, r possibleRename) targetCol
 	result.schema.Tables = slices.Clone(renamed.Tables)
 	table := &result.schema.Tables[slices.IndexFunc(renamed.Tables, func(t schema.Table) bool { return t.SchemaQualifiedName == r.table })]
 	table.Columns = slices.Clone(table.Columns)
-	column := &table.Columns[slices.IndexFunc(table.Columns, func(c schema.Column) bool { return c.Name == r.newName })]
-	new := buildSchemaObjByNameMap(buildSchemaObjByNameMap(target.Tables)[r.table.GetName()].Columns)[r.newName]
+	column := &table.Columns[slices.IndexFunc(table.Columns, func(c schema.Column) bool { return c.Name == r.newColumn })]
+	new := buildSchemaObjByNameMap(buildSchemaObjByNameMap(target.Tables)[r.table.GetName()].Columns)[r.newColumn]
 	if column.GeneratedColumnType != "" {
 		return result
 	}
@@ -411,17 +441,20 @@ func withTargetColumn(renamed, target schema.Schema, r possibleRename) targetCol
 	}
 
 	isInPrimaryKey := slices.ContainsFunc(renamed.Indexes, func(i schema.Index) bool {
-		return i.IsPk() && i.OwningRelName == r.table && slices.ContainsFunc(i.Columns, func(c schema.IndexColumn) bool { return c.Name == r.newName })
+		return i.IsPk() && i.OwningRelName == r.table && slices.ContainsFunc(i.Columns, func(c schema.IndexColumn) bool { return c.Name == r.newColumn })
 	})
 	column.IsNullable = column.IsNullable || (new.IsNullable && !isInPrimaryKey && column.Identity == nil)
 	return result
 }
 
-func (t *renamedObjects) renamePossible(r possibleRename) {
+func (t *renamedObjects) renamePossible(r possibleRename, current schema.Schema) {
 	table := t.relationNamed(r.table)
-	if r.column == "" {
-		t.rename(table, r.newName)
-		return
+	switch {
+	case r.isMove():
+		t.move(table, r.newTable.SchemaName, current)
+	case r.column == "":
+		t.rename(table, unescapeIdentifier(r.newTable.EscapedName))
+	default:
+		t.rename(table.columnNamed(r.column), r.newColumn)
 	}
-	t.rename(table.columnNamed(r.column), r.newName)
 }

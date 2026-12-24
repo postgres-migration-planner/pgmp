@@ -333,8 +333,9 @@ columns need 18.
 - **An `EXCLUDE` constraint, or a key `WITHOUT OVERLAPS`, is added under a
   lock**, because PostgreSQL has no online way to add one.
 - **Partitioned tables and their partitions are refused.**
-- **Renaming** is an option for tables and columns only. Another object that is
-  renamed is a drop and an add.
+- **Renaming** is an option for tables and columns only, and **moving to another
+  schema** for tables only. Another object that is renamed or moved is a drop and
+  an add.
 - A plan is applied statement by statement, not in one transaction. If a
   statement fails, the earlier ones stay applied.
 - **Not compared**: roles, subscriptions, the database's own settings and
