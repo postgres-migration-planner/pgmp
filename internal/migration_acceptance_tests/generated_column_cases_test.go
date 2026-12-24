@@ -156,23 +156,162 @@ var recreatedReadColumnCases = []acceptanceTestCase{
 	},
 }
 
+// plainAndStoredColumnCases make a plain column a stored generated one, or the other way round.
+var plainAndStoredColumnCases = []acceptanceTestCase{
+	{
+		name:         "Make a plain column a stored generated one",
+		keptOptions:  []string{"drop-and-create"},
+		oldSchemaDDL: []string{`CREATE TABLE bet (amount NUMERIC NOT NULL, multiplier NUMERIC NOT NULL, payout NUMERIC NOT NULL);`},
+		newSchemaDDL: []string{`
+            CREATE TABLE bet (amount NUMERIC NOT NULL, multiplier NUMERIC NOT NULL,
+                payout NUMERIC GENERATED ALWAYS AS (amount * multiplier) STORED NOT NULL);
+		`},
+		expectedPlanDDL: []string{
+			`ALTER TABLE "public"."bet" DROP COLUMN "payout"`,
+			`ALTER TABLE "public"."bet" ADD COLUMN "payout" numeric GENERATED ALWAYS AS ((amount * multiplier)) STORED NOT NULL`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAcquiresAccessExclusiveLock},
+	},
+	{
+		name:         "Make a stored generated column a plain one",
+		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id * 2) STORED);`},
+		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, doubled INT);`},
+		expectedPlanDDL: []string{
+			`ALTER TABLE "public"."foobar" ALTER COLUMN "doubled" DROP EXPRESSION`,
+		},
+	},
+	{
+		name:        "Make a stored generated column a plain one and change everything else about it",
+		keptOptions: []string{"drop"},
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, gone INT, doubled INT GENERATED ALWAYS AS (id * gone) STORED);
+            COMMENT ON COLUMN foobar.doubled IS 'computed';
+		`},
+		newSchemaDDL: []string{`
+            CREATE TABLE foobar(id BIGINT, doubled BIGINT NOT NULL DEFAULT 7);
+            COMMENT ON COLUMN foobar.doubled IS 'entered';
+		`},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+		},
+	},
+	{
+		name: "Make a stored generated column a plain one together with the drop of the function it calls",
+		oldSchemaDDL: []string{`
+            CREATE FUNCTION doubled(p INT) RETURNS INT LANGUAGE sql IMMUTABLE RETURN p * 2;
+            CREATE TABLE foobar(id INT, bar INT GENERATED ALWAYS AS (doubled(id)) STORED);
+		`},
+		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, bar INT);`},
+	},
+	{
+		name:        "Make a plain column a stored one that calls an added function and reads an added column",
+		keptOptions: []string{"drop-and-create"},
+		oldSchemaDDL: []string{`
+            CREATE TABLE foobar(id INT, bar INT DEFAULT 3);
+		`},
+		newSchemaDDL: []string{`
+            CREATE FUNCTION doubled(p INT) RETURNS INT LANGUAGE sql IMMUTABLE RETURN p * 2;
+            CREATE TABLE foobar(id INT, bar BIGINT GENERATED ALWAYS AS (doubled(zoo)) STORED, zoo INT);
+		`},
+		// A column that is added goes to the end.
+		expectedDBSchemaDDL: []string{`
+            CREATE FUNCTION doubled(p INT) RETURNS INT LANGUAGE sql IMMUTABLE RETURN p * 2;
+            CREATE TABLE foobar(id INT, zoo INT, bar BIGINT GENERATED ALWAYS AS (doubled(zoo)) STORED);
+		`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAcquiresAccessExclusiveLock},
+	},
+	{
+		name:         "Swap which one of two columns is generated",
+		keptOptions:  []string{"drop-and-create"},
+		oldSchemaDDL: []string{`CREATE TABLE foobar(a INT, b INT GENERATED ALWAYS AS (a * 2) STORED);`},
+		newSchemaDDL: []string{`CREATE TABLE foobar(a INT GENERATED ALWAYS AS (b / 2) STORED, b INT);`},
+		expectedDBSchemaDDL: []string{
+			`CREATE TABLE foobar(b INT, a INT GENERATED ALWAYS AS (b / 2) STORED);`,
+		},
+		expectedPlanDDL: []string{
+			`ALTER TABLE "public"."foobar" ALTER COLUMN "b" DROP EXPRESSION`,
+			`ALTER TABLE "public"."foobar" DROP COLUMN "a"`,
+			`ALTER TABLE "public"."foobar" ADD COLUMN "a" integer GENERATED ALWAYS AS ((b / 2)) STORED`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAcquiresAccessExclusiveLock},
+	},
+	{
+		name:         "Make a serial column a stored generated one",
+		keptOptions:  []string{"drop-and-create"},
+		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, number SERIAL);`},
+		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, number INT GENERATED ALWAYS AS (id + 1) STORED);`},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+		},
+	},
+	{
+		name:         "Make an identity column a stored generated one",
+		keptOptions:  []string{"drop-and-create"},
+		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, number INT GENERATED ALWAYS AS IDENTITY);`},
+		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, number INT GENERATED ALWAYS AS (id + 1) STORED);`},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+		},
+	},
+	{
+		name:         "Make a plain column a stored one with everything that can depend on it",
+		keptOptions:  []string{"drop-and-create"},
+		roles:        []string{"reader"},
+		oldSchemaDDL: []string{fmt.Sprintf(everythingThatReadsAColumn, `INT NOT NULL`)},
+		newSchemaDDL: []string{fmt.Sprintf(everythingThatReadsAColumn, `INT GENERATED ALWAYS AS (id * 2) STORED NOT NULL`)},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeAuthzUpdate,
+			diff.MigrationHazardTypeCorrectness,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+			diff.MigrationHazardTypeIndexBuild,
+			diff.MigrationHazardTypeIndexDropped,
+		},
+	},
+	{
+		name:         "Make a stored column with everything that can depend on it a plain one",
+		roles:        []string{"reader"},
+		oldSchemaDDL: []string{fmt.Sprintf(everythingThatReadsAColumn, `INT GENERATED ALWAYS AS (id * 2) STORED NOT NULL`)},
+		newSchemaDDL: []string{fmt.Sprintf(everythingThatReadsAColumn, `INT NOT NULL`)},
+		expectedPlanDDL: []string{
+			`ALTER TABLE "public"."foobar" ALTER COLUMN "Doubled" DROP EXPRESSION`,
+		},
+	},
+}
+
+// everythingThatReadsAColumn is a schema in which each kind of object reads the column whose declaration is left out.
+const everythingThatReadsAColumn = `
+    CREATE FUNCTION noop() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+    CREATE TABLE foobar(
+        id INT,
+        other INT,
+        "Doubled" %s,
+        CONSTRAINT doubled_key UNIQUE ("Doubled"),
+        CONSTRAINT positive CHECK ("Doubled" > 0),
+        CONSTRAINT present CHECK ("Doubled" IS NOT NULL)
+    );
+    COMMENT ON COLUMN foobar."Doubled" IS 'twice the id';
+    CREATE INDEX doubled_idx ON foobar ("Doubled");
+    CREATE INDEX expression_idx ON foobar ((id + "Doubled")) WHERE "Doubled" > 5;
+    CREATE INDEX included_idx ON foobar (id) INCLUDE ("Doubled");
+    CREATE INDEX unrelated_idx ON foobar (other);
+    CREATE STATISTICS doubled_stats ON id, "Doubled" FROM foobar;
+    CREATE TABLE child(parent INT REFERENCES foobar("Doubled"));
+    CREATE VIEW doubles AS SELECT "Doubled" FROM foobar;
+    CREATE VIEW doubles_of_doubles AS SELECT "Doubled" FROM doubles;
+    CREATE MATERIALIZED VIEW stored_doubles AS SELECT "Doubled" FROM foobar;
+    CREATE FUNCTION sum_of_doubles() RETURNS BIGINT LANGUAGE sql BEGIN ATOMIC SELECT sum("Doubled") FROM foobar; END;
+    CREATE POLICY small ON foobar FOR SELECT USING ("Doubled" < 100);
+    CREATE POLICY unrelated ON foobar FOR SELECT USING (id < 100);
+    ALTER TABLE foobar ENABLE ROW LEVEL SECURITY;
+    CREATE TRIGGER on_doubled AFTER UPDATE ON foobar FOR EACH ROW WHEN (NEW."Doubled" > 1) EXECUTE FUNCTION noop();
+    GRANT SELECT ("Doubled", id) ON foobar TO reader;
+`
+
 // refusedStoredColumnCases change what a stored column is, which no server does in place without
 // losing what the declaration says.
 var refusedStoredColumnCases = []acceptanceTestCase{
-	{
-		name:                      "Refuse to make an ordinary column a stored generated column",
-		oldSchemaDDL:              []string{`CREATE TABLE foobar(id INT, doubled INT);`},
-		newSchemaDDL:              []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id * 2) STORED);`},
-		expectedPlanErrorIs:       diff.ErrNotImplemented,
-		expectedPlanErrorContains: `column "doubled" of table "public"."foobar"`,
-	},
-	{
-		name:                      "Refuse to make a stored generated column an ordinary column",
-		oldSchemaDDL:              []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id * 2) STORED);`},
-		newSchemaDDL:              []string{`CREATE TABLE foobar(id INT, doubled INT);`},
-		expectedPlanErrorIs:       diff.ErrNotImplemented,
-		expectedPlanErrorContains: `column "doubled" of table "public"."foobar"`,
-	},
 	{
 		name:                      "Refuse to change the type of a stored generated column",
 		oldSchemaDDL:              []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id * 2) STORED);`},
@@ -190,6 +329,26 @@ var refusedStoredColumnCases = []acceptanceTestCase{
 }
 
 var virtualColumnCases = []acceptanceTestCase{
+	{
+		name:         "Make a plain column a virtual one",
+		keptOptions:  []string{"drop-and-create"},
+		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT CHECK (id > 0), doubled INT);`},
+		newSchemaDDL: []string{`CREATE TABLE foobar(id INT CHECK (id > 0), doubled INT GENERATED ALWAYS AS (id * 2) VIRTUAL);`},
+		expectedPlanDDL: []string{
+			`ALTER TABLE "public"."foobar" DROP COLUMN "doubled"`,
+			`ALTER TABLE "public"."foobar" ADD COLUMN "doubled" integer GENERATED ALWAYS AS ((id * 2)) VIRTUAL`,
+		},
+	},
+	{
+		name:         "Make a virtual column a plain one",
+		keptOptions:  []string{"drop-and-create"},
+		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id * 2) VIRTUAL);`},
+		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, doubled INT DEFAULT 5);`},
+		expectedPlanDDL: []string{
+			`ALTER TABLE "public"."foobar" DROP COLUMN "doubled"`,
+			`ALTER TABLE "public"."foobar" ADD COLUMN "doubled" integer DEFAULT 5`,
+		},
+	},
 	{
 		name:         "Change the expression of a virtual column",
 		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id * 2) VIRTUAL);`},
@@ -319,6 +478,7 @@ func TestGeneratedColumnTestCases(t *testing.T) {
 	version := serverVersion(t)
 
 	cases := append([]acceptanceTestCase(nil), refusedStoredColumnCases...)
+	cases = append(cases, plainAndStoredColumnCases...)
 	cases = append(cases, renamedReadColumnCases...)
 	if version >= setExpressionMinServerVersion {
 		cases = append(cases, recreatedReadColumnCases...)
@@ -335,6 +495,28 @@ func TestGeneratedColumnTestCases(t *testing.T) {
 		cases = append(cases, virtualColumnCases...)
 	}
 	runTestCases(t, cases)
+}
+
+// TestPlainAndGeneratedColumnOnRows checks the values that rows have after a column becomes a generated one, and
+// after it stops being one.
+func TestPlainAndGeneratedColumnOnRows(t *testing.T) {
+	const (
+		plain  = `CREATE TABLE foobar(a INT, b INT NOT NULL UNIQUE);`
+		stored = `CREATE TABLE foobar(a INT, b INT GENERATED ALWAYS AS (a * 2) STORED NOT NULL UNIQUE);`
+	)
+	valueOfB := func(pool *sql.DB) (b int) {
+		require.NoError(t, pool.QueryRow("SELECT b FROM foobar WHERE a = 1").Scan(&b))
+		return b
+	}
+
+	becameStored := migrateRows(t, []string{plain, "INSERT INTO foobar VALUES (1, 100), (2, 200);"}, []string{stored}, "drop-and-create")
+	assert.Equal(t, 2, valueOfB(becameStored), "the expression gives the value")
+
+	becamePlain := migrateRows(t, []string{stored, "INSERT INTO foobar(a) VALUES (1), (2);"}, []string{plain})
+	assert.Equal(t, 2, valueOfB(becamePlain), "the stored value stays")
+	_, err := becamePlain.Exec("UPDATE foobar SET b = 50 WHERE a = 1")
+	require.NoError(t, err)
+	assert.Equal(t, 50, valueOfB(becamePlain))
 }
 
 // TestChangedGenerationExpressionOnRows applies plans to a table that holds rows. The rows satisfy the

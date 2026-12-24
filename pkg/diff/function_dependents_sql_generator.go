@@ -198,8 +198,13 @@ func refuseUnrebindableFunctionDependents(
 				}
 			}
 		}
+		newColumns := buildSchemaObjByNameMap(td.new.Columns)
 		for _, c := range td.old.Columns {
 			if c.GeneratedColumnType == "" {
+				continue
+			}
+			if new, isKept := newColumns[c.Name]; isKept && new.GeneratedColumnType == "" {
+				// It stops being generated before the function goes.
 				continue
 			}
 			for _, f := range c.DefaultDependsOnFunctions {
@@ -271,7 +276,7 @@ func detachFunctionDependents(
 
 		detachedColumns := make(map[string]bool)
 		for _, c := range td.old.Columns {
-			if callsAnyFunction(c.DefaultDependsOnFunctions, dropped) {
+			if c.GeneratedColumnType == "" && callsAnyFunction(c.DefaultDependsOnFunctions, dropped) {
 				rebind.columns = append(rebind.columns, c)
 				detachedColumns[c.GetName()] = true
 			}
