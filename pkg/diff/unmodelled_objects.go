@@ -270,6 +270,10 @@ func (p plannedReferences) addTableParts(d tableDiff) {
 		p.created[column(schema.ObjectReferenceKindColumn, c.Name)] = true
 		p.created[column(schema.ObjectReferenceKindColumnStorage, c.Name)] = true
 	}
+	for _, c := range recreatedColumns(d.columnsDiff.alters) {
+		p.recreate(column(schema.ObjectReferenceKindColumn, c.Name))
+		p.recreate(column(schema.ObjectReferenceKindColumnStorage, c.Name))
+	}
 	for name := range typeChangedColumnNames(d) {
 		p.retyped[column(schema.ObjectReferenceKindColumn, name)] = true
 		p.recreate(column(schema.ObjectReferenceKindColumnStorage, name))

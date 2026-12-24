@@ -59,11 +59,10 @@ The plan is refused, naming the column, when PostgreSQL cannot do that:
 - for a virtual column of a table that a publication names (`FOR TABLE`; `FOR
   ALL TABLES` and `FOR TABLES IN SCHEMA` do not prevent it);
 - when the column's type changes;
-- when a column becomes generated, stops being generated, or changes between
-  stored and virtual.
+- when the column changes between stored and virtual.
 
-Re-creating the column would take every index, constraint, view, routine,
-policy and grant on it along.
+A plain column that becomes a generated one, and the other way round, is
+[planned](generated-columns-how-a-changed-expression-is-planned-and-when-it-is-refused.md#making-a-plain-column-a-generated-one-and-back).
 
 **An identity column whose sequence has a name of its own** (`SEQUENCE NAME`).
 The plan does not name the sequence, so validation fails.

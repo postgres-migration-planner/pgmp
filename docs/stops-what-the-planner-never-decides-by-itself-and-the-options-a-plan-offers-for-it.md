@@ -43,9 +43,12 @@ Option — one way to go on, with every statement that depends on the choice.
   script that the planner does not read.
 - A stored generated column whose expression changes MUST be a stop. Reason: every
   row gets another value.
+- A plain column that becomes a generated one, and a virtual column that becomes a
+  plain one, MUST be a stop. Reason: PostgreSQL can only drop the column and add it
+  again.
 - A change of type MUST be a stop unless the table
   `valuePreservingTypeChanges` (`pkg/diff/value_change.go`) has it.
-  - A change of the type of a generated column is
+  - A change of the type of a column that stays generated is
     [refused](migrations-the-tool-refuses-and-the-limits-of-ordering-and-re-creation.md)
     instead.
 - A column that exists and gets an identity, or a default that draws from
