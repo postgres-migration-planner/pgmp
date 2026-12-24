@@ -14,29 +14,29 @@ var notNullConstraintNameCases = []acceptanceTestCase{
 	{
 		name: "Create two tables whose NOT NULL constraints share a generated name",
 		newSchemaDDL: []string{`
-			CREATE TABLE t_o (c text PRIMARY KEY);
-			CREATE TABLE t (id int PRIMARY KEY, o_c text NOT NULL);
+            CREATE TABLE t_o (c text PRIMARY KEY);
+            CREATE TABLE t (id int PRIMARY KEY, o_c text NOT NULL);
 		`},
 	},
 	{
 		name: "Create the same two tables in the other order",
 		newSchemaDDL: []string{`
-			CREATE TABLE t (id int PRIMARY KEY, o_c text NOT NULL);
-			CREATE TABLE t_o (c text PRIMARY KEY);
+            CREATE TABLE t (id int PRIMARY KEY, o_c text NOT NULL);
+            CREATE TABLE t_o (c text PRIMARY KEY);
 		`},
 	},
 	{
 		name:         "Create one of them beside the other, which has the name already",
 		oldSchemaDDL: []string{`CREATE TABLE t (id int, o_c text NOT NULL);`},
 		newSchemaDDL: []string{`
-			CREATE TABLE t_o (c text NOT NULL);
-			CREATE TABLE t (id int, o_c text NOT NULL);
+            CREATE TABLE t_o (c text NOT NULL);
+            CREATE TABLE t (id int, o_c text NOT NULL);
 		`},
 	},
 	{
 		name: "Write only the names that PostgreSQL would not give",
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar (id int NOT NULL, code int CONSTRAINT "The code" NOT NULL);
+            CREATE TABLE foobar (id int NOT NULL, code int CONSTRAINT "The code" NOT NULL);
 		`},
 		expectedPlanDDL: []string{
 			"CREATE TABLE \"public\".\"foobar\" (\n\t\"id\" integer NOT NULL,\n\t\"code\" integer CONSTRAINT \"The code\" NOT NULL\n)",
@@ -47,7 +47,7 @@ var notNullConstraintNameCases = []acceptanceTestCase{
 		name:         "Add a column and make one NOT NULL, each with a name of its own",
 		oldSchemaDDL: []string{`CREATE TABLE foobar (id int);`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar (id int CONSTRAINT has_id NOT NULL, code int CONSTRAINT has_code NOT NULL DEFAULT 1);
+            CREATE TABLE foobar (id int CONSTRAINT has_id NOT NULL, code int CONSTRAINT has_code NOT NULL DEFAULT 1);
 		`},
 		expectedPlanDDL: []string{
 			`ALTER TABLE "public"."foobar" ADD CONSTRAINT "pgmp_tmpnn_EBESExQVRheYGRobHB0eHw" CHECK("id" IS NOT NULL) NOT VALID`,

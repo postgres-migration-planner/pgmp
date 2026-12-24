@@ -36,8 +36,8 @@ var typePrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE DOMAIN foo AS INT;
-				GRANT USAGE ON DOMAIN foo TO app_user;
+                CREATE DOMAIN foo AS INT;
+                GRANT USAGE ON DOMAIN foo TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -85,8 +85,8 @@ var typePrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TYPE foo AS ENUM ('a', 'b');
-				GRANT USAGE ON TYPE foo TO app_user;
+                CREATE TYPE foo AS ENUM ('a', 'b');
+                GRANT USAGE ON TYPE foo TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -119,8 +119,8 @@ var typePrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TYPE foo AS (a INT, b TEXT);
-				GRANT USAGE ON TYPE foo TO app_user;
+                CREATE TYPE foo AS (a INT, b TEXT);
+                GRANT USAGE ON TYPE foo TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -156,14 +156,14 @@ var typePrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE DOMAIN foo AS INT;
-				GRANT USAGE ON DOMAIN foo TO app_user WITH GRANT OPTION;
+                CREATE DOMAIN foo AS INT;
+                GRANT USAGE ON DOMAIN foo TO app_user WITH GRANT OPTION;
 			`,
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE DOMAIN foo AS INT;
-				GRANT USAGE ON DOMAIN foo TO app_user;
+                CREATE DOMAIN foo AS INT;
+                GRANT USAGE ON DOMAIN foo TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{

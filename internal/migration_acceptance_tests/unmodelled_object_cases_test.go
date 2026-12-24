@@ -163,7 +163,7 @@ var unmodelledObjects = []struct {
 	{
 		name: `user mapping for postgres on foreign server "elsewhere"`,
 		ddl: `CREATE EXTENSION postgres_fdw;
-			CREATE SERVER elsewhere FOREIGN DATA WRAPPER postgres_fdw;
+            CREATE SERVER elsewhere FOREIGN DATA WRAPPER postgres_fdw;
 			CREATE USER MAPPING FOR postgres SERVER elsewhere OPTIONS (password 'secret');`,
 	},
 	{
@@ -219,7 +219,7 @@ var unmodelledObjects = []struct {
 	{
 		name: `base type "public"."label"`,
 		baseDDL: `CREATE TYPE label;
-			CREATE FUNCTION label_in(CSTRING) RETURNS label LANGUAGE internal IMMUTABLE STRICT AS 'textin';
+            CREATE FUNCTION label_in(CSTRING) RETURNS label LANGUAGE internal IMMUTABLE STRICT AS 'textin';
 			CREATE FUNCTION label_out(label) RETURNS CSTRING LANGUAGE internal IMMUTABLE STRICT AS 'textout';`,
 		ddl:              `CREATE TYPE label (INPUT = label_in, OUTPUT = label_out, LIKE = TEXT);`,
 		isUsedByModelled: true,
@@ -353,13 +353,13 @@ var unmodelledObjectCases = []acceptanceTestCase{
 	{
 		name: "Name what differs in a definition and none of its values",
 		oldSchemaDDL: []string{`
-			CREATE FOREIGN DATA WRAPPER remote_wrapper;
-			CREATE SERVER elsewhere VERSION '1' FOREIGN DATA WRAPPER remote_wrapper OPTIONS (password 'old');
+            CREATE FOREIGN DATA WRAPPER remote_wrapper;
+            CREATE SERVER elsewhere VERSION '1' FOREIGN DATA WRAPPER remote_wrapper OPTIONS (password 'old');
 		`},
 		newSchemaDDL: []string{`
-			CREATE FOREIGN DATA WRAPPER remote_wrapper;
-			CREATE SERVER elsewhere VERSION '2' FOREIGN DATA WRAPPER remote_wrapper OPTIONS (password 'new');
-			COMMENT ON SERVER elsewhere IS 'some comment';
+            CREATE FOREIGN DATA WRAPPER remote_wrapper;
+            CREATE SERVER elsewhere VERSION '2' FOREIGN DATA WRAPPER remote_wrapper OPTIONS (password 'new');
+            COMMENT ON SERVER elsewhere IS 'some comment';
 		`},
 		expectedPlanErrorIs:       diff.ErrNotImplemented,
 		expectedPlanErrorContains: `foreign server "elsewhere": its comment, options, version is not the same in the current schema`,
@@ -375,8 +375,8 @@ var unmodelledObjectCases = []acceptanceTestCase{
 		name:         "Refuse a privilege revoked on an extension's function",
 		oldSchemaDDL: []string{`CREATE EXTENSION btree_gist;`},
 		newSchemaDDL: []string{`
-			CREATE EXTENSION btree_gist;
-			REVOKE EXECUTE ON FUNCTION gbt_int4_compress(INTERNAL) FROM PUBLIC;
+            CREATE EXTENSION btree_gist;
+            REVOKE EXECUTE ON FUNCTION gbt_int4_compress(INTERNAL) FROM PUBLIC;
 		`},
 		expectedPlanErrorIs:       diff.ErrNotImplemented,
 		expectedPlanErrorContains: `privileges of function public.gbt_int4_compress(pg_catalog.internal) of extension "btree_gist"`,
@@ -393,8 +393,8 @@ var unmodelledObjectCases = []acceptanceTestCase{
 		name:         "A privilege revoked and granted again is what PostgreSQL ships",
 		oldSchemaDDL: []string{`SELECT 1;`},
 		newSchemaDDL: []string{`
-			REVOKE EXECUTE ON FUNCTION pg_catalog.pg_sleep(DOUBLE PRECISION) FROM PUBLIC;
-			GRANT EXECUTE ON FUNCTION pg_catalog.pg_sleep(DOUBLE PRECISION) TO PUBLIC;
+            REVOKE EXECUTE ON FUNCTION pg_catalog.pg_sleep(DOUBLE PRECISION) FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION pg_catalog.pg_sleep(DOUBLE PRECISION) TO PUBLIC;
 		`},
 		expectEmptyPlan: true,
 	},
@@ -408,11 +408,11 @@ var unmodelledObjectCases = []acceptanceTestCase{
 		name:        "Drop a table with everything the model does not hold of it",
 		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT, bar TEXT);
-			ALTER TABLE foobar ALTER COLUMN bar SET STORAGE EXTERNAL;
-			CREATE RULE keep_rows AS ON DELETE TO foobar DO INSTEAD NOTHING;
-			CREATE PUBLICATION news;
-			ALTER PUBLICATION news ADD TABLE foobar;
+            CREATE TABLE foobar(id INT, bar TEXT);
+            ALTER TABLE foobar ALTER COLUMN bar SET STORAGE EXTERNAL;
+            CREATE RULE keep_rows AS ON DELETE TO foobar DO INSTEAD NOTHING;
+            CREATE PUBLICATION news;
+            ALTER PUBLICATION news ADD TABLE foobar;
 		`},
 		newSchemaDDL:    []string{`CREATE PUBLICATION news;`},
 		expectedPlanDDL: []string{`DROP TABLE "public"."foobar"`},
@@ -421,8 +421,8 @@ var unmodelledObjectCases = []acceptanceTestCase{
 		name:        "Drop a column with everything the model does not hold of it",
 		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT, bar TEXT);
-			ALTER TABLE foobar ALTER COLUMN bar SET STORAGE EXTERNAL, ALTER COLUMN bar SET STATISTICS 5;
+            CREATE TABLE foobar(id INT, bar TEXT);
+            ALTER TABLE foobar ALTER COLUMN bar SET STORAGE EXTERNAL, ALTER COLUMN bar SET STATISTICS 5;
 		`},
 		newSchemaDDL:    []string{`CREATE TABLE foobar(id INT);`},
 		expectedPlanDDL: []string{`ALTER TABLE "public"."foobar" DROP COLUMN "bar"`},
@@ -430,14 +430,14 @@ var unmodelledObjectCases = []acceptanceTestCase{
 	{
 		name: "Refuse to re-create a view that would lose a column's default",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT, bar TEXT);
-			CREATE VIEW foobar_view AS SELECT id, bar FROM foobar;
-			ALTER VIEW foobar_view ALTER COLUMN id SET DEFAULT 1;
+            CREATE TABLE foobar(id INT, bar TEXT);
+            CREATE VIEW foobar_view AS SELECT id, bar FROM foobar;
+            ALTER VIEW foobar_view ALTER COLUMN id SET DEFAULT 1;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT, bar TEXT);
-			CREATE VIEW foobar_view AS SELECT id FROM foobar;
-			ALTER VIEW foobar_view ALTER COLUMN id SET DEFAULT 1;
+            CREATE TABLE foobar(id INT, bar TEXT);
+            CREATE VIEW foobar_view AS SELECT id FROM foobar;
+            ALTER VIEW foobar_view ALTER COLUMN id SET DEFAULT 1;
 		`},
 		expectedPlanErrorIs:       diff.ErrNotImplemented,
 		expectedPlanErrorContains: `default of column "id" of view "public"."foobar_view": the plan would lose it when it re-creates`,
@@ -471,12 +471,12 @@ var unmodelledObjectCases = []acceptanceTestCase{
 	{
 		name: "Keep a column's statistics target and options through a type change",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(bar VARCHAR(5));
-			ALTER TABLE foobar ALTER COLUMN bar SET STATISTICS 5, ALTER COLUMN bar SET (n_distinct = 5);
+            CREATE TABLE foobar(bar VARCHAR(5));
+            ALTER TABLE foobar ALTER COLUMN bar SET STATISTICS 5, ALTER COLUMN bar SET (n_distinct = 5);
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(bar TEXT);
-			ALTER TABLE foobar ALTER COLUMN bar SET STATISTICS 5, ALTER COLUMN bar SET (n_distinct = 5);
+            CREATE TABLE foobar(bar TEXT);
+            ALTER TABLE foobar ALTER COLUMN bar SET STATISTICS 5, ALTER COLUMN bar SET (n_distinct = 5);
 		`},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
@@ -486,12 +486,12 @@ var unmodelledObjectCases = []acceptanceTestCase{
 	{
 		name: "Refuse to re-create a domain's constraint that carries a comment",
 		oldSchemaDDL: []string{`
-			CREATE DOMAIN positive AS INT CONSTRAINT is_positive CHECK (VALUE > 0);
-			COMMENT ON CONSTRAINT is_positive ON DOMAIN positive IS 'some comment';
+            CREATE DOMAIN positive AS INT CONSTRAINT is_positive CHECK (VALUE > 0);
+            COMMENT ON CONSTRAINT is_positive ON DOMAIN positive IS 'some comment';
 		`},
 		newSchemaDDL: []string{`
-			CREATE DOMAIN positive AS INT CONSTRAINT is_positive CHECK (VALUE >= 0);
-			COMMENT ON CONSTRAINT is_positive ON DOMAIN positive IS 'some comment';
+            CREATE DOMAIN positive AS INT CONSTRAINT is_positive CHECK (VALUE >= 0);
+            COMMENT ON CONSTRAINT is_positive ON DOMAIN positive IS 'some comment';
 		`},
 		expectedPlanErrorIs:       diff.ErrNotImplemented,
 		expectedPlanErrorContains: `comment on constraint "is_positive" on domain "public"."positive": the plan would lose it`,
@@ -512,12 +512,12 @@ var unmodelledObjectCases = []acceptanceTestCase{
 	{
 		name: "Refuse to drop a column that a rule reads",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT, bar INT);
-			CREATE RULE keep_rows AS ON DELETE TO foobar WHERE old.bar > 0 DO INSTEAD NOTHING;
+            CREATE TABLE foobar(id INT, bar INT);
+            CREATE RULE keep_rows AS ON DELETE TO foobar WHERE old.bar > 0 DO INSTEAD NOTHING;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT);
-			CREATE RULE keep_rows AS ON DELETE TO foobar DO INSTEAD NOTHING;
+            CREATE TABLE foobar(id INT);
+            CREATE RULE keep_rows AS ON DELETE TO foobar DO INSTEAD NOTHING;
 		`},
 		expectedPlanErrorIs:       diff.ErrNotImplemented,
 		expectedPlanErrorContains: `rule "keep_rows" on table "public"."foobar": it uses column "bar" of "public"."foobar", which the plan drops`,
@@ -533,9 +533,9 @@ var unmodelledObjectCases = []acceptanceTestCase{
 		planOpts:        []diff.PlanOpt{diff.WithExcludeSchemas("other")},
 		expectEmptyPlan: true,
 		expectedDBSchemaDDL: []string{`
-			CREATE SCHEMA other;
-			CREATE TABLE other.foobar(bar TEXT);
-			ALTER TABLE other.foobar ALTER COLUMN bar SET STORAGE EXTERNAL;
+            CREATE SCHEMA other;
+            CREATE TABLE other.foobar(bar TEXT);
+            ALTER TABLE other.foobar ALTER COLUMN bar SET STORAGE EXTERNAL;
 		`},
 	},
 	{

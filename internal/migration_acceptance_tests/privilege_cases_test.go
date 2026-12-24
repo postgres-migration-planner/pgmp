@@ -47,8 +47,8 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT);
-				GRANT SELECT ON foobar TO app_user;
+                CREATE TABLE foobar(id INT);
+                GRANT SELECT ON foobar TO app_user;
 			`,
 		},
 		newSchemaDDL: []string{
@@ -66,8 +66,8 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT);
-				GRANT SELECT ON foobar TO app_user WITH GRANT OPTION;
+                CREATE TABLE foobar(id INT);
+                GRANT SELECT ON foobar TO app_user WITH GRANT OPTION;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -79,14 +79,14 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT);
-				GRANT SELECT ON foobar TO app_user;
+                CREATE TABLE foobar(id INT);
+                GRANT SELECT ON foobar TO app_user;
 			`,
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT);
-				GRANT SELECT ON foobar TO app_user WITH GRANT OPTION;
+                CREATE TABLE foobar(id INT);
+                GRANT SELECT ON foobar TO app_user WITH GRANT OPTION;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -98,14 +98,14 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT);
-				GRANT SELECT ON foobar TO app_user WITH GRANT OPTION;
+                CREATE TABLE foobar(id INT);
+                GRANT SELECT ON foobar TO app_user WITH GRANT OPTION;
 			`,
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT);
-				GRANT SELECT ON foobar TO app_user;
+                CREATE TABLE foobar(id INT);
+                GRANT SELECT ON foobar TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -117,8 +117,8 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT);
-				GRANT SELECT ON foobar TO app_user;
+                CREATE TABLE foobar(id INT);
+                GRANT SELECT ON foobar TO app_user;
 			`,
 		},
 		// No hazards expected since table is brand new
@@ -129,8 +129,8 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles:       []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT);
-				GRANT SELECT ON foobar TO app_user;
+                CREATE TABLE foobar(id INT);
+                GRANT SELECT ON foobar TO app_user;
 			`,
 		},
 	},
@@ -139,15 +139,15 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE SCHEMA app_schema;
-				CREATE TABLE app_schema.foobar(id INT);
+                CREATE SCHEMA app_schema;
+                CREATE TABLE app_schema.foobar(id INT);
 			`,
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE SCHEMA app_schema;
-				CREATE TABLE app_schema.foobar(id INT);
-				GRANT SELECT ON app_schema.foobar TO app_user;
+                CREATE SCHEMA app_schema;
+                CREATE TABLE app_schema.foobar(id INT);
+                GRANT SELECT ON app_schema.foobar TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -159,28 +159,28 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE SCHEMA welcome;
-				CREATE FUNCTION welcome.available_deposit_ordinal() RETURNS integer
-					LANGUAGE SQL
-					RETURN 1;
-				CREATE FUNCTION welcome.on_deposit(deposit_id uuid) RETURNS void
-					LANGUAGE SQL
-					AS $$ SELECT $$;
+                CREATE SCHEMA welcome;
+                CREATE FUNCTION welcome.available_deposit_ordinal() RETURNS integer
+                    LANGUAGE SQL
+                    RETURN 1;
+                CREATE FUNCTION welcome.on_deposit(deposit_id uuid) RETURNS void
+                    LANGUAGE SQL
+                    AS $$ SELECT $$;
 			`,
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE SCHEMA welcome;
-				CREATE FUNCTION welcome.available_deposit_ordinal() RETURNS integer
-					LANGUAGE SQL
-					RETURN 1;
-				REVOKE EXECUTE ON FUNCTION welcome.available_deposit_ordinal() FROM PUBLIC;
-				GRANT EXECUTE ON FUNCTION welcome.available_deposit_ordinal() TO app_user;
+                CREATE SCHEMA welcome;
+                CREATE FUNCTION welcome.available_deposit_ordinal() RETURNS integer
+                    LANGUAGE SQL
+                    RETURN 1;
+                REVOKE EXECUTE ON FUNCTION welcome.available_deposit_ordinal() FROM PUBLIC;
+                GRANT EXECUTE ON FUNCTION welcome.available_deposit_ordinal() TO app_user;
 
-				CREATE FUNCTION welcome.on_deposit(deposit_id uuid) RETURNS void
-					LANGUAGE SQL
-					AS $$ SELECT $$;
-				REVOKE EXECUTE ON FUNCTION welcome.on_deposit(uuid) FROM PUBLIC;
+                CREATE FUNCTION welcome.on_deposit(deposit_id uuid) RETURNS void
+                    LANGUAGE SQL
+                    AS $$ SELECT $$;
+                REVOKE EXECUTE ON FUNCTION welcome.on_deposit(uuid) FROM PUBLIC;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{

@@ -372,7 +372,7 @@ var defaultPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC; CREATE TABLE secret(id INT); REVOKE ALL ON secret FROM PUBLIC;`},
 		expectedPlanDDL: []string{
 			`CREATE TABLE "public"."secret" (
-	"id" integer
+    "id" integer
 )`,
 			`ALTER TABLE "public"."secret" OWNER TO "postgres"`,
 			`REVOKE SELECT ON "public"."secret" FROM PUBLIC`,
@@ -388,31 +388,31 @@ var defaultPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles:        []string{"app_user"},
 		oldSchemaDDL: []string{``},
 		newSchemaDDL: []string{`
-			ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user;
-			ALTER DEFAULT PRIVILEGES GRANT USAGE ON SEQUENCES TO app_user;
-			ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO app_user;
-			ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
-			ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;
-			CREATE SCHEMA kept;
-			CREATE SCHEMA closed;
-			REVOKE USAGE ON SCHEMA closed FROM app_user;
-			CREATE TABLE kept.a(id SERIAL);
-			CREATE TABLE closed.a(id SERIAL);
-			REVOKE ALL ON closed.a, closed.a_id_seq FROM app_user;
-			CREATE VIEW closed.v AS SELECT id FROM closed.a;
-			REVOKE ALL ON closed.v FROM app_user;
-			CREATE MATERIALIZED VIEW closed.m AS SELECT id FROM closed.a;
-			REVOKE ALL ON closed.m FROM app_user;
-			CREATE TYPE kept.mood AS ENUM ('ok');
-			CREATE TYPE closed.mood AS ENUM ('ok');
-			GRANT USAGE ON TYPE closed.mood TO PUBLIC;
-			CREATE DOMAIN closed.positive AS INT;
-			GRANT USAGE ON DOMAIN closed.positive TO PUBLIC;
-			CREATE TYPE closed.pair AS (a INT);
-			GRANT USAGE ON TYPE closed.pair TO PUBLIC;
-			CREATE FUNCTION kept.f() RETURNS INT LANGUAGE sql RETURN 1;
-			CREATE PROCEDURE closed.p() LANGUAGE sql BEGIN ATOMIC SELECT 1; END;
-			GRANT EXECUTE ON PROCEDURE closed.p() TO PUBLIC;
+            ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO app_user;
+            ALTER DEFAULT PRIVILEGES GRANT USAGE ON SEQUENCES TO app_user;
+            ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO app_user;
+            ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
+            ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;
+            CREATE SCHEMA kept;
+            CREATE SCHEMA closed;
+            REVOKE USAGE ON SCHEMA closed FROM app_user;
+            CREATE TABLE kept.a(id SERIAL);
+            CREATE TABLE closed.a(id SERIAL);
+            REVOKE ALL ON closed.a, closed.a_id_seq FROM app_user;
+            CREATE VIEW closed.v AS SELECT id FROM closed.a;
+            REVOKE ALL ON closed.v FROM app_user;
+            CREATE MATERIALIZED VIEW closed.m AS SELECT id FROM closed.a;
+            REVOKE ALL ON closed.m FROM app_user;
+            CREATE TYPE kept.mood AS ENUM ('ok');
+            CREATE TYPE closed.mood AS ENUM ('ok');
+            GRANT USAGE ON TYPE closed.mood TO PUBLIC;
+            CREATE DOMAIN closed.positive AS INT;
+            GRANT USAGE ON DOMAIN closed.positive TO PUBLIC;
+            CREATE TYPE closed.pair AS (a INT);
+            GRANT USAGE ON TYPE closed.pair TO PUBLIC;
+            CREATE FUNCTION kept.f() RETURNS INT LANGUAGE sql RETURN 1;
+            CREATE PROCEDURE closed.p() LANGUAGE sql BEGIN ATOMIC SELECT 1; END;
+            GRANT EXECUTE ON PROCEDURE closed.p() TO PUBLIC;
 		`},
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate, diff.MigrationHazardTypeHasUntrackableDependencies},
 	},
@@ -423,12 +423,12 @@ var defaultPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles:        []string{"app_user"},
 		oldSchemaDDL: []string{`CREATE SCHEMA opened; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; ALTER DEFAULT PRIVILEGES IN SCHEMA opened GRANT EXECUTE ON ROUTINES TO PUBLIC; ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON ROUTINES TO app_user;`},
 		newSchemaDDL: []string{`
-			CREATE SCHEMA opened;
-			ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
-			ALTER DEFAULT PRIVILEGES IN SCHEMA opened GRANT EXECUTE ON ROUTINES TO PUBLIC;
-			ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON ROUTINES TO app_user;
-			CREATE FUNCTION opened.f() RETURNS INT LANGUAGE sql RETURN 1;
-			CREATE FUNCTION public.f() RETURNS INT LANGUAGE sql RETURN 1;
+            CREATE SCHEMA opened;
+            ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA opened GRANT EXECUTE ON ROUTINES TO PUBLIC;
+            ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON ROUTINES TO app_user;
+            CREATE FUNCTION opened.f() RETURNS INT LANGUAGE sql RETURN 1;
+            CREATE FUNCTION public.f() RETURNS INT LANGUAGE sql RETURN 1;
 		`},
 		expectedPlanDDL: []string{
 			`SET check_function_bodies = off`,
@@ -469,15 +469,15 @@ RETURN 1
 		name:  `A new schema starts from the rule of its owner`,
 		roles: []string{"app_user", "other_role"},
 		oldSchemaDDL: []string{`
-			ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO app_user;
-			ALTER DEFAULT PRIVILEGES FOR ROLE other_role GRANT USAGE ON SCHEMAS TO PUBLIC;
+            ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO app_user;
+            ALTER DEFAULT PRIVILEGES FOR ROLE other_role GRANT USAGE ON SCHEMAS TO PUBLIC;
 		`},
 		newSchemaDDL: []string{`
-			ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO app_user;
-			ALTER DEFAULT PRIVILEGES FOR ROLE other_role GRANT USAGE ON SCHEMAS TO PUBLIC;
-			CREATE SCHEMA theirs AUTHORIZATION other_role;
-			REVOKE USAGE ON SCHEMA theirs FROM PUBLIC;
-			GRANT USAGE ON SCHEMA theirs TO app_user;
+            ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO app_user;
+            ALTER DEFAULT PRIVILEGES FOR ROLE other_role GRANT USAGE ON SCHEMAS TO PUBLIC;
+            CREATE SCHEMA theirs AUTHORIZATION other_role;
+            REVOKE USAGE ON SCHEMA theirs FROM PUBLIC;
+            GRANT USAGE ON SCHEMA theirs TO app_user;
 		`},
 		expectedPlanDDL: []string{
 			`CREATE SCHEMA "theirs" AUTHORIZATION "other_role"`,
@@ -492,7 +492,7 @@ RETURN 1
 		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO other_role; CREATE TABLE theirs(id INT); ALTER TABLE theirs OWNER TO other_role;`},
 		expectedPlanDDL: []string{
 			`CREATE TABLE "public"."theirs" (
-	"id" integer
+    "id" integer
 )`,
 			`ALTER TABLE "public"."theirs" OWNER TO "other_role"`,
 		},
@@ -628,7 +628,7 @@ RETURN 1
 		expectedDBSchemaDDL: []string{`CREATE SCHEMA app; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC; CREATE TABLE app.secret(id INT); REVOKE ALL ON app.secret FROM PUBLIC;`},
 		expectedPlanDDL: []string{
 			`CREATE TABLE "app"."secret" (
-	"id" integer
+    "id" integer
 )`,
 			`ALTER TABLE "app"."secret" OWNER TO "postgres"`,
 			`REVOKE SELECT ON "app"."secret" FROM PUBLIC`,

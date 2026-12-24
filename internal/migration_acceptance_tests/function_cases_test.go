@@ -77,12 +77,12 @@ var functionAcceptanceTestCases = []acceptanceTestCase{
 		oldSchemaDDL: nil,
 		newSchemaDDL: []string{
 			`
-			CREATE SCHEMA app;
-			CREATE TABLE app.dead_letter(id int);
-			CREATE FUNCTION app.record_dead_letter()
-			RETURNS void
-			LANGUAGE sql
-			AS $$ INSERT INTO app.dead_letter(id) VALUES (1) $$;
+            CREATE SCHEMA app;
+            CREATE TABLE app.dead_letter(id int);
+            CREATE FUNCTION app.record_dead_letter()
+            RETURNS void
+            LANGUAGE sql
+            AS $$ INSERT INTO app.dead_letter(id) VALUES (1) $$;
 			`,
 		},
 		// PostgreSQL resolves the body at CREATE time, and a string-body function records no
@@ -1240,22 +1240,22 @@ var functionAcceptanceTestCases = []acceptanceTestCase{
 		// plan's ordering of the function's create and the table's statements.
 		planOpts: []diff.PlanOpt{diff.WithDoNotValidatePlan()},
 		oldSchemaDDL: []string{`
-			CREATE TABLE items (id bigint, sort_order integer);
-			CREATE FUNCTION next_sort_order() RETURNS integer
-				LANGUAGE sql
-				BEGIN ATOMIC
-					SELECT COALESCE(max(sort_order), 0) + 1 FROM items;
-				END;
-			ALTER TABLE items ALTER COLUMN sort_order SET DEFAULT next_sort_order();
+            CREATE TABLE items (id bigint, sort_order integer);
+            CREATE FUNCTION next_sort_order() RETURNS integer
+                LANGUAGE sql
+                BEGIN ATOMIC
+                    SELECT COALESCE(max(sort_order), 0) + 1 FROM items;
+                END;
+            ALTER TABLE items ALTER COLUMN sort_order SET DEFAULT next_sort_order();
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE items (id bigint, sort_order integer);
-			CREATE FUNCTION next_sort_order() RETURNS integer
-				LANGUAGE sql
-				BEGIN ATOMIC
-					SELECT COALESCE(max(sort_order), 0) + 2 FROM items;
-				END;
-			ALTER TABLE items ALTER COLUMN sort_order SET DEFAULT next_sort_order();
+            CREATE TABLE items (id bigint, sort_order integer);
+            CREATE FUNCTION next_sort_order() RETURNS integer
+                LANGUAGE sql
+                BEGIN ATOMIC
+                    SELECT COALESCE(max(sort_order), 0) + 2 FROM items;
+                END;
+            ALTER TABLE items ALTER COLUMN sort_order SET DEFAULT next_sort_order();
 		`},
 	},
 	{
@@ -1263,22 +1263,22 @@ var functionAcceptanceTestCases = []acceptanceTestCase{
 		expectEmptyPlan: true,
 		planOpts:        []diff.PlanOpt{diff.WithDoNotValidatePlan()},
 		oldSchemaDDL: []string{`
-			CREATE TABLE items (id bigint, sort_order integer);
-			CREATE FUNCTION next_sort_order() RETURNS integer
-				LANGUAGE sql
-				BEGIN ATOMIC
-					SELECT COALESCE(max(sort_order), 0) + 1 FROM items;
-				END;
-			ALTER TABLE items ALTER COLUMN sort_order SET DEFAULT next_sort_order();
+            CREATE TABLE items (id bigint, sort_order integer);
+            CREATE FUNCTION next_sort_order() RETURNS integer
+                LANGUAGE sql
+                BEGIN ATOMIC
+                    SELECT COALESCE(max(sort_order), 0) + 1 FROM items;
+                END;
+            ALTER TABLE items ALTER COLUMN sort_order SET DEFAULT next_sort_order();
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE items (id bigint, sort_order integer);
-			CREATE FUNCTION next_sort_order() RETURNS integer
-				LANGUAGE sql
-				BEGIN ATOMIC
-					SELECT COALESCE(max(sort_order), 0) + 1 FROM items;
-				END;
-			ALTER TABLE items ALTER COLUMN sort_order SET DEFAULT next_sort_order();
+            CREATE TABLE items (id bigint, sort_order integer);
+            CREATE FUNCTION next_sort_order() RETURNS integer
+                LANGUAGE sql
+                BEGIN ATOMIC
+                    SELECT COALESCE(max(sort_order), 0) + 1 FROM items;
+                END;
+            ALTER TABLE items ALTER COLUMN sort_order SET DEFAULT next_sort_order();
 		`},
 	},
 	{

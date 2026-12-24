@@ -11,14 +11,14 @@ import (
 // policy exists again, so no query is refused in between.
 func TestRLSIsEnabledAfterAPolicyRestoredAroundAFunction(t *testing.T) {
 	plan := generatePlanFromDB(t, `
-		CREATE TABLE t(id INT PRIMARY KEY);
-		CREATE FUNCTION visible_ids() RETURNS SETOF INT LANGUAGE SQL STABLE AS 'SELECT 1';
-		CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (id IN (SELECT visible_ids()));
+        CREATE TABLE t(id INT PRIMARY KEY);
+        CREATE FUNCTION visible_ids() RETURNS SETOF INT LANGUAGE SQL STABLE AS 'SELECT 1';
+        CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (id IN (SELECT visible_ids()));
 	`, `
-		CREATE TABLE t(id INT PRIMARY KEY);
-		CREATE FUNCTION visible_ids() RETURNS SETOF BIGINT LANGUAGE SQL STABLE AS 'SELECT 1::bigint';
-		CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (id IN (SELECT visible_ids()));
-		ALTER TABLE t ENABLE ROW LEVEL SECURITY;
+        CREATE TABLE t(id INT PRIMARY KEY);
+        CREATE FUNCTION visible_ids() RETURNS SETOF BIGINT LANGUAGE SQL STABLE AS 'SELECT 1::bigint';
+        CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (id IN (SELECT visible_ids()));
+        ALTER TABLE t ENABLE ROW LEVEL SECURITY;
 	`)
 
 	create := statementIndex(plan, `CREATE POLICY "t_read"`)
