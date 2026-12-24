@@ -16,6 +16,14 @@ re-creates dependents around a change that cannot be made in place.
   reads. The function is created after those objects, and is dropped and
   created again around a change to a column it reads (a changed type, a dropped
   column) or to a view or materialized view it reads that is re-created.
+- **A stored expression of a table's row type.** Since the releases of
+  2026-11-12 (14.25, 15.20, 16.16, 17.12, 18.7) PostgreSQL refuses to add a column
+  that gives the rows a value (a default, an identity, a generated column), or to
+  change the type or the generation expression of any column, while a
+  SQL-standard body or a parameter default holds an expression of the table's row
+  type, such as a parameter that the body uses. On such a server the function is
+  dropped and created again around the change. A procedure is not, and the plan
+  fails validation.
 - **Canonical comparison.** Two functions are the same function when their
   definitions are the same after PostgreSQL has printed them back, so the plan
   reports no change between two databases that hold the same function.

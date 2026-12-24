@@ -668,6 +668,31 @@ SELECT
         -- sqlfluff's RF01 cannot resolve an alias of a table function.
         ORDER BY COALESCE(role_r.rolname, ''), acl.privilege_type -- noqa: RF01
     )::TEXT [] AS privileges, -- noqa: RF04
+    -- The tables of whose row type, or of an array of it, a stored expression
+    -- is: a parameter that a SQL-standard body or a parameter default uses, a
+    -- field of a composite type, or a row that is cast to it.
+    ARRAY(
+        SELECT DISTINCT
+            JSONB_BUILD_OBJECT(
+                'schema', row_namespace.nspname, 'name', row_class.relname
+            )::TEXT
+        FROM
+            REGEXP_MATCHES(
+                CONCAT(pg_proc.prosqlbody, pg_proc.proargdefaults),
+                ':(?:paramtype|resulttype|row_typeid) (\d+)',
+                'g'
+            ) AS stored_type (oids)
+        INNER JOIN pg_catalog.pg_type AS expression_type
+            ON expression_type.oid = stored_type.oids[1]::OID
+        INNER JOIN pg_catalog.pg_class AS row_class
+            ON
+                row_class.reltype IN (
+                    expression_type.oid, expression_type.typelem
+                )
+                AND row_class.relkind = 'r'
+        INNER JOIN pg_catalog.pg_namespace AS row_namespace
+            ON row_class.relnamespace = row_namespace.oid
+    )::TEXT [] AS stored_row_types,
     pg_catalog.pg_get_function_identity_arguments(
         pg_proc.oid
     ) AS func_identity_arguments,

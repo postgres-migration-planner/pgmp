@@ -745,10 +745,6 @@ func TestATableThatMovesToAnotherSchema(t *testing.T) {
 	`
 	const rows = `INSERT INTO a.t (amount, note) VALUES (10, 'x'), (20, 'y'); INSERT INTO child VALUES (2);`
 	in := func(schemaName string) string { return fmt.Sprintf(belongings, schemaName) }
-	// The newest minor versions of PostgreSQL refuse to add a column with a default under such a function.
-	withoutRowFunction := func(ddl string) string {
-		return regexp.MustCompile(`(?m)^\s*CREATE FUNCTION amount_of.*$`).ReplaceAllString(ddl, "")
-	}
 	server := newRowsServer(t)
 
 	for _, tc := range []struct {
@@ -772,9 +768,9 @@ func TestATableThatMovesToAnotherSchema(t *testing.T) {
 		},
 		{
 			name: "with a column that is dropped, one that is added and an index with another name",
-			old:  `CREATE SCHEMA a; CREATE SCHEMA b;` + withoutRowFunction(in("a")) + rows,
+			old:  `CREATE SCHEMA a; CREATE SCHEMA b;` + in("a") + rows,
 			new: `CREATE SCHEMA a; CREATE SCHEMA b;` + strings.NewReplacer("note TEXT", "label INT, more INT DEFAULT 5", "t_amount", "t_by_amount").
-				Replace(withoutRowFunction(in("b"))),
+				Replace(in("b")),
 			choices: []string{"set-schema", "drop-and-create"},
 			want:    "30",
 		},
