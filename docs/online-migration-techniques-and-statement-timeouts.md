@@ -60,6 +60,13 @@ column the plan drops: it is dropped before the column.
 concurrently first. The constraint is then attached to it
 (`ADD CONSTRAINT … USING INDEX`), which is quick.
 
+A constraint keeps its deferral (`DEFERRABLE`, `INITIALLY DEFERRED`). PostgreSQL
+can alter the deferral in place only for a foreign key, so when it changes, the
+index is built again. A unique constraint is replaced online, like an index. A
+table cannot have two primary keys, so an old primary key is dropped before the
+index of the new one is built: nothing enforces it in between, and the drop
+carries a `CORRECTNESS` hazard, as for any other change of a primary key.
+
 **`EXCLUDE` constraints, and keys `WITHOUT OVERLAPS`, have no online way.**
 PostgreSQL can neither attach one to an index built before nor add it `NOT
 VALID`. `ADD CONSTRAINT` locks the table while the index is built and every row

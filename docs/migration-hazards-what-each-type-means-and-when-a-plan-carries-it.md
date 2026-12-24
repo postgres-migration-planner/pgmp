@@ -53,9 +53,10 @@ with the options, and `apply` does not run it. This type cannot be allowed.
 What the statement does depends on your rows or on what else uses the database,
 and the plan cannot check that:
 
-- the drop of a unique index or constraint before the values of its columns
-  change: until the new one is built, duplicate rows are accepted and
-  `ON CONFLICT` on those columns fails;
+- the drop of a unique index or constraint that has to go before its replacement
+  is built, such as a primary key or an index that new values can break: until
+  the new one is built, duplicate rows are accepted and `ON CONFLICT` on those
+  columns fails;
 - a type change under a unique index that the new values might not satisfy: the
   statement then fails and changes nothing (for both, see
   [Online migration techniques](online-migration-techniques-and-statement-timeouts.md#techniques));
