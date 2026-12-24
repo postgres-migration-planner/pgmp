@@ -86,4 +86,6 @@ A privilege on a single column is planned separately from a table privilege.
   declared first. Create such an extension by hand, then plan again.
 - When a plan is limited with `--include-schema`, the database-wide default
   privileges are left as they are, and new objects start from the ones the
-  database has.
+  database has. The privileges of an extension's objects are not planned, so such a
+  plan refuses a new extension, and names it, when the database-wide default
+  privileges of the role that runs it are not the ones of the target.
