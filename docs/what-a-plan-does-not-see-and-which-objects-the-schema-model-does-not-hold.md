@@ -135,8 +135,8 @@ Neither the plan nor its validation reports a difference in these:
   and ownership statements name roles that must already exist.
 - The database's own settings, privileges, owner and comment.
 - Subscriptions, which connect to another server.
-- The name of a `NOT NULL` constraint (PostgreSQL 18). PostgreSQL names it
-  itself on `SET NOT NULL`, and the plan sets it that way.
+- The name of a `NOT NULL` constraint, when one of the two schemas comes from a
+  server before PostgreSQL 18, where it has none.
 - The owner of an extension, which no statement can change.
 - Anything in `information_schema` and temporary schemas, and anything in
   `pg_catalog` but privileges and extensions. PostgreSQL does not record the

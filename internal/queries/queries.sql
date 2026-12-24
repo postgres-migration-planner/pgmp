@@ -595,6 +595,36 @@ WHERE
         (TO_JSONB(pg_constraint.*) ->> 'conenforced')::BOOLEAN, true
     );
 
+-- name: GetNotNullConstraints :many
+-- Returns the names of the NOT NULL constraints of tables. PostgreSQL has them
+-- from version 18 on; before that a NOT NULL has no name and there is no row.
+SELECT
+    con.conname::TEXT AS constraint_name,
+    table_c.relname::TEXT AS table_name,
+    table_namespace.nspname::TEXT AS table_schema_name,
+    att.attname::TEXT AS column_name
+FROM pg_catalog.pg_constraint AS con
+INNER JOIN pg_catalog.pg_class AS table_c
+    ON con.conrelid = table_c.oid AND table_c.relkind IN ('r', 'p')
+INNER JOIN pg_catalog.pg_namespace AS table_namespace
+    ON table_c.relnamespace = table_namespace.oid
+INNER JOIN pg_catalog.pg_attribute AS att
+    ON con.conrelid = att.attrelid AND con.conkey[1] = att.attnum
+WHERE
+    con.contype = 'n'
+    AND table_namespace.nspname NOT IN ('pg_catalog', 'information_schema')
+    AND table_namespace.nspname !~ '^pg_toast'
+    AND table_namespace.nspname !~ '^pg_temp'
+    -- Exclude tables owned by extensions
+    AND NOT EXISTS (
+        SELECT depend.objid
+        FROM pg_catalog.pg_depend AS depend
+        WHERE
+            depend.classid = 'pg_class'::REGCLASS
+            AND depend.objid = table_c.oid
+            AND depend.deptype = 'e'
+    );
+
 -- name: GetForeignKeyConstraints :many
 SELECT
     pg_constraint.conname::TEXT AS constraint_name,

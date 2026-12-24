@@ -82,6 +82,7 @@ type Schema struct {
 	Indexes                        []Index
 	ExtendedStatistics             []ExtendedStatistics
 	ForeignKeyConstraints          []ForeignKeyConstraint
+	NotNullConstraints             []NotNullConstraint
 	Sequences                      []Sequence
 	Functions                      []Function
 	Procedures                     []Procedure
@@ -147,6 +148,7 @@ func (s Schema) Normalize() Schema {
 	}
 	s.ExtendedStatistics = normExtendedStatistics
 	s.ForeignKeyConstraints = sortSchemaObjectsByName(s.ForeignKeyConstraints)
+	s.NotNullConstraints = sortSchemaObjectsByName(s.NotNullConstraints)
 
 	var normSequences []Sequence
 	for _, seq := range sortSchemaObjectsByName(s.Sequences) {
@@ -860,6 +862,20 @@ func (c CheckConstraint) GetName() string {
 	return c.Name
 }
 
+// NotNullConstraint is the name of the constraint behind the NOT NULL of a table's column. Whether the column
+// has one is Column.IsNullable. PostgreSQL has these names from version 18 on.
+type NotNullConstraint struct {
+	Table  SchemaQualifiedName
+	Column string
+	// ConstraintName is not escaped. It is unique in its table, not in its schema.
+	ConstraintName string
+}
+
+// GetName names the column, so that a constraint with another name is still the one of the column.
+func (n NotNullConstraint) GetName() string {
+	return FQEscapedColumnName(n.Table, n.Column)
+}
+
 type ForeignKeyConstraint struct {
 	EscapedName   string
 	OwningTable   SchemaQualifiedName
@@ -1444,6 +1460,13 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		return Schema{}, fmt.Errorf("starting foreign key constraints future: %w", err)
 	}
 
+	notNullConstraintsFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() ([]NotNullConstraint, error) {
+		return s.fetchNotNullConstraints(ctx)
+	})
+	if err != nil {
+		return Schema{}, fmt.Errorf("starting not null constraints future: %w", err)
+	}
+
 	sequencesFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() ([]Sequence, error) {
 		return s.fetchSequences(ctx)
 	})
@@ -1545,6 +1568,11 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		return Schema{}, fmt.Errorf("getting foreign key constraints: %w", err)
 	}
 
+	notNullConstraints, err := notNullConstraintsFuture.Get(ctx)
+	if err != nil {
+		return Schema{}, fmt.Errorf("getting not null constraints: %w", err)
+	}
+
 	sequences, err := sequencesFuture.Get(ctx)
 	if err != nil {
 		return Schema{}, fmt.Errorf("getting sequences: %w", err)
@@ -1601,6 +1629,7 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		Indexes:               indexes,
 		ExtendedStatistics:    extendedStatistics,
 		ForeignKeyConstraints: fkCons,
+		NotNullConstraints:    notNullConstraints,
 		Sequences:             sequences,
 		Functions:             functions,
 		Procedures:            procedures,
@@ -2407,6 +2436,28 @@ func (s *schemaFetcher) buildIndex(rawIndex queries.GetIndexesRow) (Index, error
 
 		DependsOnFunctions: dependsOnFunctions,
 	}, nil
+}
+
+func (s *schemaFetcher) fetchNotNullConstraints(ctx context.Context) ([]NotNullConstraint, error) {
+	rows, err := s.q.GetNotNullConstraints(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("GetNotNullConstraints: %w", err)
+	}
+	var constraints []NotNullConstraint
+	for _, row := range rows {
+		constraints = append(constraints, NotNullConstraint{
+			Table:          buildNameFromUnescaped(row.TableName, row.TableSchemaName),
+			Column:         row.ColumnName,
+			ConstraintName: row.ConstraintName,
+		})
+	}
+	return filterSliceByName(
+		constraints,
+		func(c NotNullConstraint) SchemaQualifiedName {
+			return c.Table
+		},
+		s.nameFilter,
+	), nil
 }
 
 func (s *schemaFetcher) fetchForeignKeyCons(ctx context.Context) ([]ForeignKeyConstraint, error) {
