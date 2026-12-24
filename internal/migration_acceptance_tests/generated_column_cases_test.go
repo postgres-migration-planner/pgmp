@@ -3,6 +3,7 @@ package migration_acceptance_tests
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +17,8 @@ const (
 	setExpressionMinServerVersion = 170000
 	// virtualColumnMinServerVersion is the first server with virtual generated columns.
 	virtualColumnMinServerVersion = 180000
+	// dropExpressionMinServerVersion is the first server on which a stored generated column can become a plain one.
+	dropExpressionMinServerVersion = 150000
 )
 
 // rewriteHazards are the hazards of rewriting a stored column and collecting its statistics again.
@@ -478,7 +481,15 @@ func TestGeneratedColumnTestCases(t *testing.T) {
 	version := serverVersion(t)
 
 	cases := append([]acceptanceTestCase(nil), refusedStoredColumnCases...)
-	cases = append(cases, plainAndStoredColumnCases...)
+	for _, tc := range plainAndStoredColumnCases {
+		// Every case that makes no plain column a generated one, and the swap, which does both.
+		dropsExpression := !slices.Contains(tc.keptOptions, "drop-and-create") || strings.HasPrefix(tc.name, "Swap")
+		if version < dropExpressionMinServerVersion && dropsExpression {
+			tc.expectedPlanErrorIs = diff.ErrNotImplemented
+			tc.expectedPlanErrorContains = "DROP EXPRESSION"
+		}
+		cases = append(cases, tc)
+	}
 	cases = append(cases, renamedReadColumnCases...)
 	if version >= setExpressionMinServerVersion {
 		cases = append(cases, recreatedReadColumnCases...)
@@ -512,6 +523,9 @@ func TestPlainAndGeneratedColumnOnRows(t *testing.T) {
 	becameStored := migrateRows(t, []string{plain, "INSERT INTO foobar VALUES (1, 100), (2, 200);"}, []string{stored}, "drop-and-create")
 	assert.Equal(t, 2, valueOfB(becameStored), "the expression gives the value")
 
+	if serverVersion(t) < dropExpressionMinServerVersion {
+		return // The plan is refused there.
+	}
 	becamePlain := migrateRows(t, []string{stored, "INSERT INTO foobar(a) VALUES (1), (2);"}, []string{plain})
 	assert.Equal(t, 2, valueOfB(becamePlain), "the stored value stays")
 	_, err := becamePlain.Exec("UPDATE foobar SET b = 50 WHERE a = 1")

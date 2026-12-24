@@ -55,7 +55,10 @@ neither is a procedure with a `BEGIN ATOMIC` body: PostgreSQL then refuses the
 drop and the plan fails validation.
 
 A stored generated column becomes a plain one with `ALTER COLUMN … DROP
-EXPRESSION`. The values stay, and so does everything that reads the column.
+EXPRESSION`. The values stay, and so does everything that reads the column. It
+is refused on PostgreSQL 14, where the column would go on depending on the
+functions and types of the expression: dropping one of them later would drop the
+column, with its values and without an error.
 PostgreSQL has no such statement for a virtual column, whose values are not
 stored: it is dropped and added again too, and is the same stop.
 

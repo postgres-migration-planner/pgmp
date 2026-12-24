@@ -19,6 +19,11 @@ func isRecreated(old, new schema.Column) bool {
 		(old.GeneratedColumnType == schema.GeneratedColumnTypeVirtual && new.GeneratedColumnType == "")
 }
 
+// dropExpressionMinServerVersion is the first server on which DROP EXPRESSION leaves nothing of the expression. On
+// PostgreSQL 14 the column goes on depending on every function and type that the expression used, and dropping one
+// of these, at any time later, drops the column with its values and without a word.
+const dropExpressionMinServerVersion = 150000
+
 // losesExpression reports whether a stored generated column becomes a plain one, which keeps its values.
 func losesExpression(old, new schema.Column) bool {
 	return old.GeneratedColumnType == schema.GeneratedColumnTypeStored && new.GeneratedColumnType == ""

@@ -2133,6 +2133,11 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 	// The new expression comes before a "NOT NULL" that only it satisfies, and after dropping one that only
 	// the old expression satisfies.
 	if losesExpression(oldColumn, newColumn) {
+		if csg.serverVersionNum < dropExpressionMinServerVersion {
+			return nil, fmt.Errorf("making generated column %s of table %s a plain one: after DROP EXPRESSION, PostgreSQL 14 "+
+				"drops the column together with a function or a type that the expression used. PostgreSQL 15 does not: %w",
+				schema.EscapeIdentifier(newColumn.Name), csg.tableName.GetFQEscapedName(), ErrNotImplemented)
+		}
 		// Every other property of a generated column is fixed until then.
 		stmts = append(stmts, keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("%s DROP EXPRESSION", alterColumnPrefix),
