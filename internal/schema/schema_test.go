@@ -281,8 +281,8 @@ var (
 			GRANT SELECT (content, author) ON schema_2.foo TO some_role_1;
 			GRANT UPDATE (content) ON schema_2.foo TO some_role_2 WITH GRANT OPTION;
 		`},
-			expectedHash:           "5f93c973966f2a33",
-			expectedHashBeforePG15: "a9ac67b39d6a5d2f",
+			expectedHash:           "1553b119e206035d",
+			expectedHashBeforePG15: "b0abd6e428007747",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -732,8 +732,8 @@ var (
 			ALTER TABLE foo_fk_1 ADD CONSTRAINT foo_fk_1_fk FOREIGN KEY (author, content) REFERENCES foo_1 (author, content)
 				NOT VALID;
 		`},
-			expectedHash:           "ee73cc20948425b1",
-			expectedHashBeforePG15: "770ce7b1079f6815",
+			expectedHash:           "336c06f5d4cb03fc",
+			expectedHashBeforePG15: "d59e0af66da04320",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
@@ -1373,8 +1373,8 @@ var (
 				CREATE TYPE pg_temp.color AS ENUM ('red', 'green', 'blue');
 			`},
 			// Assert empty schema hash, since we want to validate specifically that this hash is deterministic
-			expectedHash:           "45f615bc7f54511b",
-			expectedHashBeforePG15: "aabdbebaa612451",
+			expectedHash:           "e4fc969536b57fd6",
+			expectedHashBeforePG15: "f5d97b72985120f4",
 			expectedSchema: Schema{
 				NamedSchemas: []NamedSchema{
 					publicSchema,
