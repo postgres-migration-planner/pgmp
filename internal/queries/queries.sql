@@ -704,7 +704,8 @@ WHERE
 -- so the relation waits for every type they name.
 -- Used to drive cascading drop+recreate of functions and procedures when the
 -- attribute list of a composite type changes, and to order a composite type
--- before the tables and routines that use it.
+-- before the tables, views and routines that use it. An expression that reads an
+-- attribute, `(some_value).some_attribute`, depends on the relation of the type.
 WITH dependent_object AS (
     SELECT
         sqlc.arg(system_catalog)::REGCLASS AS classid,
@@ -759,10 +760,17 @@ INNER JOIN pg_catalog.pg_depend AS depend
     ON
         dependent_object.classid = depend.classid
         AND dependent_object.objid = depend.objid
+LEFT JOIN pg_catalog.pg_class AS read_relation
+    ON
+        depend.refclassid = 'pg_class'::REGCLASS
+        AND depend.refobjid = read_relation.oid
+        AND read_relation.relkind = 'c'
 INNER JOIN pg_catalog.pg_type AS referenced_type
     ON
-        depend.refclassid = 'pg_type'::REGCLASS
-        AND depend.refobjid = referenced_type.oid
+        referenced_type.oid = CASE
+            WHEN depend.refclassid = 'pg_type'::REGCLASS THEN depend.refobjid
+            ELSE read_relation.reltype
+        END
 INNER JOIN pg_catalog.pg_type AS pg_type
     ON
         (
