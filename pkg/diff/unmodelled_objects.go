@@ -24,7 +24,15 @@ func refuseUnmodelledChanges(diff schemaDiff) error {
 	refuse := func(object schema.UnmodelledObject, reason string) {
 		refusals = append(refusals, fmt.Sprintf("%s: %s", object.Name, reason))
 	}
+	hasOtherRulesOutsideFilter := !slices.Equal(rulesOutsideFilter(diff.old), rulesOutsideFilter(diff.new))
 	for _, extension := range diff.extensionDiffs.adds {
+		if hasOtherRulesOutsideFilter {
+			refusals = append(refusals, fmt.Sprintf("extension %s: the plan is limited to given schemas and leaves the "+
+				"database-wide default privileges as they are. They are not the ones of the target, so the objects of the "+
+				"extension could get other privileges. Make these default privileges the same, or create the extension by hand",
+				extension.EscapedName))
+			continue
+		}
 		if extension.PrecedesDefaultPrivileges {
 			refusals = append(refusals, fmt.Sprintf("extension %s: the target creates it before default privileges "+
 				"that would change the privileges of its objects, or changes these by hand. %s",
@@ -80,6 +88,21 @@ func refuseUnmodelledChanges(diff schemaDiff) error {
 	}
 	return fmt.Errorf("the migration changes what no statement is planned for:\n- %s\n%w",
 		strings.Join(refusals, "\n- "), ErrNotImplemented)
+}
+
+// rulesOutsideFilter returns the database-wide default privileges that a plan limited to given schemas does not
+// change, as far as they reach the objects of an extension that the plan creates. No extension creates a large
+// object.
+func rulesOutsideFilter(s schema.Schema) []schema.DefaultPrivilege {
+	var rules []schema.DefaultPrivilege
+	for _, rule := range s.DefaultPrivilegesOutsideFilter {
+		if rule.TargetRole != s.ApplyingRole || rule.ObjectType == "LARGE OBJECTS" {
+			continue
+		}
+		rule.TargetRole = "" // The two schemas can come from servers with different roles.
+		rules = append(rules, rule)
+	}
+	return rules
 }
 
 const takeOffBothSides = "Remove it by hand and leave it out of the target, apply the plan, then add it back to both"
