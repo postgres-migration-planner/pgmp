@@ -109,6 +109,7 @@ var replicaIdentityCases = []acceptanceTestCase{
 			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
 		`},
 		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeCorrectness,
 			diff.MigrationHazardTypeIndexBuild,
 			diff.MigrationHazardTypeIndexDropped,
 		},

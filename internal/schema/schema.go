@@ -724,6 +724,16 @@ func (i GetIndexDefStatement) ToCreateIndexConcurrently() (string, error) {
 	return idxToConcurrentlyRegex.ReplaceAllString(string(i), "${0}CONCURRENTLY "), nil
 }
 
+// deferralRegex matches the deferral at the end of the output of pg_get_constraintdef for a primary key or a
+// unique constraint. PostgreSQL prints nothing after it, and a column name with these words is inside parentheses.
+var deferralRegex = regexp.MustCompile("(?: DEFERRABLE(?: INITIALLY DEFERRED)?)?$")
+
+// Deferral is what the constraint says about being checked later than its statement, with a space before it.
+// It is empty for a constraint that cannot be deferred.
+func (c IndexConstraint) Deferral() string {
+	return deferralRegex.FindString(c.ConstraintDef)
+}
+
 type (
 	IndexConstraintType string
 	RelKind             string

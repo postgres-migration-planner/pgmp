@@ -2676,8 +2676,7 @@ func (isg *indexSQLVertexGenerator) Delete(index schema.Index) ([]Statement, err
 	}
 	table := index.OwningRelName.GetName()
 	changes := columnValueChanges(isg.tableDiffsByName[table])
-	isInTheWay := oldIndexRisk(index, changes) != indexRiskNone && oldIndexGoesFirst(index, isg.tablesInNewSchemaByName[table], changes)
-	if isInTheWay && isUniquenessReplaced(index, isg.addedIndexesByTableName[table]) {
+	if oldIndexGoesFirst(index, isg.tablesInNewSchemaByName[table], changes) && isUniquenessReplaced(index, isg.addedIndexesByTableName[table]) {
 		stmts[0].Hazards = append(stmts[0].Hazards, migrationHazardUniquenessGap)
 	}
 	return stmts, nil
@@ -2834,10 +2833,11 @@ func (isg *indexSQLVertexGenerator) addIndexConstraint(index schema.Index) (Stat
 		return Statement{}, fmt.Errorf("getting constraint type as SQL: %w", err)
 	}
 	return keepsStoredData(Statement{
-		DDL: fmt.Sprintf("%s %s USING INDEX %s",
+		DDL: fmt.Sprintf("%s %s USING INDEX %s%s",
 			addConstraintPrefix(index.OwningRelName, index.Constraint.EscapedConstraintName),
 			sqlConstraintType,
-			index.GetSchemaQualifiedName().EscapedName),
+			index.GetSchemaQualifiedName().EscapedName,
+			index.Constraint.Deferral()),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 	}), nil
