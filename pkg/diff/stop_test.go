@@ -134,6 +134,12 @@ func TestEveryKindOfStop(t *testing.T) {
 			stops: map[string][]string{`table "public"."t"`: {"drop"}},
 		},
 		{
+			name:  "a plain column that becomes a generated one",
+			old:   `CREATE TABLE t (a INT, b INT); INSERT INTO t VALUES (1, 5);`,
+			new:   `CREATE TABLE t (a INT, b INT GENERATED ALWAYS AS (a * 2) STORED);`,
+			stops: map[string][]string{`column "public"."t"."b"`: {"drop-and-create"}},
+		},
+		{
 			name:  "a dropped sequence",
 			old:   `CREATE SEQUENCE numbers;`,
 			new:   ``,

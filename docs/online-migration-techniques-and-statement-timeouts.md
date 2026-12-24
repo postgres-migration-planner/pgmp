@@ -60,6 +60,13 @@ column the plan drops: it is dropped before the column.
 concurrently first. The constraint is then attached to it
 (`ADD CONSTRAINT … USING INDEX`), which is quick.
 
+A constraint keeps its deferral (`DEFERRABLE`, `INITIALLY DEFERRED`). PostgreSQL
+can alter the deferral in place only for a foreign key, so when it changes, the
+index is built again. A unique constraint is replaced online, like an index. A
+table cannot have two primary keys, so an old primary key is dropped before the
+index of the new one is built: nothing enforces it in between, and the drop
+carries a `CORRECTNESS` hazard, as for any other change of a primary key.
+
 **`EXCLUDE` constraints, and keys `WITHOUT OVERLAPS`, have no online way.**
 PostgreSQL can neither attach one to an index built before nor add it `NOT
 VALID`. `ADD CONSTRAINT` locks the table while the index is built and every row
@@ -88,6 +95,13 @@ PostgreSQL then does without a scan), and drops the temporary check. The
 temporary constraint has a generated name that starts with the tool's temporary
 prefix. If a valid constraint that says the same already exists, no temporary
 one is added.
+
+From PostgreSQL 18 on a `NOT NULL` is a constraint with a name. PostgreSQL makes
+the name from the table and the column, and adds a number when the schema has
+that name already, so it can depend on the order of the statements. The plan
+gives each one the name of the target: a statement says the name where PostgreSQL
+might give another one, and a `NOT NULL` that exists under another name is
+renamed.
 
 **Enum values.** A value is added with `ALTER TYPE … ADD VALUE`, at the position
 the target declares.

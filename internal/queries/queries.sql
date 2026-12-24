@@ -595,6 +595,36 @@ WHERE
         (TO_JSONB(pg_constraint.*) ->> 'conenforced')::BOOLEAN, true
     );
 
+-- name: GetNotNullConstraints :many
+-- Returns the names of the NOT NULL constraints of tables. PostgreSQL has them
+-- from version 18 on; before that a NOT NULL has no name and there is no row.
+SELECT
+    con.conname::TEXT AS constraint_name,
+    table_c.relname::TEXT AS table_name,
+    table_namespace.nspname::TEXT AS table_schema_name,
+    att.attname::TEXT AS column_name
+FROM pg_catalog.pg_constraint AS con
+INNER JOIN pg_catalog.pg_class AS table_c
+    ON con.conrelid = table_c.oid AND table_c.relkind IN ('r', 'p')
+INNER JOIN pg_catalog.pg_namespace AS table_namespace
+    ON table_c.relnamespace = table_namespace.oid
+INNER JOIN pg_catalog.pg_attribute AS att
+    ON con.conrelid = att.attrelid AND con.conkey[1] = att.attnum
+WHERE
+    con.contype = 'n'
+    AND table_namespace.nspname NOT IN ('pg_catalog', 'information_schema')
+    AND table_namespace.nspname !~ '^pg_toast'
+    AND table_namespace.nspname !~ '^pg_temp'
+    -- Exclude tables owned by extensions
+    AND NOT EXISTS (
+        SELECT depend.objid
+        FROM pg_catalog.pg_depend AS depend
+        WHERE
+            depend.classid = 'pg_class'::REGCLASS
+            AND depend.objid = table_c.oid
+            AND depend.deptype = 'e'
+    );
+
 -- name: GetForeignKeyConstraints :many
 SELECT
     pg_constraint.conname::TEXT AS constraint_name,
@@ -704,7 +734,9 @@ WHERE
 -- so the relation waits for every type they name.
 -- Used to drive cascading drop+recreate of functions and procedures when the
 -- attribute list of a composite type changes, and to order a composite type
--- before the tables and routines that use it.
+-- before the tables, views and routines that use it. An expression that reads
+-- an attribute, `(some_value).some_attribute`, depends on the relation of the
+-- type.
 WITH dependent_object AS (
     SELECT
         sqlc.arg(system_catalog)::REGCLASS AS classid,
@@ -759,10 +791,17 @@ INNER JOIN pg_catalog.pg_depend AS depend
     ON
         dependent_object.classid = depend.classid
         AND dependent_object.objid = depend.objid
+LEFT JOIN pg_catalog.pg_class AS read_relation
+    ON
+        depend.refclassid = 'pg_class'::REGCLASS
+        AND depend.refobjid = read_relation.oid
+        AND read_relation.relkind = 'c'
 INNER JOIN pg_catalog.pg_type AS referenced_type
     ON
-        depend.refclassid = 'pg_type'::REGCLASS
-        AND depend.refobjid = referenced_type.oid
+        referenced_type.oid = CASE
+            WHEN depend.refclassid = 'pg_type'::REGCLASS THEN depend.refobjid
+            ELSE read_relation.reltype
+        END
 INNER JOIN pg_catalog.pg_type AS pg_type
     ON
         (

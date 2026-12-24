@@ -329,8 +329,8 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		return schemaDiff{}, false, fmt.Errorf("diffing domains: %w", err)
 	}
 
-	// compositeTypesBeingRecreated tracks types whose attribute layout is changing,
-	// including composite types that must be recreated because one of their
+	// compositeTypesBeingRecreated tracks types whose attribute layout is changing in
+	// another way than by attributes added at the end, including composite types that must be recreated because one of their
 	// attribute types is being recreated. Functions and procedures that reference
 	// any of these must be force-recreated so they pick up the new layout —
 	// `CREATE OR REPLACE FUNCTION` cannot change a function's argument or return type.
@@ -363,7 +363,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 
 	fsg := newForeignKeyConstraintSQLVertexGenerator(oldAndNew[schema.Schema]{old: old, new: new}, tableDiffs)
 	foreignKeyConstraintDiffs, err := diffLists(old.ForeignKeyConstraints, new.ForeignKeyConstraints, func(old, new schema.ForeignKeyConstraint, _, _ int) (foreignKeyConstraintDiff, bool, error) {
-		return buildForeignKeyConstraintDiff(fsg, addedTablesByName, old, new)
+		return buildForeignKeyConstraintDiff(fsg, addedTablesByName, tableDiffsByName, old, new)
 	})
 	if err != nil {
 		return schemaDiff{}, false, fmt.Errorf("diffing foreign key constraints: %w", err)
@@ -524,6 +524,9 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 			// re-created). In other words, a trigger must be re-created if the owning table is re-created
 			return triggerDiff{}, true, nil
 		}
+		if namesAnyColumn(string(old.GetTriggerDefStmt), recreatedColumns(tableDiffsByName[new.OwningTable.GetName()].columnsDiff.alters)) {
+			return triggerDiff{}, true, nil
+		}
 		if keepsCallingDroppedFunction(old.DependsOnFunctions, new.DependsOnFunctions, droppedFunctions) {
 			// A trigger that keeps calling a function the plan drops cannot be replaced in place
 			// between the drop and the create, so it is dropped before the function and created
@@ -549,6 +552,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		return buildIndexDiff(indexDiffConfig{
 			addedTablesByName:            addedTablesByName,
 			addedMaterializedViewsByName: addedMaterializedViewsByName,
+			tableDiffsByName:             tableDiffsByName,
 		}, oldIndex, newIndex)
 	})
 	if err != nil {
@@ -561,7 +565,9 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		return extendedStatisticsDiff{oldAndNew[schema.ExtendedStatistics]{old: old, new: new}},
 			// Dropping the relation drops the statistics; a definition has no ALTER; and a function the
 			// statistics keep calling cannot be dropped while they exist.
+			// PostgreSQL drops the statistics with a column they read.
 			isOnNewTable || isOnNewMaterializedView || old.Def != new.Def ||
+				namesAnyColumn(old.Def, recreatedColumns(tableDiffsByName[old.OwningRelName.GetName()].columnsDiff.alters)) ||
 				keepsCallingDroppedFunction(old.DependsOnFunctions, new.DependsOnFunctions, droppedFunctions),
 			nil
 	})
@@ -661,6 +667,7 @@ func buildTableDiff(oldTable, newTable schema.Table, _, _ int) (diff tableDiff, 
 	if err != nil {
 		return tableDiff{}, false, fmt.Errorf("diffing columns: %w", err)
 	}
+	recreated := recreatedColumns(columnsDiff.alters)
 
 	checkConsDiff, err := diffLists(
 		oldTable.CheckConstraints,
@@ -668,7 +675,8 @@ func buildTableDiff(oldTable, newTable schema.Table, _, _ int) (diff tableDiff, 
 		func(old, new schema.CheckConstraint, _, _ int) (checkConstraintDiff, bool, error) {
 			recreateConstraint := (old.Expression != new.Expression) ||
 				(old.IsValid && !new.IsValid) ||
-				(old.IsInheritable != new.IsInheritable)
+				(old.IsInheritable != new.IsInheritable) ||
+				readsAnyColumn(old.KeyColumns, recreated)
 			return checkConstraintDiff{oldAndNew[schema.CheckConstraint]{old: old, new: new}},
 				recreateConstraint,
 				nil
@@ -678,7 +686,7 @@ func buildTableDiff(oldTable, newTable schema.Table, _, _ int) (diff tableDiff, 
 		return tableDiff{}, false, fmt.Errorf("diffing check cons: %w", err)
 	}
 
-	policiesDiff, err := buildPolicyDiffs(newTable.SchemaQualifiedName, oldTable.Policies, newTable.Policies)
+	policiesDiff, err := buildPolicyDiffs(newTable.SchemaQualifiedName, oldTable.Policies, newTable.Policies, recreated)
 	if err != nil {
 		return tableDiff{}, false, fmt.Errorf("diffing policies: %w", err)
 
@@ -690,7 +698,10 @@ func buildTableDiff(oldTable, newTable schema.Table, _, _ int) (diff tableDiff, 
 	}
 
 	columnPrivilegesDiff, err := diffLists(
-		oldTable.ColumnPrivileges,
+		// A column that is added again starts without the privileges of the one that is dropped.
+		slices.DeleteFunc(slices.Clone(oldTable.ColumnPrivileges), func(p schema.ColumnPrivilege) bool {
+			return readsAnyColumn([]string{p.ColumnName}, recreated)
+		}),
 		newTable.ColumnPrivileges,
 		func(old, new schema.ColumnPrivilege, _, _ int) (columnPrivilegeDiff, bool, error) {
 			// Recreate the privilege if IsGrantable changes
@@ -754,6 +765,7 @@ type indexDiffConfig struct {
 	// that are new or re-created. A re-created materialized view loses its indexes with the DROP,
 	// so they must be re-created just like the indexes of a re-created table.
 	addedMaterializedViewsByName map[string]schema.MaterializedView
+	tableDiffsByName             map[string]tableDiff
 }
 
 // buildIndexDiff builds the index diff
@@ -770,6 +782,12 @@ func buildIndexDiff(deps indexDiffConfig, old, new schema.Index) (diff indexDiff
 		new.OwningRelKind == schema.RelKindMaterializedView {
 		// DROP MATERIALIZED VIEW drops the view's indexes, so an index must be re-created if the
 		// owning materialized view is re-created, even when its definition is unchanged.
+		return indexDiff{}, true, nil
+	}
+
+	recreated := recreatedColumns(deps.tableDiffsByName[old.OwningRelName.GetName()].columnsDiff.alters)
+	if slices.ContainsFunc(old.Columns, func(c schema.IndexColumn) bool { return readsAnyColumn([]string{c.Name}, recreated) }) {
+		// PostgreSQL drops the index with the column.
 		return indexDiff{}, true, nil
 	}
 
@@ -850,6 +868,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		droppedIndexesByTableName: indexesByTableName(diff.indexDiffs.deletes),
 		targetSequences:           diff.new.Sequences,
 		targetDomains:             diff.new.Domains,
+		notNullNames:              newNotNullConstraintNames(diff.old, diff.new),
 	}), diff.tableDiffs)
 	if err != nil {
 		return nil, fmt.Errorf("resolving table diff: %w", err)
@@ -1140,9 +1159,7 @@ func identifyCompositeTypesToRecreate(old, new []schema.CompositeType, recreated
 		if !ok {
 			continue
 		}
-		// An attribute's comment is not part of the type's layout: a comment-only
-		// change is a COMMENT statement, never a re-creation.
-		if !cmp.Equal(withAttributeDescriptionsOf(oldType.Attributes, newType.Attributes), newType.Attributes) {
+		if _, ok := appendedAttributes(oldType.Attributes, newType.Attributes); !ok {
 			if oldType.IsUsedByTable {
 				return nil, fmt.Errorf("changing attributes of composite type %s used by a table column: %w", newType.GetFQEscapedName(), ErrNotImplemented)
 			}
@@ -1229,7 +1246,8 @@ func functionDependsOnAlteredColumn(function schema.Function, tableDiffsByName m
 			}
 		}
 		for _, columnDiff := range td.columnsDiff.alters {
-			if columnDiff.new.Name == dep.Column && columnDiff.old.Type != columnDiff.new.Type {
+			if columnDiff.new.Name == dep.Column &&
+				(columnDiff.old.Type != columnDiff.new.Type || isRecreated(columnDiff.old, columnDiff.new)) {
 				return true
 			}
 		}
@@ -1274,6 +1292,7 @@ type tableSQLVertexGenerator struct {
 	droppedIndexesByTableName map[string][]schema.Index
 	targetSequences           []schema.Sequence
 	targetDomains             []schema.Domain
+	notNullNames              notNullConstraintNames
 }
 
 func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
@@ -1301,7 +1320,7 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 	var stmts []Statement
 
 	stmts = append(stmts, keepsStoredData(Statement{
-		DDL:         createTableDDL(table),
+		DDL:         createTableDDL(table, t.notNullNames),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 	}))
@@ -1370,10 +1389,10 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 	return stmts, nil
 }
 
-func createTableDDL(table schema.Table) string {
+func createTableDDL(table schema.Table, notNullNames notNullConstraintNames) string {
 	var columnDefs []string
 	for _, column := range table.Columns {
-		columnDefs = append(columnDefs, "\t"+buildColumnDefinition(column))
+		columnDefs = append(columnDefs, "\t"+buildColumnDefinition(column, notNullNames.toWrite(table.SchemaQualifiedName, column.Name)))
 	}
 	createTableSb := strings.Builder{}
 	tableKind := "TABLE"
@@ -1501,7 +1520,7 @@ func (t *tableSQLVertexGenerator) alterBaseTable(diff tableDiff) ([]Statement, e
 
 	var partialGraph partialSQLGraph
 
-	columnGenerator, err := newColumnSQLVertexGenerator(diff, t.serverVersionNum, t.droppedIndexesByTableName[diff.new.GetName()], t.targetSequences, t.targetDomains)
+	columnGenerator, err := newColumnSQLVertexGenerator(diff, t.serverVersionNum, t.droppedIndexesByTableName[diff.new.GetName()], t.targetSequences, t.targetDomains, t.notNullNames)
 	if err != nil {
 		return nil, err
 	}
@@ -1520,7 +1539,7 @@ func (t *tableSQLVertexGenerator) alterBaseTable(diff tableDiff) ([]Statement, e
 		tableName:                       diff.new.SchemaQualifiedName,
 		newSchemaColumnsByName:          buildSchemaObjByNameMap(diff.new.Columns),
 		oldSchemaColumnsByName:          buildSchemaObjByNameMap(diff.old.Columns),
-		nullnessChangedColumnsByName:    buildSchemaObjByNameMap(append(expressionChangedColumns(diff), diff.columnsDiff.adds...)),
+		nullnessChangedColumnsByName:    buildSchemaObjByNameMap(slices.Concat(expressionChangedColumns(diff), recreatedColumns(diff.columnsDiff.alters), diff.columnsDiff.adds)),
 		expressionChangedVirtualColumns: expressionChangedVirtualColumns(diff),
 		deletedColumnsByName:            buildSchemaObjByNameMap(diff.columnsDiff.deletes),
 		isNewTable:                      false,
@@ -1589,7 +1608,7 @@ func tableContractPartialGraph(diffs []tableDiff, serverVersionNum int) (partial
 		if len(diff.columnsDiff.deletes) == 0 {
 			continue
 		}
-		columnGenerator, err := newColumnSQLVertexGenerator(diff, serverVersionNum, nil, nil, nil)
+		columnGenerator, err := newColumnSQLVertexGenerator(diff, serverVersionNum, nil, nil, nil, notNullConstraintNames{})
 		if err != nil {
 			return partialSQLGraph{}, err
 		}
@@ -1810,7 +1829,7 @@ func (t *tableSQLVertexGenerator) GetAddAlterDependencies(table, oldTable schema
 			oldColumn, columnExisted := oldColumnsByName[column.GetName()]
 			emitsDefaultOrDefinition = !columnExisted ||
 				(oldColumn.Default != column.Default && column.Default != "") ||
-				changesGenerationExpression(oldColumn, column)
+				writesExpression(oldColumn, column) || isRecreated(oldColumn, column)
 		}
 		if !emitsDefaultOrDefinition {
 			continue
@@ -1822,6 +1841,18 @@ func (t *tableSQLVertexGenerator) GetAddAlterDependencies(table, oldTable schema
 			deps = append(deps,
 				mustRun(t.GetSQLVertexId(table, diffTypeAddAlter)).after(buildFunctionVertexId(function, diffTypeAddAlter)),
 			)
+		}
+	}
+	newColumnsByName := buildSchemaObjByNameMap(table.Columns)
+	for _, old := range oldTable.Columns {
+		if new, isKept := newColumnsByName[old.Name]; !isKept || old.GeneratedColumnType == "" || new.GeneratedColumnType != "" {
+			continue
+		}
+		// The expression goes before a function that only it calls.
+		for _, function := range old.DefaultDependsOnFunctions {
+			if t.droppedFunctionNames[function.GetName()] {
+				deps = append(deps, mustRun(t.GetSQLVertexId(table, diffTypeAddAlter)).before(buildFunctionVertexId(function, diffTypeDelete)))
+			}
 		}
 	}
 	// A table's policy creates and replacements are not its statements and add no dependency here:
@@ -1846,8 +1877,8 @@ func getDangerousNotNullAlters(alteredCols []columnDiff, newSchemaCCs []schema.C
 
 	var dangerousNotNullAlters []columnDiff
 	for _, colDiff := range alteredCols {
-		if changesGenerationExpression(colDiff.old, colDiff.new) {
-			// A check constraint added before the alter would test the values of the old expression.
+		if changesGenerationExpression(colDiff.old, colDiff.new) || isRecreated(colDiff.old, colDiff.new) {
+			// A check constraint added before the alter would test the old values.
 			continue
 		}
 		if colDiff.old.IsNullable && !colDiff.new.IsNullable && !safeColsByName[colDiff.new.Name] {
@@ -1952,6 +1983,8 @@ type columnSQLVertexGenerator struct {
 	isNamedByPublication bool
 	// addedColumnsByName holds the columns the plan adds to the table.
 	addedColumnsByName map[string]schema.Column
+	// alteredColumnsByName holds the columns that stay.
+	alteredColumnsByName map[string]columnDiff
 	// previousAddedColumnByName maps each column the plan adds to the added column that runs right
 	// before it (see addedColumnsInAddOrder).
 	previousAddedColumnByName map[string]string
@@ -1962,10 +1995,11 @@ type columnSQLVertexGenerator struct {
 	// domainDefaultCanDraw is whether a domain that the table uses has a default that is not known to draw from no
 	// sequence. A column without a default of its own takes the one of its domain.
 	domainDefaultCanDraw bool
+	notNullNames         notNullConstraintNames
 }
 
 // newColumnSQLVertexGenerator builds the column generator of a table the plan keeps.
-func newColumnSQLVertexGenerator(diff tableDiff, serverVersionNum int, droppedIndexes []schema.Index, targetSequences []schema.Sequence, targetDomains []schema.Domain) (sqlVertexGenerator[schema.Column, columnDiff], error) {
+func newColumnSQLVertexGenerator(diff tableDiff, serverVersionNum int, droppedIndexes []schema.Index, targetSequences []schema.Sequence, targetDomains []schema.Domain, notNullNames notNullConstraintNames) (sqlVertexGenerator[schema.Column, columnDiff], error) {
 	addOrder, err := addedColumnsInAddOrder(diff.new, diff.columnsDiff.adds)
 	if err != nil {
 		return nil, fmt.Errorf("ordering the columns added to %s: %w", diff.new.GetFQEscapedName(), err)
@@ -1980,12 +2014,14 @@ func newColumnSQLVertexGenerator(diff tableDiff, serverVersionNum int, droppedIn
 		hasCheckConstraint:        len(diff.old.CheckConstraints) > 0,
 		isNamedByPublication:      diff.old.IsNamedByPublication,
 		addedColumnsByName:        buildSchemaObjByNameMap(diff.columnsDiff.adds),
+		alteredColumnsByName:      buildDiffByNameMap[schema.Column, columnDiff](diff.columnsDiff.alters),
 		previousAddedColumnByName: previousAddedColumnByName,
 		unprovenIndexesByColumn:   unprovenIndexesByColumn(diff, droppedIndexes),
 		targetSequences:           targetSequences,
 		domainDefaultCanDraw: slices.ContainsFunc(targetDomains, func(d schema.Domain) bool {
 			return d.Default != "" && !d.DefaultDrawsNothing && dependsOnDomain(diff.new.DependsOnDomains, d.GetName())
 		}),
+		notNullNames: notNullNames,
 	}), nil
 }
 
@@ -2040,7 +2076,7 @@ func addedColumnsInAddOrder(newTable schema.Table, addedColumns []schema.Column)
 
 func (csg *columnSQLVertexGenerator) Add(column schema.Column) ([]Statement, error) {
 	stmt := keepsStoredData(Statement{
-		DDL:         fmt.Sprintf("%s ADD COLUMN %s", alterTablePrefix(csg.tableName), buildColumnDefinition(column)),
+		DDL:         fmt.Sprintf("%s ADD COLUMN %s", alterTablePrefix(csg.tableName), buildColumnDefinition(column, csg.notNullNames.toWrite(csg.tableName, column.Name))),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 	})
@@ -2067,11 +2103,15 @@ func newColumnRequiresFullTableRewrite(column schema.Column) bool {
 }
 
 func (csg *columnSQLVertexGenerator) Delete(column schema.Column) ([]Statement, error) {
-	return []Statement{stopFor(droppedColumn{table: csg.tableName, column: column, drop: Statement{
+	return []Statement{stopFor(droppedColumn{table: csg.tableName, column: column, drop: csg.dropStatement(column)})}, nil
+}
+
+func (csg *columnSQLVertexGenerator) dropStatement(column schema.Column) Statement {
+	return Statement{
 		DDL:         fmt.Sprintf("%s DROP COLUMN %s", alterTablePrefix(csg.tableName), schema.EscapeIdentifier(column.Name)),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}})}, nil
+	}
 }
 
 func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error) {
@@ -2079,6 +2119,13 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 		return nil, fmt.Errorf("old=%d; new=%d: %w", diff.oldOrdering, diff.newOrdering, ErrColumnOrderingChanged)
 	}
 	oldColumn, newColumn := diff.old, diff.new
+	if isRecreated(oldColumn, newColumn) {
+		add, err := csg.Add(newColumn)
+		if err != nil {
+			return nil, err
+		}
+		return []Statement{stopFor(recreatedColumn{table: csg.tableName, old: oldColumn, new: newColumn, drop: csg.dropStatement(oldColumn), add: add})}, nil
+	}
 	if err := csg.refuseUnplannedChange(oldColumn, newColumn); err != nil {
 		return nil, err
 	}
@@ -2087,6 +2134,19 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 
 	// The new expression comes before a "NOT NULL" that only it satisfies, and after dropping one that only
 	// the old expression satisfies.
+	if losesExpression(oldColumn, newColumn) {
+		if csg.serverVersionNum < dropExpressionMinServerVersion {
+			return nil, fmt.Errorf("making generated column %s of table %s a plain one: after DROP EXPRESSION, PostgreSQL 14 "+
+				"drops the column together with a function or a type that the expression used. PostgreSQL 15 does not: %w",
+				schema.EscapeIdentifier(newColumn.Name), csg.tableName.GetFQEscapedName(), ErrNotImplemented)
+		}
+		// Every other property of a generated column is fixed until then.
+		stmts = append(stmts, keepsStoredData(Statement{
+			DDL:         fmt.Sprintf("%s DROP EXPRESSION", alterColumnPrefix),
+			Timeout:     statementTimeoutDefault,
+			LockTimeout: lockTimeoutDefault,
+		}))
+	}
 	becomesNullable := !oldColumn.IsNullable && newColumn.IsNullable
 	var setExpressionStmts []Statement
 	if changesGenerationExpression(oldColumn, newColumn) {
@@ -2103,8 +2163,12 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 	// Adding a "NOT NULL" constraint must come before updating a column to be an identity column, otherwise
 	// the add statement will fail because a column must be non-nullable to become an identity column.
 	if oldColumn.IsNullable != newColumn.IsNullable && !newColumn.IsNullable {
+		setNotNull := fmt.Sprintf("%s SET NOT NULL", alterColumnPrefix)
+		if name := csg.notNullNames.toWrite(csg.tableName, newColumn.Name); name != "" {
+			setNotNull = fmt.Sprintf("%s NOT NULL %s", addConstraintPrefix(csg.tableName, name), schema.EscapeIdentifier(newColumn.Name))
+		}
 		stmts = append(stmts, keepsStoredData(Statement{
-			DDL:         fmt.Sprintf("%s SET NOT NULL", alterColumnPrefix),
+			DDL:         setNotNull,
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
 		}))
@@ -2178,6 +2242,7 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 		stmts = append(stmts, setDefaultStatement(csg.tableName, oldColumn, newColumn, csg.targetSequences))
 	}
 
+	stmts = append(stmts, csg.notNullNames.renameStatements(csg.tableName, newColumn.Name)...)
 	stmts = append(stmts, commentDDLForAlter(commentTargetColumn(csg.tableName, newColumn.Name), oldColumn.Description, newColumn.Description)...)
 
 	return stmts, nil
@@ -2214,6 +2279,9 @@ func (csg *columnSQLVertexGenerator) refuseUnplannedChange(old, new schema.Colum
 	oldCopy.Description = new.Description
 	if changesGenerationExpression(old, new) {
 		oldCopy.GenerationExpression = new.GenerationExpression
+	}
+	if losesExpression(old, new) {
+		oldCopy.GeneratedColumnType, oldCopy.GenerationExpression = "", ""
 	}
 	// These follow from the properties above, or from how the rows are stored.
 	oldCopy.GenerationDependsOnColumns = new.GenerationDependsOnColumns
@@ -2358,11 +2426,25 @@ func (csg *columnSQLVertexGenerator) GetAddAlterDependencies(col, old schema.Col
 	if previous, ok := csg.previousAddedColumnByName[col.GetName()]; ok {
 		deps = append(deps, mustRun(csg.GetSQLVertexId(col, diffTypeAddAlter)).after(buildColumnVertexId(previous, diffTypeAddAlter)))
 	}
-	if changesGenerationExpression(old, col) {
-		// The new expression may read a column the plan adds.
+	id := csg.GetSQLVertexId(col, diffTypeAddAlter)
+	_, isAdded := csg.addedColumnsByName[col.Name]
+	if isAdded || writesExpression(old, col) {
 		for _, read := range col.GenerationDependsOnColumns {
-			if _, ok := csg.addedColumnsByName[read]; ok {
-				deps = append(deps, mustRun(csg.GetSQLVertexId(col, diffTypeAddAlter)).after(buildColumnVertexId(read, diffTypeAddAlter)))
+			_, readsAdded := csg.addedColumnsByName[read]
+			altered := csg.alteredColumnsByName[read]
+			// The new expression may read a column the plan adds, unless both are added (see
+			// addedColumnsInAddOrder), and it cannot read one that is still generated.
+			if (readsAdded && !isAdded) || losesExpression(altered.old, altered.new) || isRecreated(altered.old, altered.new) {
+				deps = append(deps, mustRun(id).after(buildColumnVertexId(read, diffTypeAddAlter)))
+			}
+		}
+	}
+	if losesExpression(old, col) || changesGenerationExpression(old, col) {
+		// PostgreSQL refuses to drop a column, or to change its type, while a generated one reads it.
+		for _, read := range old.GenerationDependsOnColumns {
+			altered := csg.alteredColumnsByName[read]
+			if isRecreated(altered.old, altered.new) || (losesExpression(old, col) && changesColumnType(altered.old, altered.new)) {
+				deps = append(deps, mustRun(id).before(buildColumnVertexId(read, diffTypeAddAlter)))
 			}
 		}
 	}
@@ -2676,8 +2758,7 @@ func (isg *indexSQLVertexGenerator) Delete(index schema.Index) ([]Statement, err
 	}
 	table := index.OwningRelName.GetName()
 	changes := columnValueChanges(isg.tableDiffsByName[table])
-	isInTheWay := oldIndexRisk(index, changes) != indexRiskNone && oldIndexGoesFirst(index, isg.tablesInNewSchemaByName[table], changes)
-	if isInTheWay && isUniquenessReplaced(index, isg.addedIndexesByTableName[table]) {
+	if oldIndexGoesFirst(index, isg.tablesInNewSchemaByName[table], changes) && isUniquenessReplaced(index, isg.addedIndexesByTableName[table]) {
 		stmts[0].Hazards = append(stmts[0].Hazards, migrationHazardUniquenessGap)
 	}
 	return stmts, nil
@@ -2834,10 +2915,11 @@ func (isg *indexSQLVertexGenerator) addIndexConstraint(index schema.Index) (Stat
 		return Statement{}, fmt.Errorf("getting constraint type as SQL: %w", err)
 	}
 	return keepsStoredData(Statement{
-		DDL: fmt.Sprintf("%s %s USING INDEX %s",
+		DDL: fmt.Sprintf("%s %s USING INDEX %s%s",
 			addConstraintPrefix(index.OwningRelName, index.Constraint.EscapedConstraintName),
 			sqlConstraintType,
-			index.GetSchemaQualifiedName().EscapedName),
+			index.GetSchemaQualifiedName().EscapedName,
+			index.Constraint.Deferral()),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 	}), nil
@@ -2979,8 +3061,8 @@ type checkConstraintSQLVertexGenerator struct {
 	tableName              schema.SchemaQualifiedName
 	newSchemaColumnsByName map[string]schema.Column
 	oldSchemaColumnsByName map[string]schema.Column
-	// nullnessChangedColumnsByName holds the columns whose NULLs come from this plan: the added ones and
-	// the generated ones whose expression changes. A NOT NULL check on one is written for the values it has
+	// nullnessChangedColumnsByName holds the columns whose NULLs come from this plan: the added ones, the
+	// ones added again and the generated ones whose expression changes. A NOT NULL check on one is written for the values it has
 	// after the column's vertex.
 	nullnessChangedColumnsByName map[string]schema.Column
 	// expressionChangedVirtualColumns are the virtual columns whose expression the plan changes. PostgreSQL
@@ -3253,7 +3335,17 @@ func (a *attachPartitionSQLVertexGenerator) GetDeleteDependencies(_ schema.Table
 	return nil, nil
 }
 
-func buildForeignKeyConstraintDiff(fsg sqlVertexGenerator[schema.ForeignKeyConstraint, foreignKeyConstraintDiff], addedTablesByName map[string]schema.Table, old, new schema.ForeignKeyConstraint) (foreignKeyConstraintDiff, bool, error) {
+func buildForeignKeyConstraintDiff(
+	fsg sqlVertexGenerator[schema.ForeignKeyConstraint, foreignKeyConstraintDiff],
+	addedTablesByName map[string]schema.Table,
+	tableDiffsByName map[string]tableDiff,
+	old, new schema.ForeignKeyConstraint,
+) (foreignKeyConstraintDiff, bool, error) {
+	for _, table := range []schema.SchemaQualifiedName{old.OwningTable, old.ForeignTable} {
+		if namesAnyColumn(old.ConstraintDef, recreatedColumns(tableDiffsByName[table.GetName()].columnsDiff.alters)) {
+			return foreignKeyConstraintDiff{}, true, nil
+		}
+	}
 	if _, isOnNewTable := addedTablesByName[new.OwningTable.GetName()]; isOnNewTable {
 		// If the owning table is new, then it must be re-created (this occurs if the base table has been
 		// re-created). In other words, a foreign key constraint must be re-created if the owning table or referenced
@@ -3678,7 +3770,8 @@ func (s *sequenceSQLVertexGenerator) isDeletedWithColumns(seq schema.Sequence) b
 			return true
 		}
 	}
-	return false
+	return readsAnyColumn([]string{seq.Owner.ColumnName},
+		recreatedColumns(s.tableDiffsByName[seq.Owner.TableName.GetName()].columnsDiff.alters))
 }
 
 type sequenceOwnershipSQLVertexGenerator struct{}
@@ -3839,7 +3932,8 @@ func alterTablePrefix(table schema.SchemaQualifiedName) string {
 	return fmt.Sprintf("ALTER TABLE %s", table.GetFQEscapedName())
 }
 
-func buildColumnDefinition(column schema.Column) string {
+// buildColumnDefinition writes the name of the NOT NULL constraint unless it is empty.
+func buildColumnDefinition(column schema.Column, escapedNotNullName string) string {
 	sb := strings.Builder{}
 	sb.WriteString(fmt.Sprintf("%s %s", schema.EscapeIdentifier(column.Name), column.Type))
 	if column.IsCollated() {
@@ -3855,6 +3949,9 @@ func buildColumnDefinition(column schema.Column) string {
 		sb.WriteString(fmt.Sprintf(" DEFAULT %s", column.Default))
 	}
 	if !column.IsNullable {
+		if escapedNotNullName != "" {
+			sb.WriteString(" CONSTRAINT " + escapedNotNullName)
+		}
 		sb.WriteString(" NOT NULL")
 	}
 	if column.Identity != nil {

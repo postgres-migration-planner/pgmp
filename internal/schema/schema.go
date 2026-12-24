@@ -82,6 +82,7 @@ type Schema struct {
 	Indexes                        []Index
 	ExtendedStatistics             []ExtendedStatistics
 	ForeignKeyConstraints          []ForeignKeyConstraint
+	NotNullConstraints             []NotNullConstraint
 	Sequences                      []Sequence
 	Functions                      []Function
 	Procedures                     []Procedure
@@ -147,6 +148,7 @@ func (s Schema) Normalize() Schema {
 	}
 	s.ExtendedStatistics = normExtendedStatistics
 	s.ForeignKeyConstraints = sortSchemaObjectsByName(s.ForeignKeyConstraints)
+	s.NotNullConstraints = sortSchemaObjectsByName(s.NotNullConstraints)
 
 	var normSequences []Sequence
 	for _, seq := range sortSchemaObjectsByName(s.Sequences) {
@@ -239,6 +241,7 @@ func normalizeView(v View) View {
 
 	v.Privileges = sortSchemaObjectsByName(v.Privileges)
 	v.DependsOnFunctions = sortSchemaObjectsByName(v.DependsOnFunctions)
+	v.DependsOnCompositeTypes = sortSchemaObjectsByName(v.DependsOnCompositeTypes)
 
 	return v
 }
@@ -251,6 +254,7 @@ func normalizeMaterializedView(mv MaterializedView) MaterializedView {
 	}
 	mv.TableDependencies = normTableDeps
 	mv.DependsOnFunctions = sortSchemaObjectsByName(mv.DependsOnFunctions)
+	mv.DependsOnCompositeTypes = sortSchemaObjectsByName(mv.DependsOnCompositeTypes)
 	mv.Privileges = sortSchemaObjectsByName(mv.Privileges)
 	return mv
 }
@@ -724,6 +728,16 @@ func (i GetIndexDefStatement) ToCreateIndexConcurrently() (string, error) {
 	return idxToConcurrentlyRegex.ReplaceAllString(string(i), "${0}CONCURRENTLY "), nil
 }
 
+// deferralRegex matches the deferral at the end of the output of pg_get_constraintdef for a primary key or a
+// unique constraint. PostgreSQL prints nothing after it, and a column name with these words is inside parentheses.
+var deferralRegex = regexp.MustCompile("(?: DEFERRABLE(?: INITIALLY DEFERRED)?)?$")
+
+// Deferral is what the constraint says about being checked later than its statement, with a space before it.
+// It is empty for a constraint that cannot be deferred.
+func (c IndexConstraint) Deferral() string {
+	return deferralRegex.FindString(c.ConstraintDef)
+}
+
 type (
 	IndexConstraintType string
 	RelKind             string
@@ -846,6 +860,20 @@ type CheckConstraint struct {
 
 func (c CheckConstraint) GetName() string {
 	return c.Name
+}
+
+// NotNullConstraint is the name of the constraint behind the NOT NULL of a table's column. Whether the column
+// has one is Column.IsNullable. PostgreSQL has these names from version 18 on.
+type NotNullConstraint struct {
+	Table  SchemaQualifiedName
+	Column string
+	// ConstraintName is not escaped. It is unique in its table, not in its schema.
+	ConstraintName string
+}
+
+// GetName names the column, so that a constraint with another name is still the one of the column.
+func (n NotNullConstraint) GetName() string {
+	return FQEscapedColumnName(n.Table, n.Column)
 }
 
 type ForeignKeyConstraint struct {
@@ -1122,7 +1150,10 @@ type View struct {
 	// them against the view's rewrite rule and refuses to drop such a function while the view
 	// exists, so the view is created after them and dropped before them.
 	DependsOnFunctions []SchemaQualifiedName
-	Privileges         []TablePrivilege
+	// DependsOnCompositeTypes is the list of user-defined composite types the view's definition names or
+	// reads an attribute of. The view is created after them.
+	DependsOnCompositeTypes []SchemaQualifiedName
+	Privileges              []TablePrivilege
 	// Description is the comment attached to the view (pg_description). Empty means no comment.
 	Description string
 }
@@ -1161,6 +1192,8 @@ type MaterializedView struct {
 	// DependsOnFunctions is the list of functions the materialized view's definition calls. See
 	// View.DependsOnFunctions.
 	DependsOnFunctions []SchemaQualifiedName
+	// DependsOnCompositeTypes — see View.DependsOnCompositeTypes.
+	DependsOnCompositeTypes []SchemaQualifiedName
 	// Privileges are the grants on the materialized view.
 	Privileges []TablePrivilege
 	// Description is the comment attached to the materialized view (pg_description). Empty means no comment.
@@ -1427,6 +1460,13 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		return Schema{}, fmt.Errorf("starting foreign key constraints future: %w", err)
 	}
 
+	notNullConstraintsFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() ([]NotNullConstraint, error) {
+		return s.fetchNotNullConstraints(ctx)
+	})
+	if err != nil {
+		return Schema{}, fmt.Errorf("starting not null constraints future: %w", err)
+	}
+
 	sequencesFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() ([]Sequence, error) {
 		return s.fetchSequences(ctx)
 	})
@@ -1528,6 +1568,11 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		return Schema{}, fmt.Errorf("getting foreign key constraints: %w", err)
 	}
 
+	notNullConstraints, err := notNullConstraintsFuture.Get(ctx)
+	if err != nil {
+		return Schema{}, fmt.Errorf("getting not null constraints: %w", err)
+	}
+
 	sequences, err := sequencesFuture.Get(ctx)
 	if err != nil {
 		return Schema{}, fmt.Errorf("getting sequences: %w", err)
@@ -1584,6 +1629,7 @@ func (s *schemaFetcher) getSchema(ctx context.Context) (Schema, error) {
 		Indexes:               indexes,
 		ExtendedStatistics:    extendedStatistics,
 		ForeignKeyConstraints: fkCons,
+		NotNullConstraints:    notNullConstraints,
 		Sequences:             sequences,
 		Functions:             functions,
 		Procedures:            procedures,
@@ -2392,6 +2438,28 @@ func (s *schemaFetcher) buildIndex(rawIndex queries.GetIndexesRow) (Index, error
 	}, nil
 }
 
+func (s *schemaFetcher) fetchNotNullConstraints(ctx context.Context) ([]NotNullConstraint, error) {
+	rows, err := s.q.GetNotNullConstraints(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("GetNotNullConstraints: %w", err)
+	}
+	var constraints []NotNullConstraint
+	for _, row := range rows {
+		constraints = append(constraints, NotNullConstraint{
+			Table:          buildNameFromUnescaped(row.TableName, row.TableSchemaName),
+			Column:         row.ColumnName,
+			ConstraintName: row.ConstraintName,
+		})
+	}
+	return filterSliceByName(
+		constraints,
+		func(c NotNullConstraint) SchemaQualifiedName {
+			return c.Table
+		},
+		s.nameFilter,
+	), nil
+}
+
 func (s *schemaFetcher) fetchForeignKeyCons(ctx context.Context) ([]ForeignKeyConstraint, error) {
 	rawFkCons, err := s.q.GetForeignKeyConstraints(ctx)
 	if err != nil {
@@ -2936,6 +3004,10 @@ func (s *schemaFetcher) fetchViews(ctx context.Context) ([]View, error) {
 		if err != nil {
 			return nil, fmt.Errorf("fetchDependsOnFunctions(%s): %w", v.ViewName, err)
 		}
+		dependsOnCompositeTypes, err := s.fetchDependsOnCompositeTypes(ctx, "pg_rewrite", v.RuleOid)
+		if err != nil {
+			return nil, fmt.Errorf("fetchDependsOnCompositeTypes(%s): %w", v.ViewName, err)
+		}
 
 		schemaQualifiedName := buildNameFromUnescaped(v.ViewName, v.SchemaName)
 		views = append(views, View{
@@ -2945,10 +3017,11 @@ func (s *schemaFetcher) fetchViews(ctx context.Context) ([]View, error) {
 			Options:             options,
 			Columns:             buildViewColumns(v.ColumnNames, v.ColumnTypes, v.ColumnDescriptions),
 
-			TableDependencies:  tableDependencies,
-			DependsOnFunctions: dedupeSchemaQualifiedNames(dependsOnFunctions),
-			Privileges:         privilegesByView[schemaQualifiedName.GetFQEscapedName()],
-			Description:        v.Description,
+			TableDependencies:       tableDependencies,
+			DependsOnFunctions:      dedupeSchemaQualifiedNames(dependsOnFunctions),
+			DependsOnCompositeTypes: dependsOnCompositeTypes,
+			Privileges:              privilegesByView[schemaQualifiedName.GetFQEscapedName()],
+			Description:             v.Description,
 		})
 	}
 
@@ -3012,6 +3085,10 @@ func (s *schemaFetcher) fetchMaterializedViews(ctx context.Context) ([]Materiali
 		if err != nil {
 			return nil, fmt.Errorf("fetchDependsOnFunctions(%s): %w", mv.ViewName, err)
 		}
+		dependsOnCompositeTypes, err := s.fetchDependsOnCompositeTypes(ctx, "pg_rewrite", mv.RuleOid)
+		if err != nil {
+			return nil, fmt.Errorf("fetchDependsOnCompositeTypes(%s): %w", mv.ViewName, err)
+		}
 
 		schemaQualifiedName := buildNameFromUnescaped(mv.ViewName, mv.SchemaName)
 		materializedViews = append(materializedViews, MaterializedView{
@@ -3023,10 +3100,11 @@ func (s *schemaFetcher) fetchMaterializedViews(ctx context.Context) ([]Materiali
 			Tablespace:          mv.TablespaceName,
 			Columns:             buildViewColumns(mv.ColumnNames, mv.ColumnTypes, mv.ColumnDescriptions),
 
-			TableDependencies:  tableDependencies,
-			DependsOnFunctions: dedupeSchemaQualifiedNames(dependsOnFunctions),
-			Privileges:         privilegesByMaterializedView[schemaQualifiedName.GetFQEscapedName()],
-			Description:        mv.Description,
+			TableDependencies:       tableDependencies,
+			DependsOnFunctions:      dedupeSchemaQualifiedNames(dependsOnFunctions),
+			DependsOnCompositeTypes: dependsOnCompositeTypes,
+			Privileges:              privilegesByMaterializedView[schemaQualifiedName.GetFQEscapedName()],
+			Description:             mv.Description,
 		})
 	}
 

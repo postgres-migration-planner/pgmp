@@ -22,6 +22,8 @@ const (
 	valueChangeUnknown
 	// valueChangeReplaces writes values that can be equal where the old ones were different.
 	valueChangeReplaces
+	// valueChangeRecreates drops the column with everything that reads it, and adds it again.
+	valueChangeRecreates
 )
 
 // columnValueChanges returns the columns that get another type, collation or generation expression, by
@@ -30,6 +32,8 @@ func columnValueChanges(diff tableDiff) map[string]valueChange {
 	changes := make(map[string]valueChange)
 	for _, d := range diff.columnsDiff.alters {
 		switch {
+		case isRecreated(d.old, d.new):
+			changes[d.new.Name] = valueChangeRecreates
 		case changesGenerationExpression(d.old, d.new):
 			changes[d.new.Name] = valueChangeReplaces
 		case changesColumnType(d.old, d.new):
@@ -195,6 +199,8 @@ func oldIndexRisk(index schema.Index, changes map[string]valueChange) indexRisk 
 func indexColumnRisk(index schema.Index, column schema.IndexColumn, change valueChange) indexRisk {
 	isBareKey := column.Read == schema.IndexColumnReadKey
 	switch {
+	case change == valueChangeRecreates:
+		return indexRiskBreaks
 	case change == valueChangeNone, column.Read == schema.IndexColumnReadIncluded:
 		return indexRiskNone
 	case isBareKey && !index.EnforcesUniqueness():
