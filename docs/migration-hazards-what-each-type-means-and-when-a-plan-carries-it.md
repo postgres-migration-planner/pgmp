@@ -9,7 +9,7 @@ guarantee: see
 [What a plan does not change](what-a-plan-does-not-see-and-which-objects-the-schema-model-does-not-hold.md)
 for a rewrite the plan cannot predict.
 
-## The twelve types
+## The types
 
 Each type is listed with when the plan carries it.
 
@@ -33,12 +33,6 @@ A statement locks out reads and writes for a time that grows with the data:
 
 An index is created without `CONCURRENTLY` (`--no-concurrent-index-ops`):
 writes to the table wait for the build.
-
-#### `ACQUIRES_SHARE_ROW_EXCLUSIVE_LOCK`
-
-A foreign key has to be added already valid, which locks writes to both
-tables. The tool adds a foreign key as `NOT VALID` and validates it wherever
-PostgreSQL allows.
 
 ### Data and results
 

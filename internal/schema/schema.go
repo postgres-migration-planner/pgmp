@@ -544,13 +544,8 @@ type Table struct {
 	// Empty means the table has no storage parameters of its own.
 	Options map[string]string
 
-	// PartitionKeyDef is the output of Pg function pg_get_partkeydef:
-	// PARTITION BY $PartitionKeyDef
-	// If empty, then the table is not partitioned
-	PartitionKeyDef string
-
-	ParentTable *SchemaQualifiedName
-	ForValues   string
+	// IsPartitionedOrPartition is whether the table has partitions or is one. A plan refuses it.
+	IsPartitionedOrPartition bool
 
 	// Description is the comment attached to the table (pg_description). Empty means no comment.
 	Description string
@@ -564,17 +559,6 @@ type Table struct {
 	// created/altered after those types exist and a type must be dropped after the table
 	// stops using it.
 	DependsOnCompositeTypes []SchemaQualifiedName
-}
-
-func (t Table) IsPartitioned() bool {
-	return len(t.PartitionKeyDef) > 0
-}
-
-// IsPartition returns whether the table is a partition.
-// It represents a mismatch in modeling because the ForValues and ParentTable are stored separately.
-// Instead, the fields should be stored under the same struct as a nilable pointer, and this function should be deleted.
-func (t Table) IsPartition() bool {
-	return t.ParentTable != nil
 }
 
 // Privilege represents a privilege granted on a schema object.
@@ -718,7 +702,6 @@ var (
 // GetIndexDefStatement is the output of pg_getindexdef. It is a `CREATE INDEX` statement that will re-create
 // the index. This statement does not contain `CONCURRENTLY`.
 // For unique indexes, it does contain `UNIQUE`
-// For partitioned tables, it does contain `ONLY`
 type GetIndexDefStatement string
 
 func (i GetIndexDefStatement) ToCreateIndexConcurrently() (string, error) {
@@ -751,7 +734,6 @@ type (
 		// ConstraintDef is the output of pg_get_constraintdef, with every nested OR and AND kept
 		// nested (keepNestedChains)
 		ConstraintDef string
-		IsLocal       bool
 		// CreatesItsIndex is whether PostgreSQL creates the index only with the constraint: it can
 		// be neither built before nor attached. That is an EXCLUDE constraint, and a primary key or
 		// a unique constraint WITHOUT OVERLAPS.
@@ -779,8 +761,6 @@ type (
 		// nested (keepNestedChains)
 		GetIndexDefStmt GetIndexDefStatement
 
-		ParentIdx *SchemaQualifiedName
-
 		// Description is the comment attached to the index (pg_description). Empty means no comment.
 		// Note: when the index backs a constraint (PRIMARY KEY / UNIQUE), the comment lives on the
 		// constraint instead — see IndexConstraint.Description.
@@ -796,7 +776,6 @@ const (
 	PkIndexConstraintType IndexConstraintType = "p"
 
 	RelKindOrdinaryTable    RelKind = "r"
-	RelKindPartitionedTable RelKind = "p"
 	RelKindMaterializedView RelKind = "m"
 )
 
@@ -928,21 +907,13 @@ type (
 type RelationKind string
 
 const (
-	// RelationKindTable is an ordinary table ('r') or a partitioned table ('p').
+	// RelationKindTable is a table. A plan never gets to one that is partitioned.
 	RelationKindTable RelationKind = "r"
-	// RelationKindPartitionedTable is a partitioned table, which owns its own row type.
-	RelationKindPartitionedTable RelationKind = "p"
 	// RelationKindView is a view.
 	RelationKindView RelationKind = "v"
 	// RelationKindMaterializedView is a materialized view.
 	RelationKindMaterializedView RelationKind = "m"
 )
-
-// IsTable reports whether the relation is a table (ordinary or partitioned), i.e., a relation whose
-// columns the schema models per column.
-func (k RelationKind) IsTable() bool {
-	return k == RelationKindTable || k == RelationKindPartitionedTable
-}
 
 // RelationDependency is a relation whose row type is referenced by a routine's signature — an
 // argument type, the RETURNS type, or a RETURNS TABLE column. PostgreSQL validates those references
@@ -1346,8 +1317,7 @@ type (
 		// diff. In the future, we might want to add some sort of validation layer to ensure that all dependencies are included
 		// and error out otherwise.
 		//
-		// Examples of dependencies that could be filtered out include the functions used by triggers and the parent
-		// tables of partitions.
+		// The functions used by triggers are an example of dependencies that could be filtered out.
 		nameFilter nameFilter
 	}
 )
@@ -2198,8 +2168,7 @@ func (s *schemaFetcher) buildTable(
 		}
 
 		var identity *ColumnIdentity
-		if len(column.IdentityType) > 0 && table.ParentTableName == "" {
-			// Exclude identity columns from table partitions because they are owned by the parent.
+		if len(column.IdentityType) > 0 {
 			identityType, err := parseColumnIdentityType(column.IdentityType)
 			if err != nil {
 				return Table{}, fmt.Errorf("reading the identity of column %q: %w", column.ColumnName, err)
@@ -2240,13 +2209,6 @@ func (s *schemaFetcher) buildTable(
 		})
 	}
 
-	var parentTable *SchemaQualifiedName
-	if table.ParentTableName != "" {
-		parentTable = &SchemaQualifiedName{
-			SchemaName:  table.ParentTableSchemaName,
-			EscapedName: EscapeIdentifier(table.ParentTableName),
-		}
-	}
 	schemaQualifiedName := SchemaQualifiedName{
 		SchemaName:  table.TableSchemaName,
 		EscapedName: EscapeIdentifier(table.TableName),
@@ -2282,10 +2244,8 @@ func (s *schemaFetcher) buildTable(
 		RLSEnabled:              table.RlsEnabled,
 		RLSForced:               table.RlsForced,
 
-		PartitionKeyDef: table.PartitionKeyDef,
+		IsPartitionedOrPartition: table.IsPartitionedOrPartition,
 
-		ParentTable: parentTable,
-		ForValues:   table.PartitionForValues,
 		Description: table.Description,
 	}, nil
 }
@@ -2402,17 +2362,8 @@ func (s *schemaFetcher) buildIndex(rawIndex queries.GetIndexesRow) (Index, error
 			Type:                  IndexConstraintType(rawIndex.ConstraintType),
 			EscapedConstraintName: EscapeIdentifier(rawIndex.ConstraintName),
 			ConstraintDef:         keepNestedChains(rawIndex.ConstraintDef),
-			IsLocal:               rawIndex.ConstraintIsLocal,
 			CreatesItsIndex:       rawIndex.ConstraintCreatesItsIndex,
 			Description:           rawIndex.ConstraintDescription,
-		}
-	}
-
-	var parentIdx *SchemaQualifiedName
-	if rawIndex.ParentIndexName != "" {
-		parentIdx = &SchemaQualifiedName{
-			SchemaName:  rawIndex.ParentIndexSchemaName,
-			EscapedName: EscapeIdentifier(rawIndex.ParentIndexName),
 		}
 	}
 
@@ -2429,8 +2380,6 @@ func (s *schemaFetcher) buildIndex(rawIndex queries.GetIndexesRow) (Index, error
 		IsUnique:        rawIndex.IndexIsUnique,
 
 		Constraint: indexConstraint,
-
-		ParentIdx: parentIdx,
 
 		Description: rawIndex.Description,
 

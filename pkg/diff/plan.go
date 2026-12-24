@@ -12,17 +12,16 @@ import (
 type MigrationHazardType = string
 
 const (
-	MigrationHazardTypeAcquiresAccessExclusiveLock   MigrationHazardType = "ACQUIRES_ACCESS_EXCLUSIVE_LOCK"
-	MigrationHazardTypeAcquiresShareLock             MigrationHazardType = "ACQUIRES_SHARE_LOCK"
-	MigrationHazardTypeAcquiresShareRowExclusiveLock MigrationHazardType = "ACQUIRES_SHARE_ROW_EXCLUSIVE_LOCK"
-	MigrationHazardTypeCorrectness                   MigrationHazardType = "CORRECTNESS"
-	MigrationHazardTypeHasUntrackableDependencies    MigrationHazardType = "HAS_UNTRACKABLE_DEPENDENCIES"
-	MigrationHazardTypeIndexBuild                    MigrationHazardType = "INDEX_BUILD"
-	MigrationHazardTypeIndexDropped                  MigrationHazardType = "INDEX_DROPPED"
-	MigrationHazardTypeImpactsDatabasePerformance    MigrationHazardType = "IMPACTS_DATABASE_PERFORMANCE"
-	MigrationHazardTypeIsUserGenerated               MigrationHazardType = "IS_USER_GENERATED"
-	MigrationHazardTypeExtensionVersionUpgrade       MigrationHazardType = "UPGRADING_EXTENSION_VERSION"
-	MigrationHazardTypeAuthzUpdate                   MigrationHazardType = "AUTHZ_UPDATE"
+	MigrationHazardTypeAcquiresAccessExclusiveLock MigrationHazardType = "ACQUIRES_ACCESS_EXCLUSIVE_LOCK"
+	MigrationHazardTypeAcquiresShareLock           MigrationHazardType = "ACQUIRES_SHARE_LOCK"
+	MigrationHazardTypeCorrectness                 MigrationHazardType = "CORRECTNESS"
+	MigrationHazardTypeHasUntrackableDependencies  MigrationHazardType = "HAS_UNTRACKABLE_DEPENDENCIES"
+	MigrationHazardTypeIndexBuild                  MigrationHazardType = "INDEX_BUILD"
+	MigrationHazardTypeIndexDropped                MigrationHazardType = "INDEX_DROPPED"
+	MigrationHazardTypeImpactsDatabasePerformance  MigrationHazardType = "IMPACTS_DATABASE_PERFORMANCE"
+	MigrationHazardTypeIsUserGenerated             MigrationHazardType = "IS_USER_GENERATED"
+	MigrationHazardTypeExtensionVersionUpgrade     MigrationHazardType = "UPGRADING_EXTENSION_VERSION"
+	MigrationHazardTypeAuthzUpdate                 MigrationHazardType = "AUTHZ_UPDATE"
 	// MigrationHazardTypeNeedsDecision is the hazard of a stop. It cannot be allowed: a person keeps one option
 	// of Statement.Stop().
 	MigrationHazardTypeNeedsDecision MigrationHazardType = "NEEDS_DECISION"

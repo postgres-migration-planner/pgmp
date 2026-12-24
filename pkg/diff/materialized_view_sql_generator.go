@@ -39,7 +39,7 @@ func buildMaterializedViewDiff(
 	// - For some table X, it is currently not possible to create a SQL statement outside the table sql generator
 	// that comes before a column Y's delete statement but after a column Z's add statement.
 	for _, t := range old.TableDependencies {
-		if !t.Kind.IsTable() {
+		if t.Kind != schema.RelationKindTable {
 			// A materialized view reads other views and materialized views too, but only a table's
 			// columns are modelled per column, and a non-table dependency's recreation is not
 			// cascaded yet.

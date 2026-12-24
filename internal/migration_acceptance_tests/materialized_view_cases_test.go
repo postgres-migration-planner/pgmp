@@ -232,40 +232,6 @@ var materializedViewAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Recreate materialized view due to table recreation (unpartitioned to partitioned)",
-		oldSchemaDDL: []string{
-			`
-            CREATE TABLE foobar(
-                id INT PRIMARY KEY,
-                foo INT,
-                bar DECIMAL(10,2),
-                buzz DATE
-            );
-
-            CREATE MATERIALIZED VIEW foobar_view AS
-                SELECT DATE_TRUNC('month', buzz) as month, SUM(bar) as total
-                FROM foobar 
-                GROUP BY DATE_TRUNC('month', buzz);
-			`,
-		},
-		newSchemaDDL: []string{
-			`
-            CREATE TABLE foobar(
-                id INT,
-                foo INT,
-                bar DECIMAL(10,2),
-                buzz DATE,
-                PRIMARY KEY (id, buzz)
-            ) PARTITION BY RANGE (buzz);
-
-            CREATE MATERIALIZED VIEW foobar_view AS
-                SELECT DATE_TRUNC('month', buzz) as month, SUM(bar) as total
-                FROM foobar 
-                GROUP BY DATE_TRUNC('month', buzz);
-			`,
-		},
-	},
-	{
 		name:        "Recreate materialized view due dependent table changing",
 		keptOptions: []string{"drop-and-create"},
 		oldSchemaDDL: []string{

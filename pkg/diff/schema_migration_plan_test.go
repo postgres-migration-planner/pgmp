@@ -136,98 +136,6 @@ var (
 			expectedDiffErrIs:  errDuplicateIdentifier,
 		},
 		{
-			name: "Partitioned index loop is refused with the partitioned tables",
-			oldSchema: schema.Schema{
-				Tables: []schema.Table{
-					{
-						SchemaQualifiedName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar\""},
-						Columns: []schema.Column{
-							{Name: "id", Type: "integer"},
-							{Name: "foo", Type: "character varying(255)", Default: "''::character varying", Collation: defaultCollation},
-							{Name: "bar", Type: "timestamp without time zone", IsNullable: true, Default: "CURRENT_TIMESTAMP"},
-						},
-						CheckConstraints: nil,
-						ReplicaIdentity:  schema.ReplicaIdentityDefault,
-						PartitionKeyDef:  "LIST(foo)",
-					},
-					{
-						ParentTable:         &schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar\""},
-						SchemaQualifiedName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar_1\""},
-						Columns: []schema.Column{
-							{Name: "id", Type: "integer"},
-							{Name: "foo", Type: "character varying(255)", Default: "''::character varying", Collation: defaultCollation},
-							{Name: "bar", Type: "timestamp without time zone", IsNullable: true, Default: "CURRENT_TIMESTAMP"},
-						},
-						CheckConstraints: nil,
-						ReplicaIdentity:  schema.ReplicaIdentityDefault,
-						ForValues:        "FOR VALUES IN ('some_val')",
-					},
-				},
-				Indexes: []schema.Index{
-					// foobar indexes
-					{
-						OwningRelName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar\""},
-						// This index points to its child, which is wrong, but induces a loop
-						Name: "some_idx", Columns: keyColumns("foo", "bar"),
-						ParentIdx:       &schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar_1_some_idx\""},
-						GetIndexDefStmt: "CREATE INDEX some_idx ON ONLY public.foobar USING btree (foo, bar)",
-					},
-					// foobar_1 indexes
-					{
-						OwningRelName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar_1\""},
-						Name:          "foobar_1_some_idx", Columns: keyColumns("foo", "bar"),
-						ParentIdx:       &schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"some_idx\""},
-						GetIndexDefStmt: "CREATE INDEX foobar_1_some_idx ON public.foobar_1 USING btree (foo, bar)",
-					},
-				},
-			},
-			newSchema: schema.Schema{
-				Tables: []schema.Table{
-					{
-						SchemaQualifiedName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar\""},
-						Columns: []schema.Column{
-							{Name: "id", Type: "integer"},
-							{Name: "foo", Type: "character varying(255)", Default: "''::character varying", Collation: defaultCollation},
-							{Name: "bar", Type: "timestamp without time zone", IsNullable: true, Default: "CURRENT_TIMESTAMP"},
-						},
-						CheckConstraints: nil,
-						ReplicaIdentity:  schema.ReplicaIdentityDefault,
-						PartitionKeyDef:  "LIST(foo)",
-					},
-					{
-						ParentTable:         &schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar\""},
-						SchemaQualifiedName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar_1\""},
-						Columns: []schema.Column{
-							{Name: "id", Type: "integer"},
-							{Name: "foo", Type: "character varying(255)", Default: "''::character varying", Collation: defaultCollation},
-							{Name: "bar", Type: "timestamp without time zone", IsNullable: true, Default: "CURRENT_TIMESTAMP"},
-						},
-						CheckConstraints: nil,
-						ReplicaIdentity:  schema.ReplicaIdentityDefault,
-						ForValues:        "FOR VALUES IN ('some_val')",
-					},
-				},
-				Indexes: []schema.Index{
-					// foobar indexes
-					{
-						OwningRelName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar\""},
-						// This index points to its child, which is wrong, but induces a loop
-						Name: "some_idx", Columns: keyColumns("foo", "bar"),
-						ParentIdx:       &schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar_1_some_idx\""},
-						GetIndexDefStmt: "CREATE INDEX some_idx ON ONLY public.foobar USING btree (foo, bar)",
-					},
-					// foobar_1 indexes
-					{
-						OwningRelName: schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"foobar_1\""},
-						Name:          "foobar_1_some_idx", Columns: keyColumns("foo", "bar"),
-						ParentIdx:       &schema.SchemaQualifiedName{SchemaName: "public", EscapedName: "\"some_idx\""},
-						GetIndexDefStmt: "CREATE INDEX foobar_1_some_idx ON public.foobar_1 USING btree (foo, bar)",
-					},
-				},
-			},
-			expectedDiffErrIs: ErrNotImplemented,
-		},
-		{
 			name:      "Add materialized view generates WITH NO DATA",
 			oldSchema: schema.Schema{},
 			newSchema: schema.Schema{
@@ -308,22 +216,6 @@ var (
 					LockTimeout: lockTimeoutDefault,
 				}),
 			},
-		},
-		{
-			name:      "Partitioned tables are refused",
-			oldSchema: schema.Schema{},
-			newSchema: schema.Schema{
-				Tables: []schema.Table{
-					{
-						SchemaQualifiedName: schema.SchemaQualifiedName{
-							SchemaName:  "public",
-							EscapedName: schema.EscapeIdentifier("partitioned"),
-						},
-						PartitionKeyDef: "RANGE (id)",
-					},
-				},
-			},
-			expectedDiffErrIs: ErrNotImplemented,
 		},
 		{
 			name:      "Add populated materialized view generates WITH NO DATA and REFRESH",

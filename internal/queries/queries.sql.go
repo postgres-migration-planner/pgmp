@@ -1723,8 +1723,6 @@ SELECT
     i.indisvalid AS index_is_valid,
     i.indisprimary AS index_is_pk,
     i.indisunique AS index_is_unique,
-    COALESCE(parent_c.relname, '')::TEXT AS parent_index_name,
-    COALESCE(parent_namespace.nspname, '')::TEXT AS parent_index_schema_name,
     index_columns.column_names,
     index_columns.column_reads,
     COALESCE(
@@ -1733,6 +1731,9 @@ SELECT
     COALESCE(
         pg_catalog.obj_description(con.oid, 'pg_constraint'), ''
     )::TEXT AS constraint_description,
+    -- The functions the index's expressions or predicate call, as JSON objects
+    -- of schema, name and identity arguments. PostgreSQL refuses to drop such a
+    -- function while the index exists.
     ARRAY(
         SELECT
             JSONB_BUILD_OBJECT(
@@ -1754,11 +1755,7 @@ SELECT
             depend.classid = 'pg_class'::REGCLASS
             AND depend.objid = c.oid
             AND depend.deptype = 'n'
-    )::TEXT [] AS depends_on_functions,
-    -- The functions the index's expressions or predicate call, as JSON objects
-    -- of schema, name and identity arguments. PostgreSQL refuses to drop such a
-    -- function while the index exists.
-    COALESCE(con.conislocal, false) AS constraint_is_local
+    )::TEXT [] AS depends_on_functions
 FROM pg_catalog.pg_class AS c
 INNER JOIN pg_catalog.pg_index AS i ON (c.oid = i.indexrelid)
 INNER JOIN pg_catalog.pg_class AS table_c ON (i.indrelid = table_c.oid)
@@ -1767,15 +1764,6 @@ INNER JOIN pg_catalog.pg_namespace AS table_namespace
 LEFT JOIN
     pg_catalog.pg_constraint AS con
     ON (c.oid = con.conindid AND con.contype IN ('p', 'u', 'x'))
-LEFT JOIN
-    pg_catalog.pg_inherits AS idx_inherits
-    ON (c.oid = idx_inherits.inhrelid)
-LEFT JOIN
-    pg_catalog.pg_class AS parent_c
-    ON (idx_inherits.inhparent = parent_c.oid)
-LEFT JOIN
-    pg_catalog.pg_namespace AS parent_namespace
-    ON parent_c.relnamespace = parent_namespace.oid
 CROSS JOIN
     LATERAL (
         SELECT
@@ -1843,14 +1831,11 @@ type GetIndexesRow struct {
 	IndexIsValid              bool
 	IndexIsPk                 bool
 	IndexIsUnique             bool
-	ParentIndexName           string
-	ParentIndexSchemaName     string
 	ColumnNames               []string
 	ColumnReads               []string
 	Description               string
 	ConstraintDescription     string
 	DependsOnFunctions        []string
-	ConstraintIsLocal         bool
 }
 
 // The columns the index reads, and how. The stored expressions and predicate
@@ -1879,14 +1864,11 @@ func (q *Queries) GetIndexes(ctx context.Context) ([]GetIndexesRow, error) {
 			&i.IndexIsValid,
 			&i.IndexIsPk,
 			&i.IndexIsUnique,
-			&i.ParentIndexName,
-			&i.ParentIndexSchemaName,
 			pq.Array(&i.ColumnNames),
 			pq.Array(&i.ColumnReads),
 			&i.Description,
 			&i.ConstraintDescription,
 			pq.Array(&i.DependsOnFunctions),
-			&i.ConstraintIsLocal,
 		); err != nil {
 			return nil, err
 		}
@@ -2725,20 +2707,15 @@ SELECT
             ON identity_index.indexrelid = identity_c.oid
         WHERE identity_index.indrelid = c.oid AND identity_index.indisreplident
     ), '')::TEXT AS replica_identity_index_name,
-    COALESCE(parent_c.relname, '')::TEXT AS parent_table_name,
-    COALESCE(parent_namespace.nspname, '')::TEXT AS parent_table_schema_name,
-    (CASE
-        WHEN c.relkind = 'p' THEN pg_catalog.pg_get_partkeydef(c.oid)
-        ELSE ''
-    END)::TEXT
-    AS partition_key_def,
-    (CASE
-        WHEN c.relispartition THEN pg_catalog.pg_get_expr(c.relpartbound, c.oid)
-        ELSE ''
-    END)::TEXT AS partition_for_values,
     COALESCE(
         pg_catalog.obj_description(c.oid, 'pg_class'), ''
     )::TEXT AS description,
+    COALESCE(
+        c.relkind = 'p' OR c.oid IN (
+            SELECT table_inherits.inhrelid
+            FROM pg_catalog.pg_inherits AS table_inherits
+        ), false
+    )::BOOLEAN AS is_partitioned_or_partition,
     c.relpersistence = 'u' AS is_unlogged,
     EXISTS(
         SELECT 1
@@ -2750,15 +2727,6 @@ INNER JOIN
     pg_catalog.pg_namespace AS table_namespace
     ON c.relnamespace = table_namespace.oid
 INNER JOIN pg_catalog.pg_roles AS owner_role ON c.relowner = owner_role.oid
-LEFT JOIN
-    pg_catalog.pg_inherits AS table_inherits
-    ON c.oid = table_inherits.inhrelid
-LEFT JOIN
-    pg_catalog.pg_class AS parent_c
-    ON table_inherits.inhparent = parent_c.oid
-LEFT JOIN
-    pg_catalog.pg_namespace AS parent_namespace
-    ON parent_c.relnamespace = parent_namespace.oid
 WHERE
     table_namespace.nspname NOT IN ('pg_catalog', 'information_schema')
     AND table_namespace.nspname !~ '^pg_toast'
@@ -2785,11 +2753,8 @@ type GetTablesRow struct {
 	RlsForced                bool
 	RelOptions               []string
 	ReplicaIdentityIndexName string
-	ParentTableName          string
-	ParentTableSchemaName    string
-	PartitionKeyDef          string
-	PartitionForValues       string
 	Description              string
+	IsPartitionedOrPartition bool
 	IsUnlogged               bool
 	IsNamedByPublication     bool
 }
@@ -2813,11 +2778,8 @@ func (q *Queries) GetTables(ctx context.Context) ([]GetTablesRow, error) {
 			&i.RlsForced,
 			pq.Array(&i.RelOptions),
 			&i.ReplicaIdentityIndexName,
-			&i.ParentTableName,
-			&i.ParentTableSchemaName,
-			&i.PartitionKeyDef,
-			&i.PartitionForValues,
 			&i.Description,
+			&i.IsPartitionedOrPartition,
 			&i.IsUnlogged,
 			&i.IsNamedByPublication,
 		); err != nil {
