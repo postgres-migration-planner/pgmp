@@ -206,15 +206,9 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedPlanDDL: []string{
 			`CREATE SCHEMA "casino_wager_stats" AUTHORIZATION "postgres"`,
-			`CREATE TYPE "casino_wager_stats"."peak_candidate_row" AS (
-	"metric_code" text COLLATE "pg_catalog"."default",
-	"round_id" bigint
-)`,
+			"CREATE TYPE \"casino_wager_stats\".\"peak_candidate_row\" AS (\n\t\"metric_code\" text COLLATE \"pg_catalog\".\"default\",\n\t\"round_id\" bigint\n)",
 			`ALTER TYPE "casino_wager_stats"."peak_candidate_row" OWNER TO "postgres"`,
-			`CREATE TYPE "casino_wager_stats"."peak_source_row" AS (
-	"id" bigint,
-	"round_id" bigint
-)`,
+			"CREATE TYPE \"casino_wager_stats\".\"peak_source_row\" AS (\n\t\"id\" bigint,\n\t\"round_id\" bigint\n)",
 			`ALTER TYPE "casino_wager_stats"."peak_source_row" OWNER TO "postgres"`,
 			"SET check_function_bodies = off",
 			"CREATE OR REPLACE FUNCTION casino_wager_stats.project_peak_candidates(p_peak_sources casino_wager_stats.peak_source_row[])\n RETURNS SETOF casino_wager_stats.peak_candidate_row\n LANGUAGE sql\n STABLE\nAS $function$SELECT 'payout'::text AS metric_code, source$.round_id FROM pg_catalog.unnest(p_peak_sources) AS source$$function$\n",
