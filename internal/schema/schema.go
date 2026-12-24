@@ -164,6 +164,7 @@ func (s Schema) Normalize() Schema {
 		function.Privileges = sortSchemaObjectsByName(function.Privileges)
 		function.DependsOnDomains = sortSchemaObjectsByName(function.DependsOnDomains)
 		function.DependsOnRelations = sortSchemaObjectsByName(function.DependsOnRelations)
+		function.StoredRowTypes = sortSchemaObjectsByName(function.StoredRowTypes)
 		normFunctions = append(normFunctions, function)
 	}
 	s.Functions = normFunctions
@@ -985,6 +986,10 @@ type Function struct {
 	// must be dropped before the change and re-created after it. Empty for string-body SQL
 	// functions and plpgsql, whose body references pg_depend does not record.
 	DependsOnRelationColumns []RelationColumnDependency
+	// StoredRowTypes is the list of tables of whose row type an expression in a SQL-standard body or a
+	// parameter default is, such as a parameter of that type. Newer PostgreSQL versions refuse some changes of
+	// the table while the function exists. A type that only the signature names is not in it.
+	StoredRowTypes []SchemaQualifiedName
 }
 
 type Procedure struct {
@@ -2569,6 +2574,11 @@ func (s *schemaFetcher) buildFunction(ctx context.Context, rawFunction queries.G
 		return Function{}, fmt.Errorf("fetchDependsOnRelationColumns(%s): %w", rawFunction.Oid, err)
 	}
 
+	storedRowTypes, err := parseJSONRelationNames(rawFunction.StoredRowTypes)
+	if err != nil {
+		return Function{}, fmt.Errorf("parsing the row types that %s stores: %w", rawFunction.Oid, err)
+	}
+
 	return Function{
 		SchemaQualifiedName:      BuildProcName(rawFunction.FuncName, rawFunction.FuncIdentityArguments, rawFunction.FuncSchemaName),
 		Owner:                    rawFunction.Owner,
@@ -2583,6 +2593,7 @@ func (s *schemaFetcher) buildFunction(ctx context.Context, rawFunction queries.G
 		Privileges:               privileges,
 		DependsOnRelations:       dependsOnRelations,
 		DependsOnRelationColumns: dependsOnRelationColumns,
+		StoredRowTypes:           storedRowTypes,
 	}, nil
 }
 
@@ -3396,6 +3407,21 @@ func parseJSONPrivileges(vals []string) ([]Privilege, error) {
 
 // parseJSONFunctionNames parses the JSON objects of schema, name and identity arguments a query
 // returns for the functions an object depends on, sorted and without duplicates.
+func parseJSONRelationNames(vals []string) ([]SchemaQualifiedName, error) {
+	var out []SchemaQualifiedName
+	for _, v := range vals {
+		var r struct {
+			Schema string `json:"schema"`
+			Name   string `json:"name"`
+		}
+		if err := json.Unmarshal([]byte(v), &r); err != nil {
+			return nil, fmt.Errorf("json.Unmarshal(%q, relation name): %w", v, err)
+		}
+		out = append(out, buildNameFromUnescaped(r.Name, r.Schema))
+	}
+	return out, nil
+}
+
 func parseJSONFunctionNames(vals []string) ([]SchemaQualifiedName, error) {
 	var out []SchemaQualifiedName
 	for _, v := range vals {
