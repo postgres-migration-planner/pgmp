@@ -37,6 +37,31 @@ reads the column, is dropped before the change; see "An old index that new value
 can break goes first" in
 [Online migration techniques](online-migration-techniques-and-statement-timeouts.md#techniques).
 
+## Making a plain column a generated one, and back
+
+PostgreSQL has no statement that makes a plain column a generated one. The
+column is dropped and added again, with the new expression for every row. The
+values that it held are lost, so this is a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)
+with the one option `drop-and-create`. The column becomes the last one of the
+table.
+
+What reads the column is dropped before that and created again after it:
+indexes, constraints, foreign keys, extended statistics, triggers, the table's
+own policies, views, materialized views and functions with a `BEGIN ATOMIC`
+body, with their grants, comments and other state. So are the grants on the
+column itself. A policy of another table that reads the column is not, and
+neither is a procedure with a `BEGIN ATOMIC` body: PostgreSQL then refuses the
+drop and the plan fails validation.
+
+A stored generated column becomes a plain one with `ALTER COLUMN … DROP
+EXPRESSION`. The values stay, and so does everything that reads the column. It
+is refused on PostgreSQL 14, where the column would go on depending on the
+functions and types of the expression: dropping one of them later would drop the
+column, with its values and without an error.
+PostgreSQL has no such statement for a virtual column, whose values are not
+stored: it is dropped and added again too, and is the same stop.
+
 ## When the plan is refused
 
 Where PostgreSQL cannot do the change in place, the plan is refused and names

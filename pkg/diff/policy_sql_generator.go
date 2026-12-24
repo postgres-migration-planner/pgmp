@@ -119,14 +119,17 @@ type policyDiff struct {
 }
 
 // buildPolicyDiffs diffs a table's policies. A policy whose change ALTER POLICY cannot express —
-// its command, or whether it is permissive — is re-created.
-func buildPolicyDiffs(table schema.SchemaQualifiedName, old, new []schema.Policy) (listDiff[schema.Policy, policyDiff], error) {
+// its command, or whether it is permissive — is re-created, and so is one that reads a recreated column.
+func buildPolicyDiffs(table schema.SchemaQualifiedName, old, new []schema.Policy, recreated []schema.Column) (listDiff[schema.Policy, policyDiff], error) {
 	sql := policySQL{table: table}
 	return diffLists(old, new, func(old, new schema.Policy, _, _ int) (_ policyDiff, requiresRecreate bool, _ error) {
 		diff := policyDiff{
 			oldAndNew: oldAndNew[schema.Policy]{
 				old: old, new: new,
 			},
+		}
+		if readsAnyColumn(old.Columns, recreated) {
+			return diff, true, nil
 		}
 
 		if _, err := sql.alter(diff); err != nil {
@@ -322,8 +325,8 @@ func (r policyRecreate) statements(sql policySQL) ([]Statement, error) {
 type tablePolicyChanges struct {
 	// dropped are dropped among the table's own statements, before its columns change: the
 	// policies the new schema no longer declares, and a re-created policy whose old expression reads
-	// a column whose type the plan changes. PostgreSQL refuses ALTER COLUMN ... TYPE while a policy
-	// reads the column, so that policy cannot be replaced whole after the table's statements: its
+	// a column whose type the plan changes or that it drops and adds again. PostgreSQL refuses both
+	// while a policy reads the column, so that policy cannot be replaced whole after the table's statements: its
 	// drop precedes them and its create (in created) follows them.
 	dropped []schema.Policy
 	// created are created in the table's policy vertex: the policies the old schema does not
@@ -335,13 +338,14 @@ type tablePolicyChanges struct {
 
 func buildTablePolicyChanges(diff tableDiff) tablePolicyChanges {
 	typeChangedColumns := typeChangedColumnNames(diff)
+	recreated := recreatedColumns(diff.columnsDiff.alters)
 	readsTypeChangedColumn := func(p schema.Policy) bool {
 		for _, column := range p.Columns {
 			if typeChangedColumns[column] {
 				return true
 			}
 		}
-		return false
+		return readsAnyColumn(p.Columns, recreated)
 	}
 
 	deletedByName := buildSchemaObjByNameMap(diff.policiesDiff.deletes)

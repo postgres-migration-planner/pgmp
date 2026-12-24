@@ -134,12 +134,11 @@ func stableTableDependencies(dependencies []schema.TableDependency, tableDiffsBy
 }
 
 // retypedColumnNames returns the names of a table's columns whose type or collation the plan
-// changes.
+// changes, and of those it drops and adds again. PostgreSQL refuses both under a view.
 func retypedColumnNames(td tableDiff) map[string]bool {
 	retyped := make(map[string]bool)
 	for _, cd := range td.columnsDiff.alters {
-		if !strings.EqualFold(cd.old.Type, cd.new.Type) ||
-			!strings.EqualFold(cd.old.Collation.GetFQEscapedName(), cd.new.Collation.GetFQEscapedName()) {
+		if changesColumnType(cd.old, cd.new) || isRecreated(cd.old, cd.new) {
 			retyped[cd.old.GetName()] = true
 		}
 	}
