@@ -67,10 +67,11 @@ A plain column that becomes a generated one, and the other way round, is
 **An identity column whose sequence has a name of its own** (`SEQUENCE NAME`).
 The plan does not name the sequence, so validation fails.
 
-**Changes to a composite type used by a table column.** Re-creating the type
-would mean rewriting every table that uses it, so attribute changes to such a
-type are refused. A composite type used only by routines or other types is
-re-created, and its dependents with it.
+**Changes to a composite type used by a table column,** other than attributes
+added at its end, which are added in place. Re-creating the type would mean
+rewriting every table that uses it, so an attribute of such a type that is
+dropped, retyped, renamed or inserted between others is refused. A composite type
+used only by routines or other types is re-created, and its dependents with it.
 
 **A domain whose base type changes while a table column uses it.** An unused
 domain, or one used only by routines, is re-created. One used by a table column

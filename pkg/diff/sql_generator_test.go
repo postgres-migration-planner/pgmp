@@ -92,7 +92,7 @@ func TestBuildColumnDefinition(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expected, buildColumnDefinition(tc.column))
+			assert.Equal(t, tc.expected, buildColumnDefinition(tc.column, ""))
 		})
 	}
 }

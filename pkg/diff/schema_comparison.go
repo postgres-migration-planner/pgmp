@@ -14,8 +14,17 @@ import (
 // objects that hold it. It is empty when they are the same schema.
 func compareSchemas(migrated, target schema.Schema, planOptions *planOptions) string {
 	differences := &schemaDifferences{}
-	cmp.Equal(migrated.Normalize(), target.Normalize(), schemaComparisonOptions(planOptions), cmp.Reporter(differences))
+	cmp.Equal(migrated.Normalize(), target.Normalize(), append(schemaComparisonOptions(planOptions), notNullNamesOption(migrated, target)), cmp.Reporter(differences))
 	return strings.Join(differences.lines, "\n")
+}
+
+// notNullNamesOption leaves the names of NOT NULL constraints out when one of the schemas comes from a server that
+// has none.
+func notNullNamesOption(migrated, target schema.Schema) cmp.Option {
+	if haveNamedNotNull(migrated, target) {
+		return cmp.Options{}
+	}
+	return cmpopts.IgnoreFields(schema.Schema{}, "NotNullConstraints")
 }
 
 // schemaComparisonOptions names everything two schemas may differ in and still be the same schema.

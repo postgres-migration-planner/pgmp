@@ -329,8 +329,8 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		return schemaDiff{}, false, fmt.Errorf("diffing domains: %w", err)
 	}
 
-	// compositeTypesBeingRecreated tracks types whose attribute layout is changing,
-	// including composite types that must be recreated because one of their
+	// compositeTypesBeingRecreated tracks types whose attribute layout is changing in
+	// another way than by attributes added at the end, including composite types that must be recreated because one of their
 	// attribute types is being recreated. Functions and procedures that reference
 	// any of these must be force-recreated so they pick up the new layout —
 	// `CREATE OR REPLACE FUNCTION` cannot change a function's argument or return type.
@@ -868,6 +868,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		droppedIndexesByTableName: indexesByTableName(diff.indexDiffs.deletes),
 		targetSequences:           diff.new.Sequences,
 		targetDomains:             diff.new.Domains,
+		notNullNames:              newNotNullConstraintNames(diff.old, diff.new),
 	}), diff.tableDiffs)
 	if err != nil {
 		return nil, fmt.Errorf("resolving table diff: %w", err)
@@ -1158,9 +1159,7 @@ func identifyCompositeTypesToRecreate(old, new []schema.CompositeType, recreated
 		if !ok {
 			continue
 		}
-		// An attribute's comment is not part of the type's layout: a comment-only
-		// change is a COMMENT statement, never a re-creation.
-		if !cmp.Equal(withAttributeDescriptionsOf(oldType.Attributes, newType.Attributes), newType.Attributes) {
+		if _, ok := appendedAttributes(oldType.Attributes, newType.Attributes); !ok {
 			if oldType.IsUsedByTable {
 				return nil, fmt.Errorf("changing attributes of composite type %s used by a table column: %w", newType.GetFQEscapedName(), ErrNotImplemented)
 			}
@@ -1293,6 +1292,7 @@ type tableSQLVertexGenerator struct {
 	droppedIndexesByTableName map[string][]schema.Index
 	targetSequences           []schema.Sequence
 	targetDomains             []schema.Domain
+	notNullNames              notNullConstraintNames
 }
 
 func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
@@ -1320,7 +1320,7 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 	var stmts []Statement
 
 	stmts = append(stmts, keepsStoredData(Statement{
-		DDL:         createTableDDL(table),
+		DDL:         createTableDDL(table, t.notNullNames),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 	}))
@@ -1389,10 +1389,10 @@ func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
 	return stmts, nil
 }
 
-func createTableDDL(table schema.Table) string {
+func createTableDDL(table schema.Table, notNullNames notNullConstraintNames) string {
 	var columnDefs []string
 	for _, column := range table.Columns {
-		columnDefs = append(columnDefs, "\t"+buildColumnDefinition(column))
+		columnDefs = append(columnDefs, "\t"+buildColumnDefinition(column, notNullNames.toWrite(table.SchemaQualifiedName, column.Name)))
 	}
 	createTableSb := strings.Builder{}
 	tableKind := "TABLE"
@@ -1520,7 +1520,7 @@ func (t *tableSQLVertexGenerator) alterBaseTable(diff tableDiff) ([]Statement, e
 
 	var partialGraph partialSQLGraph
 
-	columnGenerator, err := newColumnSQLVertexGenerator(diff, t.serverVersionNum, t.droppedIndexesByTableName[diff.new.GetName()], t.targetSequences, t.targetDomains)
+	columnGenerator, err := newColumnSQLVertexGenerator(diff, t.serverVersionNum, t.droppedIndexesByTableName[diff.new.GetName()], t.targetSequences, t.targetDomains, t.notNullNames)
 	if err != nil {
 		return nil, err
 	}
@@ -1608,7 +1608,7 @@ func tableContractPartialGraph(diffs []tableDiff, serverVersionNum int) (partial
 		if len(diff.columnsDiff.deletes) == 0 {
 			continue
 		}
-		columnGenerator, err := newColumnSQLVertexGenerator(diff, serverVersionNum, nil, nil, nil)
+		columnGenerator, err := newColumnSQLVertexGenerator(diff, serverVersionNum, nil, nil, nil, notNullConstraintNames{})
 		if err != nil {
 			return partialSQLGraph{}, err
 		}
@@ -1995,10 +1995,11 @@ type columnSQLVertexGenerator struct {
 	// domainDefaultCanDraw is whether a domain that the table uses has a default that is not known to draw from no
 	// sequence. A column without a default of its own takes the one of its domain.
 	domainDefaultCanDraw bool
+	notNullNames         notNullConstraintNames
 }
 
 // newColumnSQLVertexGenerator builds the column generator of a table the plan keeps.
-func newColumnSQLVertexGenerator(diff tableDiff, serverVersionNum int, droppedIndexes []schema.Index, targetSequences []schema.Sequence, targetDomains []schema.Domain) (sqlVertexGenerator[schema.Column, columnDiff], error) {
+func newColumnSQLVertexGenerator(diff tableDiff, serverVersionNum int, droppedIndexes []schema.Index, targetSequences []schema.Sequence, targetDomains []schema.Domain, notNullNames notNullConstraintNames) (sqlVertexGenerator[schema.Column, columnDiff], error) {
 	addOrder, err := addedColumnsInAddOrder(diff.new, diff.columnsDiff.adds)
 	if err != nil {
 		return nil, fmt.Errorf("ordering the columns added to %s: %w", diff.new.GetFQEscapedName(), err)
@@ -2020,6 +2021,7 @@ func newColumnSQLVertexGenerator(diff tableDiff, serverVersionNum int, droppedIn
 		domainDefaultCanDraw: slices.ContainsFunc(targetDomains, func(d schema.Domain) bool {
 			return d.Default != "" && !d.DefaultDrawsNothing && dependsOnDomain(diff.new.DependsOnDomains, d.GetName())
 		}),
+		notNullNames: notNullNames,
 	}), nil
 }
 
@@ -2074,7 +2076,7 @@ func addedColumnsInAddOrder(newTable schema.Table, addedColumns []schema.Column)
 
 func (csg *columnSQLVertexGenerator) Add(column schema.Column) ([]Statement, error) {
 	stmt := keepsStoredData(Statement{
-		DDL:         fmt.Sprintf("%s ADD COLUMN %s", alterTablePrefix(csg.tableName), buildColumnDefinition(column)),
+		DDL:         fmt.Sprintf("%s ADD COLUMN %s", alterTablePrefix(csg.tableName), buildColumnDefinition(column, csg.notNullNames.toWrite(csg.tableName, column.Name))),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 	})
@@ -2161,8 +2163,12 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 	// Adding a "NOT NULL" constraint must come before updating a column to be an identity column, otherwise
 	// the add statement will fail because a column must be non-nullable to become an identity column.
 	if oldColumn.IsNullable != newColumn.IsNullable && !newColumn.IsNullable {
+		setNotNull := fmt.Sprintf("%s SET NOT NULL", alterColumnPrefix)
+		if name := csg.notNullNames.toWrite(csg.tableName, newColumn.Name); name != "" {
+			setNotNull = fmt.Sprintf("%s NOT NULL %s", addConstraintPrefix(csg.tableName, name), schema.EscapeIdentifier(newColumn.Name))
+		}
 		stmts = append(stmts, keepsStoredData(Statement{
-			DDL:         fmt.Sprintf("%s SET NOT NULL", alterColumnPrefix),
+			DDL:         setNotNull,
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
 		}))
@@ -2236,6 +2242,7 @@ func (csg *columnSQLVertexGenerator) Alter(diff columnDiff) ([]Statement, error)
 		stmts = append(stmts, setDefaultStatement(csg.tableName, oldColumn, newColumn, csg.targetSequences))
 	}
 
+	stmts = append(stmts, csg.notNullNames.renameStatements(csg.tableName, newColumn.Name)...)
 	stmts = append(stmts, commentDDLForAlter(commentTargetColumn(csg.tableName, newColumn.Name), oldColumn.Description, newColumn.Description)...)
 
 	return stmts, nil
@@ -3925,7 +3932,8 @@ func alterTablePrefix(table schema.SchemaQualifiedName) string {
 	return fmt.Sprintf("ALTER TABLE %s", table.GetFQEscapedName())
 }
 
-func buildColumnDefinition(column schema.Column) string {
+// buildColumnDefinition writes the name of the NOT NULL constraint unless it is empty.
+func buildColumnDefinition(column schema.Column, escapedNotNullName string) string {
 	sb := strings.Builder{}
 	sb.WriteString(fmt.Sprintf("%s %s", schema.EscapeIdentifier(column.Name), column.Type))
 	if column.IsCollated() {
@@ -3941,6 +3949,9 @@ func buildColumnDefinition(column schema.Column) string {
 		sb.WriteString(fmt.Sprintf(" DEFAULT %s", column.Default))
 	}
 	if !column.IsNullable {
+		if escapedNotNullName != "" {
+			sb.WriteString(" CONSTRAINT " + escapedNotNullName)
+		}
 		sb.WriteString(" NOT NULL")
 	}
 	if column.Identity != nil {
