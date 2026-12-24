@@ -861,10 +861,17 @@ INNER JOIN pg_catalog.pg_depend AS depend
     ON
         dependent_object.classid = depend.classid
         AND dependent_object.objid = depend.objid
+LEFT JOIN pg_catalog.pg_class AS read_relation
+    ON
+        depend.refclassid = 'pg_class'::REGCLASS
+        AND depend.refobjid = read_relation.oid
+        AND read_relation.relkind = 'c'
 INNER JOIN pg_catalog.pg_type AS referenced_type
     ON
-        depend.refclassid = 'pg_type'::REGCLASS
-        AND depend.refobjid = referenced_type.oid
+        referenced_type.oid = CASE
+            WHEN depend.refclassid = 'pg_type'::REGCLASS THEN depend.refobjid
+            ELSE read_relation.reltype
+        END
 INNER JOIN pg_catalog.pg_type AS pg_type
     ON
         (
@@ -899,7 +906,9 @@ type GetDependsOnCompositeTypesRow struct {
 // so the relation waits for every type they name.
 // Used to drive cascading drop+recreate of functions and procedures when the
 // attribute list of a composite type changes, and to order a composite type
-// before the tables and routines that use it.
+// before the tables, views and routines that use it. An expression that reads
+// an attribute, `(some_value).some_attribute`, depends on the relation of the
+// type.
 func (q *Queries) GetDependsOnCompositeTypes(ctx context.Context, arg GetDependsOnCompositeTypesParams) ([]GetDependsOnCompositeTypesRow, error) {
 	rows, err := q.db.QueryContext(ctx, getDependsOnCompositeTypes, arg.SystemCatalog, arg.ObjectID)
 	if err != nil {
@@ -1184,6 +1193,60 @@ func (q *Queries) GetDependsOnRelations(ctx context.Context, arg GetDependsOnRel
 	for rows.Next() {
 		var i GetDependsOnRelationsRow
 		if err := rows.Scan(&i.RelationName, &i.RelationSchemaName, &i.RelationKind); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getDependsOnSequences = `-- name: GetDependsOnSequences :many
+SELECT DISTINCT
+    sequence_class.relname::TEXT AS sequence_name,
+    sequence_namespace.nspname::TEXT AS sequence_schema_name
+FROM pg_catalog.pg_depend AS depend
+INNER JOIN pg_catalog.pg_class AS sequence_class
+    ON
+        depend.refclassid = 'pg_class'::REGCLASS
+        AND depend.refobjid = sequence_class.oid
+        AND sequence_class.relkind = 'S'
+INNER JOIN
+    pg_catalog.pg_namespace AS sequence_namespace
+    ON sequence_class.relnamespace = sequence_namespace.oid
+WHERE
+    depend.classid = $1::REGCLASS
+    AND depend.objid = $2
+    AND depend.deptype = 'n'
+`
+
+type GetDependsOnSequencesParams struct {
+	SystemCatalog interface{}
+	ObjectID      interface{}
+}
+
+type GetDependsOnSequencesRow struct {
+	SequenceName       string
+	SequenceSchemaName string
+}
+
+// Returns the sequences that the given object names, e.g. in the `nextval` of
+// a domain's default. Used to order the object after them.
+func (q *Queries) GetDependsOnSequences(ctx context.Context, arg GetDependsOnSequencesParams) ([]GetDependsOnSequencesRow, error) {
+	rows, err := q.db.QueryContext(ctx, getDependsOnSequences, arg.SystemCatalog, arg.ObjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetDependsOnSequencesRow
+	for rows.Next() {
+		var i GetDependsOnSequencesRow
+		if err := rows.Scan(&i.SequenceName, &i.SequenceSchemaName); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

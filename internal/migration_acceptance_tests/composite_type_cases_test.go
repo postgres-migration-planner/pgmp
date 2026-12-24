@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/postgres-migration-planner/pgmp/pkg/diff"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
@@ -245,7 +247,7 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			CREATE TYPE outer_t AS (i inner_t, label text);
 		`},
 	},
-	// ─── Phase 2: drop+recreate cascade for function-only dependents ───
+	// Any other change than attributes added at the end re-creates the type and what uses it.
 	{
 		name: "alter composite type attrs - cascade through dependent function",
 		oldSchemaDDL: []string{`
@@ -253,7 +255,7 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			CREATE FUNCTION mk_pair(x int, y text) RETURNS pair LANGUAGE sql AS 'SELECT (x, y)::pair';
 		`},
 		newSchemaDDL: []string{`
-			CREATE TYPE pair AS (a int, b text, c boolean);
+			CREATE TYPE pair AS (a int, b varchar, c boolean);
 			CREATE FUNCTION mk_pair(x int, y text, z boolean) RETURNS pair LANGUAGE sql AS 'SELECT (x, y, z)::pair';
 		`},
 	},
@@ -264,7 +266,7 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			CREATE PROCEDURE use_pair(p pair) LANGUAGE plpgsql AS $$ BEGIN END $$;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TYPE pair AS (a int, b text, c boolean);
+			CREATE TYPE pair AS (a int, b varchar, c boolean);
 			CREATE PROCEDURE use_pair(p pair) LANGUAGE plpgsql AS $$ BEGIN END $$;
 		`},
 		// Procedures always carry the untrackable-deps hazard regardless of the
@@ -282,7 +284,7 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			CREATE FUNCTION f_b(p pair) RETURNS text LANGUAGE sql AS 'SELECT (p).b';
 		`},
 		newSchemaDDL: []string{`
-			CREATE TYPE pair AS (a int, b text, c boolean);
+			CREATE TYPE pair AS (a int, b varchar, c boolean);
 			CREATE FUNCTION f_a(p pair) RETURNS int LANGUAGE sql AS 'SELECT (p).a';
 			CREATE FUNCTION f_b(p pair) RETURNS text LANGUAGE sql AS 'SELECT (p).b';
 		`},
@@ -294,7 +296,7 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			CREATE FUNCTION f_items(p pair[]) RETURNS int LANGUAGE sql AS 'SELECT pg_catalog.cardinality(p)';
 		`},
 		newSchemaDDL: []string{`
-			CREATE TYPE pair AS (a int, b text, c boolean);
+			CREATE TYPE pair AS (a int, b varchar, c boolean);
 			CREATE FUNCTION f_items(p pair[]) RETURNS int LANGUAGE sql AS 'SELECT pg_catalog.cardinality(p)';
 		`},
 	},
@@ -306,7 +308,7 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			CREATE FUNCTION f_outer(p outer_t) RETURNS int LANGUAGE sql AS 'SELECT ((p).i).n';
 		`},
 		newSchemaDDL: []string{`
-			CREATE TYPE inner_t AS (n int, extra text);
+			CREATE TYPE inner_t AS (extra text, n int);
 			CREATE TYPE outer_t AS (i inner_t, label text);
 			CREATE FUNCTION f_outer(p outer_t) RETURNS int LANGUAGE sql AS 'SELECT ((p).i).n';
 		`},
@@ -318,7 +320,7 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			CREATE TABLE users (id int, attrs pair);
 		`},
 		newSchemaDDL: []string{`
-			CREATE TYPE pair AS (a int, b text, c boolean);
+			CREATE TYPE pair AS (a int, b varchar, c boolean);
 			CREATE TABLE users (id int, attrs pair);
 		`},
 		expectedPlanErrorIs: diff.ErrNotImplemented,
@@ -331,7 +333,7 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			CREATE TABLE users (id int, attrs outer_t);
 		`},
 		newSchemaDDL: []string{`
-			CREATE TYPE inner_t AS (n int, extra text);
+			CREATE TYPE inner_t AS (extra text, n int);
 			CREATE TYPE outer_t AS (i inner_t, label text);
 			CREATE TABLE users (id int, attrs outer_t);
 		`},
@@ -344,7 +346,7 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			CREATE TABLE users (id int, attrs pair[]);
 		`},
 		newSchemaDDL: []string{`
-			CREATE TYPE pair AS (a int, b text, c boolean);
+			CREATE TYPE pair AS (a int, b varchar, c boolean);
 			CREATE TABLE users (id int, attrs pair[]);
 		`},
 		expectedPlanErrorIs: diff.ErrNotImplemented,
@@ -624,6 +626,104 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 		expectedPlanErrorIs:       diff.ErrNotImplemented,
 		expectedPlanErrorContains: "changing attributes of composite type",
 	},
+	{
+		name: "add attributes at the end of a composite type that a table, an array, a view, a routine and another type use",
+		oldSchemaDDL: []string{`
+			CREATE TYPE pair AS (a int, b text);
+			CREATE TYPE outer_pair AS (p pair, label text);
+			CREATE TABLE users (id int, attrs pair, more pair[], nested outer_pair, CHECK ((attrs).a > 0));
+			CREATE INDEX users_a ON users (((attrs).a));
+			CREATE VIEW user_attrs AS SELECT id, attrs FROM users;
+			CREATE FUNCTION first_of(p pair) RETURNS int LANGUAGE sql AS 'SELECT (p).a';
+			CREATE PROCEDURE use_pair(p pair) LANGUAGE plpgsql AS $$ BEGIN END $$;
+		`},
+		newSchemaDDL: []string{`
+			CREATE TYPE pair AS (a int, b text, c boolean, "D" numeric(10,2), e text COLLATE "C");
+			COMMENT ON COLUMN pair."D" IS 'the fourth';
+			CREATE TYPE outer_pair AS (p pair, label text);
+			CREATE TABLE users (id int, attrs pair, more pair[], nested outer_pair, CHECK ((attrs).a > 0));
+			CREATE INDEX users_a ON users (((attrs).a));
+			CREATE VIEW user_attrs AS SELECT id, attrs FROM users;
+			CREATE FUNCTION first_of(p pair) RETURNS int LANGUAGE sql AS 'SELECT (p).a';
+			CREATE PROCEDURE use_pair(p pair) LANGUAGE plpgsql AS $$ BEGIN END $$;
+		`},
+		expectedPlanDDL: []string{
+			`ALTER TYPE "public"."pair" ADD ATTRIBUTE "c" boolean, ADD ATTRIBUTE "D" numeric(10,2), ADD ATTRIBUTE "e" text COLLATE "pg_catalog"."C"`,
+			`COMMENT ON COLUMN "public"."pair"."D" IS 'the fourth'`,
+		},
+	},
+	{
+		name: "add an attribute that a view, a routine, a check and a new column read, and whose type is created with it",
+		oldSchemaDDL: []string{`
+			CREATE TYPE pair AS (a int);
+			CREATE TABLE users (id int, attrs pair);
+			CREATE VIEW a_view AS SELECT id FROM users;
+			CREATE MATERIALIZED VIEW a_stored_view AS SELECT id FROM users;
+			CREATE FUNCTION last_of(p pair) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT (p).a; END;
+		`},
+		newSchemaDDL: []string{`
+			CREATE TYPE mood AS ENUM ('good', 'bad');
+			CREATE TYPE inner_t AS (n int);
+			CREATE DOMAIN positive AS int CHECK (VALUE > 0);
+			CREATE TABLE a_new_table (id int);
+			CREATE TYPE pair AS (a int, b inner_t, c positive, d a_new_table, e mood);
+			CREATE TABLE users (id int, attrs pair, added pair, CONSTRAINT c_is_set CHECK ((attrs).c IS NOT NULL));
+			CREATE VIEW a_view AS SELECT id, ((attrs).b).n AS n, (attrs).c AS c FROM users;
+			COMMENT ON VIEW a_view IS 'reads the new attributes';
+			COMMENT ON COLUMN a_view.n IS 'the first';
+			COMMENT ON COLUMN a_view.c IS 'the second';
+			CREATE MATERIALIZED VIEW a_stored_view AS SELECT id, (attrs).c AS c FROM users;
+			CREATE FUNCTION last_of(p pair) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT (p).c; END;
+		`},
+	},
+	{
+		name: "add an attribute at the end of a composite type and insert one into another that uses it",
+		oldSchemaDDL: []string{`
+			CREATE TYPE inner_t AS (n int);
+			CREATE TYPE outer_t AS (i inner_t, label text);
+			CREATE FUNCTION f_outer(p outer_t) RETURNS int LANGUAGE sql AS 'SELECT ((p).i).n';
+		`},
+		newSchemaDDL: []string{`
+			CREATE TYPE inner_t AS (n int, m int);
+			CREATE TYPE outer_t AS (i inner_t, inserted int, label text);
+			CREATE FUNCTION f_outer(p outer_t) RETURNS int LANGUAGE sql AS 'SELECT ((p).i).m';
+		`},
+	},
+	{
+		name: "insert an attribute into a composite type used by a table is unsupported",
+		oldSchemaDDL: []string{`
+			CREATE TYPE pair AS (a int, b text);
+			CREATE TABLE users (id int, attrs pair);
+		`},
+		newSchemaDDL: []string{`
+			CREATE TYPE pair AS (a int, c boolean, b text);
+			CREATE TABLE users (id int, attrs pair);
+		`},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
+	},
+	{
+		name: "remove the last attribute of a composite type used by a table is unsupported",
+		oldSchemaDDL: []string{`
+			CREATE TYPE pair AS (a int, b text);
+			CREATE TABLE users (id int, attrs pair);
+		`},
+		newSchemaDDL: []string{`
+			CREATE TYPE pair AS (a int);
+			CREATE TABLE users (id int, attrs pair);
+		`},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
+	},
+}
+
+// TestAppendedAttributeOnRows adds an attribute to the type of a column that holds values.
+func TestAppendedAttributeOnRows(t *testing.T) {
+	pool := migrateRows(t,
+		[]string{`CREATE TYPE pair AS (a int, b text); CREATE TABLE users (id int, attrs pair);`, `INSERT INTO users VALUES (1, (7, 'seven'));`},
+		[]string{`CREATE TYPE pair AS (a int, b text, c boolean); CREATE TABLE users (id int, attrs pair);`},
+	)
+	var value string
+	require.NoError(t, pool.QueryRow("SELECT attrs::text FROM users").Scan(&value))
+	assert.Equal(t, "(7,seven,)", value)
 }
 
 func TestCompositeTypeTestCases(t *testing.T) {

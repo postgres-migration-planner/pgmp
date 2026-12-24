@@ -128,6 +128,7 @@ func (s Schema) Normalize() Schema {
 		d.Constraints = sortSchemaObjectsByName(d.Constraints)
 		d.DependsOnFunctions = sortSchemaObjectsByName(d.DependsOnFunctions)
 		d.DependsOnDomains = sortSchemaObjectsByName(d.DependsOnDomains)
+		d.DependsOnSequences = sortSchemaObjectsByName(d.DependsOnSequences)
 		d.Privileges = sortSchemaObjectsByName(d.Privileges)
 		normDomains = append(normDomains, d)
 	}
@@ -240,6 +241,7 @@ func normalizeView(v View) View {
 
 	v.Privileges = sortSchemaObjectsByName(v.Privileges)
 	v.DependsOnFunctions = sortSchemaObjectsByName(v.DependsOnFunctions)
+	v.DependsOnCompositeTypes = sortSchemaObjectsByName(v.DependsOnCompositeTypes)
 
 	return v
 }
@@ -252,6 +254,7 @@ func normalizeMaterializedView(mv MaterializedView) MaterializedView {
 	}
 	mv.TableDependencies = normTableDeps
 	mv.DependsOnFunctions = sortSchemaObjectsByName(mv.DependsOnFunctions)
+	mv.DependsOnCompositeTypes = sortSchemaObjectsByName(mv.DependsOnCompositeTypes)
 	mv.Privileges = sortSchemaObjectsByName(mv.Privileges)
 	return mv
 }
@@ -510,6 +513,9 @@ type Domain struct {
 	// (as a `::regtype` constant). The domain must be created after them and dropped before
 	// them.
 	DependsOnDomains []SchemaQualifiedName
+	// DependsOnSequences is the list of sequences the domain's default and its CHECK expressions name.
+	// The domain must be created after them and dropped before them.
+	DependsOnSequences []SchemaQualifiedName
 	// Description is the comment attached to the domain (pg_description). Empty means no comment.
 	Description string
 	// Privileges are the type's ACL rows (pg_type.typacl), including PUBLIC's class-default
@@ -1134,7 +1140,10 @@ type View struct {
 	// them against the view's rewrite rule and refuses to drop such a function while the view
 	// exists, so the view is created after them and dropped before them.
 	DependsOnFunctions []SchemaQualifiedName
-	Privileges         []TablePrivilege
+	// DependsOnCompositeTypes is the list of user-defined composite types the view's definition names or
+	// reads an attribute of. The view is created after them.
+	DependsOnCompositeTypes []SchemaQualifiedName
+	Privileges              []TablePrivilege
 	// Description is the comment attached to the view (pg_description). Empty means no comment.
 	Description string
 }
@@ -1173,6 +1182,8 @@ type MaterializedView struct {
 	// DependsOnFunctions is the list of functions the materialized view's definition calls. See
 	// View.DependsOnFunctions.
 	DependsOnFunctions []SchemaQualifiedName
+	// DependsOnCompositeTypes — see View.DependsOnCompositeTypes.
+	DependsOnCompositeTypes []SchemaQualifiedName
 	// Privileges are the grants on the materialized view.
 	Privileges []TablePrivilege
 	// Description is the comment attached to the materialized view (pg_description). Empty means no comment.
@@ -1908,6 +1919,10 @@ func (s *schemaFetcher) fetchDomains(ctx context.Context, privilegesByName map[s
 		if err != nil {
 			return nil, fmt.Errorf("fetchDependsOnDomains(%s): %w", rawDomain.Oid, err)
 		}
+		dependsOnSequences, err := s.fetchDependsOnSequences(ctx, "pg_type", rawDomain.Oid)
+		if err != nil {
+			return nil, fmt.Errorf("fetchDependsOnSequences(%s): %w", rawDomain.Oid, err)
+		}
 
 		var constraints []DomainConstraint
 		for _, rawConstraint := range rawConstraints {
@@ -1925,6 +1940,11 @@ func (s *schemaFetcher) fetchDomains(ctx context.Context, privilegesByName map[s
 				return nil, fmt.Errorf("fetchDependsOnDomains(%s): %w", rawConstraint.Oid, err)
 			}
 			dependsOnDomains = append(dependsOnDomains, constraintDomainDeps...)
+			constraintSequenceDeps, err := s.fetchDependsOnSequences(ctx, "pg_constraint", rawConstraint.Oid)
+			if err != nil {
+				return nil, fmt.Errorf("fetchDependsOnSequences(%s): %w", rawConstraint.Oid, err)
+			}
+			dependsOnSequences = append(dependsOnSequences, constraintSequenceDeps...)
 		}
 
 		collation := SchemaQualifiedName{}
@@ -1949,6 +1969,7 @@ func (s *schemaFetcher) fetchDomains(ctx context.Context, privilegesByName map[s
 			Constraints:         constraints,
 			DependsOnFunctions:  dedupeSchemaQualifiedNames(dependsOnFunctions),
 			DependsOnDomains:    dedupeSchemaQualifiedNames(dependsOnDomains),
+			DependsOnSequences:  dedupeSchemaQualifiedNames(dependsOnSequences),
 			Description:         rawDomain.Description,
 			Privileges: privilegesByName[buildNameFromUnescaped(
 				rawDomain.DomainName, rawDomain.DomainSchemaName).GetFQEscapedName()],
@@ -1981,6 +2002,22 @@ func (s *schemaFetcher) fetchDependsOnDomains(ctx context.Context, systemCatalog
 			SchemaName:  row.DomainSchemaName,
 			EscapedName: EscapeIdentifier(row.DomainName),
 		})
+	}
+	return names, nil
+}
+
+func (s *schemaFetcher) fetchDependsOnSequences(ctx context.Context, systemCatalog string, oid any) ([]SchemaQualifiedName, error) {
+	rows, err := s.q.GetDependsOnSequences(ctx, queries.GetDependsOnSequencesParams{
+		SystemCatalog: systemCatalog,
+		ObjectID:      oid,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var names []SchemaQualifiedName
+	for _, row := range rows {
+		names = append(names, buildNameFromUnescaped(row.SequenceName, row.SequenceSchemaName))
 	}
 	return names, nil
 }
@@ -2957,6 +2994,10 @@ func (s *schemaFetcher) fetchViews(ctx context.Context) ([]View, error) {
 		if err != nil {
 			return nil, fmt.Errorf("fetchDependsOnFunctions(%s): %w", v.ViewName, err)
 		}
+		dependsOnCompositeTypes, err := s.fetchDependsOnCompositeTypes(ctx, "pg_rewrite", v.RuleOid)
+		if err != nil {
+			return nil, fmt.Errorf("fetchDependsOnCompositeTypes(%s): %w", v.ViewName, err)
+		}
 
 		schemaQualifiedName := buildNameFromUnescaped(v.ViewName, v.SchemaName)
 		views = append(views, View{
@@ -2966,10 +3007,11 @@ func (s *schemaFetcher) fetchViews(ctx context.Context) ([]View, error) {
 			Options:             options,
 			Columns:             buildViewColumns(v.ColumnNames, v.ColumnTypes, v.ColumnDescriptions),
 
-			TableDependencies:  tableDependencies,
-			DependsOnFunctions: dedupeSchemaQualifiedNames(dependsOnFunctions),
-			Privileges:         privilegesByView[schemaQualifiedName.GetFQEscapedName()],
-			Description:        v.Description,
+			TableDependencies:       tableDependencies,
+			DependsOnFunctions:      dedupeSchemaQualifiedNames(dependsOnFunctions),
+			DependsOnCompositeTypes: dependsOnCompositeTypes,
+			Privileges:              privilegesByView[schemaQualifiedName.GetFQEscapedName()],
+			Description:             v.Description,
 		})
 	}
 
@@ -3033,6 +3075,10 @@ func (s *schemaFetcher) fetchMaterializedViews(ctx context.Context) ([]Materiali
 		if err != nil {
 			return nil, fmt.Errorf("fetchDependsOnFunctions(%s): %w", mv.ViewName, err)
 		}
+		dependsOnCompositeTypes, err := s.fetchDependsOnCompositeTypes(ctx, "pg_rewrite", mv.RuleOid)
+		if err != nil {
+			return nil, fmt.Errorf("fetchDependsOnCompositeTypes(%s): %w", mv.ViewName, err)
+		}
 
 		schemaQualifiedName := buildNameFromUnescaped(mv.ViewName, mv.SchemaName)
 		materializedViews = append(materializedViews, MaterializedView{
@@ -3044,10 +3090,11 @@ func (s *schemaFetcher) fetchMaterializedViews(ctx context.Context) ([]Materiali
 			Tablespace:          mv.TablespaceName,
 			Columns:             buildViewColumns(mv.ColumnNames, mv.ColumnTypes, mv.ColumnDescriptions),
 
-			TableDependencies:  tableDependencies,
-			DependsOnFunctions: dedupeSchemaQualifiedNames(dependsOnFunctions),
-			Privileges:         privilegesByMaterializedView[schemaQualifiedName.GetFQEscapedName()],
-			Description:        mv.Description,
+			TableDependencies:       tableDependencies,
+			DependsOnFunctions:      dedupeSchemaQualifiedNames(dependsOnFunctions),
+			DependsOnCompositeTypes: dependsOnCompositeTypes,
+			Privileges:              privilegesByMaterializedView[schemaQualifiedName.GetFQEscapedName()],
+			Description:             mv.Description,
 		})
 	}
 

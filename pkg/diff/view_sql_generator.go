@@ -230,7 +230,7 @@ func (vsg *viewSQLGenerator) Delete(v schema.View) (partialSQLGraph, error) {
 
 func (vsg *viewSQLGenerator) Alter(vd viewDiff) (partialSQLGraph, error) {
 	// Mask Privileges (handled by the privilege generator below), Description and Owner (handled
-	// by explicit COMMENT / OWNER TO statements), and the output columns and the relations and
+	// by explicit COMMENT / OWNER TO statements), and the output columns and the relations, types and
 	// functions the view reads (all follow from the definition), so the structural-equality check below only triggers
 	// ErrNotImplemented when something we cannot alter with a statement here changed. A view that
 	// starts reading another relation under the same output columns is still replaced in place.
@@ -247,12 +247,14 @@ func (vsg *viewSQLGenerator) Alter(vd viewDiff) (partialSQLGraph, error) {
 	oldMasked.Columns = nil
 	oldMasked.TableDependencies = nil
 	oldMasked.DependsOnFunctions = nil
+	oldMasked.DependsOnCompositeTypes = nil
 	maskViewDefinition(&oldMasked.ViewDefinition, &oldMasked.ViewDefinitionCanonical)
 	newMasked := vd.new
 	newMasked.Privileges = nil
 	newMasked.Columns = nil
 	newMasked.TableDependencies = nil
 	newMasked.DependsOnFunctions = nil
+	newMasked.DependsOnCompositeTypes = nil
 	maskViewDefinition(&newMasked.ViewDefinition, &newMasked.ViewDefinitionCanonical)
 
 	// Everything but the definition has to be resolvable by the explicit statements below; an
