@@ -1487,6 +1487,65 @@ var functionAcceptanceTestCases = []acceptanceTestCase{
 			"RESET check_function_bodies",
 		},
 	},
+	{
+		name:  "Revoke the execute grants of a function the source still grants and the target does not, while its body changes",
+		roles: []string{"reader", "writer"},
+		oldSchemaDDL: []string{
+			`
+            CREATE FUNCTION current_marker() RETURNS INT
+                LANGUAGE sql STABLE
+                RETURN 1;
+            GRANT EXECUTE ON FUNCTION current_marker() TO reader;
+		`},
+		newSchemaDDL: []string{
+			`
+            CREATE FUNCTION current_marker() RETURNS INT
+                LANGUAGE sql STABLE
+                RETURN 2;
+            REVOKE EXECUTE ON FUNCTION current_marker() FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION current_marker() TO writer;
+		`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:  "Revoke the execute grants of a function the source still grants and the target does not, unchanged otherwise",
+		roles: []string{"reader", "writer"},
+		oldSchemaDDL: []string{
+			`
+            CREATE FUNCTION current_marker() RETURNS INT
+                LANGUAGE sql STABLE
+                RETURN 1;
+            REVOKE EXECUTE ON FUNCTION current_marker() FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION current_marker() TO reader, writer;
+		`},
+		newSchemaDDL: []string{
+			`
+            CREATE FUNCTION current_marker() RETURNS INT
+                LANGUAGE sql STABLE
+                RETURN 1;
+            REVOKE EXECUTE ON FUNCTION current_marker() FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION current_marker() TO reader;
+		`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
+	{
+		name:  "Revoke the execute grant a function got from default privileges the target does not have",
+		roles: []string{"reader"},
+		oldSchemaDDL: []string{
+			`
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO reader;
+            CREATE FUNCTION current_marker() RETURNS INT
+                LANGUAGE sql STABLE
+                RETURN 1;
+		`},
+		newSchemaDDL: []string{
+			`
+            CREATE FUNCTION current_marker() RETURNS INT
+                LANGUAGE sql STABLE
+                RETURN 2;
+		`},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
+	},
 }
 
 func TestFunctionTestCases(t *testing.T) {
