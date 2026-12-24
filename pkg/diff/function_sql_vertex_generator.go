@@ -237,6 +237,9 @@ func (f *functionSQLVertexGenerator) GetAddAlterDependencies(newFunction, oldFun
 	for _, relation := range newFunction.DependsOnRelations {
 		deps = append(deps, mustRun(f.GetSQLVertexId(newFunction, diffTypeAddAlter)).after(buildRelationVertexId(relation, diffTypeAddAlter)))
 	}
+	for _, table := range newFunction.StoredRowTypes {
+		deps = append(deps, mustRun(f.GetSQLVertexId(newFunction, diffTypeAddAlter)).after(buildTableVertexId(table, diffTypeAddAlter)))
+	}
 
 	if !cmp.Equal(oldFunction, schema.Function{}) {
 		// If the function is being altered:
@@ -261,6 +264,9 @@ func (f *functionSQLVertexGenerator) GetDeleteDependencies(function schema.Funct
 	for _, relation := range function.DependsOnRelations {
 		deps = append(deps, mustRun(f.GetSQLVertexId(function, diffTypeDelete)).before(buildRelationVertexId(relation, diffTypeDelete)))
 		deps = append(deps, mustRun(f.GetSQLVertexId(function, diffTypeDelete)).before(buildRelationVertexId(relation, diffTypeAddAlter)))
+	}
+	for _, table := range function.StoredRowTypes {
+		deps = append(deps, mustRun(f.GetSQLVertexId(function, diffTypeDelete)).before(buildTableVertexId(table, diffTypeAddAlter)))
 	}
 	return deps, nil
 }

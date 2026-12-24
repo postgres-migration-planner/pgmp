@@ -371,9 +371,7 @@ var defaultPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		oldSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC;`},
 		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC; CREATE TABLE secret(id INT); REVOKE ALL ON secret FROM PUBLIC;`},
 		expectedPlanDDL: []string{
-			`CREATE TABLE "public"."secret" (
-    "id" integer
-)`,
+			"CREATE TABLE \"public\".\"secret\" (\n\t\"id\" integer\n)",
 			`ALTER TABLE "public"."secret" OWNER TO "postgres"`,
 			`REVOKE SELECT ON "public"."secret" FROM PUBLIC`,
 		},
@@ -491,9 +489,7 @@ RETURN 1
 		oldSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO other_role;`},
 		newSchemaDDL: []string{`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO other_role; CREATE TABLE theirs(id INT); ALTER TABLE theirs OWNER TO other_role;`},
 		expectedPlanDDL: []string{
-			`CREATE TABLE "public"."theirs" (
-    "id" integer
-)`,
+			"CREATE TABLE \"public\".\"theirs\" (\n\t\"id\" integer\n)",
 			`ALTER TABLE "public"."theirs" OWNER TO "other_role"`,
 		},
 	},
@@ -627,9 +623,7 @@ RETURN 1
 		planOpts:            []diff.PlanOpt{diff.WithIncludeSchemas("app")},
 		expectedDBSchemaDDL: []string{`CREATE SCHEMA app; ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC; CREATE TABLE app.secret(id INT); REVOKE ALL ON app.secret FROM PUBLIC;`},
 		expectedPlanDDL: []string{
-			`CREATE TABLE "app"."secret" (
-    "id" integer
-)`,
+			"CREATE TABLE \"app\".\"secret\" (\n\t\"id\" integer\n)",
 			`ALTER TABLE "app"."secret" OWNER TO "postgres"`,
 			`REVOKE SELECT ON "app"."secret" FROM PUBLIC`,
 		},

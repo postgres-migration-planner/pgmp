@@ -403,6 +403,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		return schemaDiff{}, false, fmt.Errorf("diffing sequences: %w", err)
 	}
 
+	serverVersionNum := old.ServerVersionNum
 	functionDiffs, err := diffLists(old.Functions, new.Functions, func(old, new schema.Function, _, _ int) (functionDiff, bool, error) {
 		// If the new function references a composite type whose attributes are being
 		// recreated, or a domain whose base type is being re-created, the function must be
@@ -430,7 +431,8 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		// PostgreSQL refuses to alter or drop such a column while the function exists. Re-create the
 		// function around the change; the delete dependency orders its drop before the column change
 		// and the add dependency orders its create after.
-		if functionDependsOnAlteredColumn(old, tableDiffsByName, deletedTablesByName) {
+		if functionDependsOnAlteredColumn(old, tableDiffsByName, deletedTablesByName) ||
+			storesChangedRowType(old, tableDiffsByName, serverVersionNum) {
 			return functionDiff{
 				oldAndNew[schema.Function]{old: old, new: new},
 				listDiff[schema.Privilege, privilegeDiff]{},
