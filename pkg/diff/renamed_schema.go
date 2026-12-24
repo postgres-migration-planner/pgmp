@@ -197,9 +197,9 @@ func (b namesBefore) relation(name string) string {
 
 func (b namesBefore) index(name string) string {
 	if old, ok := b.indexes[name]; ok {
-		return old
+		name = old
 	}
-	return name
+	return b.relation(name) // It can have moved with its table before that.
 }
 
 func (b namesBefore) routine(name string) string {

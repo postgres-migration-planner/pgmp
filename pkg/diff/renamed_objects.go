@@ -16,7 +16,7 @@ type renamedObjects struct {
 	statements []Statement
 }
 
-// renamedRelation is a table or a sequence.
+// renamedRelation is a table, a sequence or an index that goes to another schema with its table.
 type renamedRelation struct {
 	original, current schema.SchemaQualifiedName
 	isTable           bool
@@ -97,8 +97,12 @@ func (r *renamedRelation) setName(newName string) {
 }
 
 func renameStatement(prefix, newName string) Statement {
+	return renamingStatement(fmt.Sprintf("%s TO %s", prefix, schema.EscapeIdentifier(newName)))
+}
+
+func renamingStatement(ddl string) Statement {
 	return keepsStoredData(Statement{
-		DDL:         fmt.Sprintf("%s TO %s", prefix, schema.EscapeIdentifier(newName)),
+		DDL:         ddl,
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
 		Hazards:     []MigrationHazard{migrationHazardRenameCannotTrackDependencies},
@@ -114,6 +118,25 @@ var migrationHazardRenameCannotTrackDependencies = MigrationHazard{
 func (t *renamedObjects) rename(object renamedObject, newName string) {
 	t.statements = append(t.statements, object.renameStatement(newName))
 	object.setName(newName)
+}
+
+// move takes the table to another schema. PostgreSQL takes its indexes and the sequences of its columns along.
+func (t *renamedObjects) move(table *renamedRelation, newSchema string, current schema.Schema) {
+	t.statements = append(t.statements, renamingStatement(fmt.Sprintf("%s SET SCHEMA %s",
+		alterTablePrefix(table.current), schema.EscapeIdentifier(newSchema))))
+	table.current.SchemaName = newSchema
+	for _, s := range current.Sequences {
+		if s.Owner != nil && s.Owner.TableName == table.original {
+			t.relationOriginallyNamed(s.SchemaQualifiedName).current.SchemaName = newSchema
+		}
+	}
+	for _, i := range current.Indexes {
+		if i.OwningRelName == table.original {
+			moved := &renamedRelation{original: i.GetSchemaQualifiedName(), current: i.GetSchemaQualifiedName()}
+			moved.current.SchemaName = newSchema
+			t.relations = append(t.relations, moved)
+		}
+	}
 }
 
 // followOwners renames the sequences of the renamed columns and tables to the names the target gives the
@@ -140,7 +163,7 @@ func (t *renamedObjects) followOwners(current schema.Schema) {
 		}
 		target, ok := targetByOwner[owner.currentName()]
 		_, isKept := targetNames[sequence.current.GetName()]
-		if !ok || isKept || target.IsIdentity != s.IsIdentity || target.SchemaName != s.SchemaName ||
+		if !ok || isKept || target.IsIdentity != s.IsIdentity || target.SchemaName != sequence.current.SchemaName ||
 			t.relationNamed(target.SchemaQualifiedName) != nil {
 			continue
 		}
