@@ -12,8 +12,8 @@ import (
 // column) or because its signature changes — cannot be dropped while anything still depends on it:
 // PostgreSQL refuses the DROP FUNCTION (SQLSTATE 2BP01). A relation the plan drops and creates
 // again is the same: a policy that reads it before and after the plan can be neither altered ahead
-// of the drop nor after the create, so it is released like a policy that calls a dropped function. Views, materialized views and
-// SQL-standard function bodies that call it are re-created around it as whole objects (see
+// of the drop nor after the create, so it is released like a policy that calls a dropped function.
+// Views, materialized views and SQL-standard function bodies that call it are re-created around it as whole objects (see
 // cascadeRecreatedFunctions and cascadeRecreatedRelationViews). The objects below live inside a
 // table, so the table's own statements cannot carry them: those run either before the drop or
 // after the create, never both.

@@ -830,6 +830,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 
 	var partialGraph partialSQLGraph
 
+	droppedRelations := droppedRelationNames(diff.tableDiffs, diff.viewDiff, diff.materializedViewDiffs)
 	addedFunctionNames := make(map[string]bool)
 	for _, f := range diff.functionDiffs.adds {
 		addedFunctionNames[f.GetName()] = true
@@ -841,7 +842,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		deletedTablesByName:     deletedTablesByName,
 		tablesInNewSchemaByName: tablesInNewSchemaByName,
 		tableDiffsByName:        buildDiffByNameMap[schema.Table, tableDiff](diff.tableDiffs.alters),
-		droppedRelationsByName:  buildDroppedRelationsByName(diff),
+		droppedRelationsByName:  droppedRelations,
 		startingPrivileges:      startingPrivileges,
 		serverVersionNum:        diff.old.ServerVersionNum,
 		addedFunctionNames:      addedFunctionNames,
@@ -856,7 +857,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	}
 	partialGraph = concatPartialGraphs(partialGraph, tablePartialGraph)
 
-	tablePoliciesGenerator := newTablePoliciesSQLVertexGenerator(buildDroppedRelationsByName(diff))
+	tablePoliciesGenerator := newTablePoliciesSQLVertexGenerator(droppedRelations)
 	newTablePoliciesPartialGraph, err := tablePoliciesGenerator.AddAll(diff.tableDiffs.adds)
 	if err != nil {
 		return nil, fmt.Errorf("resolving new table policies: %w", err)
@@ -939,7 +940,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 
 	partialGraph = concatPartialGraphs(partialGraph, replicaIdentityIndexPartialGraph(diff))
 
-	extendedStatisticsPartialGraph, err := generatePartialGraph(newExtendedStatisticsSQLVertexGenerator(diff), diff.extendedStatisticsDiffs)
+	extendedStatisticsPartialGraph, err := generatePartialGraph(newExtendedStatisticsSQLVertexGenerator(droppedRelations), diff.extendedStatisticsDiffs)
 	if err != nil {
 		return nil, fmt.Errorf("resolving extended statistics diff: %w", err)
 	}
@@ -1925,12 +1926,8 @@ func policyFunctionDeleteDependencies(table schema.Table, droppedRelationsByName
 	return deps
 }
 
-// buildDroppedRelationsByName returns the names of the tables, views and materialized views the
-// plan drops, including the ones it drops to re-create.
-func buildDroppedRelationsByName(diff schemaDiff) map[string]bool {
-	return droppedRelationNames(diff.tableDiffs, diff.viewDiff, diff.materializedViewDiffs)
-}
-
+// droppedRelationNames returns the names of the tables, views and materialized views the plan drops,
+// including the ones it drops to re-create.
 func droppedRelationNames(
 	tableDiffs listDiff[schema.Table, tableDiff],
 	viewDiffs listDiff[schema.View, viewDiff],

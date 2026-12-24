@@ -405,7 +405,7 @@ func dropPoliciesPartialGraph(table schema.SchemaQualifiedName, dropped []schema
 // statements, which add and alter the columns the new expression reads, and the table's column
 // drops, which remove the columns only the old expression reads.
 type tablePoliciesSQLVertexGenerator struct {
-	// droppedRelationsByName are the relations the plan drops (see buildDroppedRelationsByName).
+	// droppedRelationsByName are the relations the plan drops (see droppedRelationNames).
 	droppedRelationsByName map[string]bool
 }
 
