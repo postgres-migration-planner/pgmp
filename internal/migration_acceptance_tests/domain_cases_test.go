@@ -697,6 +697,114 @@ var domainAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 	},
+	{
+		name: "Plan from a schema whose domain default names a sequence",
+		oldSchemaDDL: []string{
+			`
+            CREATE SEQUENCE z_number;
+            CREATE DOMAIN numbered AS BIGINT DEFAULT nextval('z_number');
+            CREATE TABLE foo(id numbered);
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE SEQUENCE z_number;
+            CREATE DOMAIN numbered AS BIGINT DEFAULT nextval('z_number');
+            CREATE TABLE foo(id numbered, note TEXT);
+			`,
+		},
+		expectedPlanDDL: []string{
+			"ALTER TABLE \"public\".\"foo\" ADD COLUMN \"note\" text COLLATE \"pg_catalog\".\"default\"",
+		},
+	},
+	{
+		name: "Create a domain with the sequence that its default and its CHECK name",
+		newSchemaDDL: []string{
+			`
+            CREATE SEQUENCE z_number;
+            CREATE SEQUENCE z_other;
+            CREATE DOMAIN numbered AS BIGINT DEFAULT nextval('z_number')
+                CONSTRAINT not_the_other CHECK (VALUE <> 'z_other'::regclass::oid::bigint);
+            CREATE DOMAIN also_numbered AS numbered;
+            CREATE TABLE foo(id also_numbered);
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
+	},
+	{
+		name:        "Drop a domain with the sequence that its default names",
+		keptOptions: []string{"drop"},
+		oldSchemaDDL: []string{
+			`
+            CREATE SEQUENCE a_number;
+            CREATE DOMAIN numbered AS BIGINT DEFAULT nextval('a_number');
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
+	},
+	{
+		name:        "Drop the default of a domain with the sequence that it names",
+		keptOptions: []string{"drop"},
+		oldSchemaDDL: []string{
+			`
+            CREATE SEQUENCE a_number;
+            CREATE DOMAIN numbered AS BIGINT DEFAULT nextval('a_number');
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE DOMAIN numbered AS BIGINT;
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
+	},
+	{
+		name:        "Drop the default of a domain with the table that owns the sequence that it names",
+		keptOptions: []string{"drop"},
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE a_table(id BIGSERIAL, note TEXT);
+            CREATE DOMAIN numbered AS BIGINT DEFAULT nextval('a_table_id_seq');
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE DOMAIN numbered AS BIGINT;
+			`,
+		},
+	},
+	{
+		name:        "Drop the default of a domain with the column that owns the sequence that it names",
+		keptOptions: []string{"drop"},
+		oldSchemaDDL: []string{
+			`
+            CREATE TABLE a_table(id BIGSERIAL, note TEXT);
+            CREATE DOMAIN numbered AS BIGINT DEFAULT nextval('a_table_id_seq');
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE TABLE a_table(note TEXT);
+            CREATE DOMAIN numbered AS BIGINT;
+			`,
+		},
+	},
+	{
+		name:        "Give an existing domain a default that names a new sequence",
+		keptOptions: []string{"set-default"},
+		oldSchemaDDL: []string{
+			`
+            CREATE DOMAIN numbered AS BIGINT;
+			`,
+		},
+		newSchemaDDL: []string{
+			`
+            CREATE SEQUENCE z_number;
+            CREATE DOMAIN numbered AS BIGINT DEFAULT nextval('z_number');
+			`,
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
+	},
 }
 
 func TestDomainTestCases(t *testing.T) {
