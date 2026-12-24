@@ -28,9 +28,15 @@ command (library default: `postgres`).
 A plan creates one such database for each side that is a directory, and one
 for validation. Each is dropped when its step ends.
 
-## If the process is killed
+Creating and dropping one may take a minute each, which a busy server still
+meets. In the library the limits are `tempdb.WithCreateTimeout` and
+`tempdb.WithDropTimeout`. A limit holds for that one statement; it is not left
+on a connection.
 
-A killed process can leave a temporary database behind. They are small. To
+## If one is left behind
+
+A killed process can leave a temporary database behind, and so can a drop that
+takes longer than its limit: the error then names the database. They are small. To
 clean up, drop every database whose name starts with `pgmp_tmp_`; read its
 creation time from the table `pgmp_tmp_metadata.metadata` to apply an age
 limit. Databases left by versions before the rename start with

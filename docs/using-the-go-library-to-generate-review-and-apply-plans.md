@@ -159,7 +159,7 @@ type you have not approved.
 
 `tempdb.NewOnInstanceFactory` creates databases on the server your function
 connects to. Its options (`WithDbPrefix`, `WithMetadataSchema`,
-`WithMetadataTable`, `WithRootDatabase`, `WithDropTimeout`, `WithLogger`,
-`WithRandReader`) are described in
+`WithMetadataTable`, `WithRootDatabase`, `WithCreateTimeout`,
+`WithDropTimeout`, `WithLogger`, `WithRandReader`) are described in
 [Temporary databases](temporary-databases-what-the-tool-creates-on-your-server-and-how-to-clean-up.md).
 Any implementation of `tempdb.Factory` can replace it.
