@@ -40,9 +40,9 @@ var sequencePersistenceCases = []acceptanceTestCase{
 		keptOptions:  []string{"set-unlogged"},
 		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY, bar SERIAL);`},
 		newSchemaDDL: []string{`
-			CREATE UNLOGGED TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY, bar SERIAL);
-			ALTER SEQUENCE foobar_id_seq SET LOGGED;
-			ALTER SEQUENCE foobar_bar_seq SET LOGGED;
+            CREATE UNLOGGED TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY, bar SERIAL);
+            ALTER SEQUENCE foobar_id_seq SET LOGGED;
+            ALTER SEQUENCE foobar_bar_seq SET LOGGED;
 		`},
 		expectedPlanDDL: []string{
 			`ALTER TABLE "public"."foobar" SET UNLOGGED`,
@@ -56,30 +56,30 @@ var sequencePersistenceCases = []acceptanceTestCase{
 		keptOptions:  []string{"set-unlogged"},
 		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY);`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY);
-			ALTER SEQUENCE foobar_id_seq SET UNLOGGED;
+            CREATE TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY);
+            ALTER SEQUENCE foobar_id_seq SET UNLOGGED;
 		`},
 		expectedPlanDDL: []string{`ALTER SEQUENCE "public"."foobar_id_seq" SET UNLOGGED`},
 	},
 	{
 		name: "Create an unlogged table with a logged identity and an unlogged serial column",
 		newSchemaDDL: []string{`
-			CREATE UNLOGGED TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY, bar SERIAL);
-			ALTER SEQUENCE foobar_id_seq SET LOGGED;
+            CREATE UNLOGGED TABLE foobar(id INT GENERATED ALWAYS AS IDENTITY, bar SERIAL);
+            ALTER SEQUENCE foobar_id_seq SET LOGGED;
 		`},
 	},
 	{
 		name:        "Move a logged sequence away from a table that becomes unlogged",
 		keptOptions: []string{"set-unlogged"},
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT);
-			CREATE TABLE other(id INT);
-			CREATE SEQUENCE counter OWNED BY foobar.id;
+            CREATE TABLE foobar(id INT);
+            CREATE TABLE other(id INT);
+            CREATE SEQUENCE counter OWNED BY foobar.id;
 		`},
 		newSchemaDDL: []string{`
-			CREATE UNLOGGED TABLE foobar(id INT);
-			CREATE TABLE other(id INT);
-			CREATE SEQUENCE counter OWNED BY other.id;
+            CREATE UNLOGGED TABLE foobar(id INT);
+            CREATE TABLE other(id INT);
+            CREATE SEQUENCE counter OWNED BY other.id;
 		`},
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAcquiresAccessExclusiveLock},
 	},

@@ -14,14 +14,14 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 		oldSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (id) ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (id) ON foobar TO app_user;
 			`,
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (id) ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (id) ON foobar TO app_user;
 			`,
 		},
 		expectEmptyPlan: true,
@@ -31,8 +31,8 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (data), UPDATE (data) ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (data), UPDATE (data) ON foobar TO app_user;
 			`,
 		},
 		// No hazards expected since table is brand new
@@ -45,8 +45,8 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (data) ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (data) ON foobar TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -61,8 +61,8 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT, extra TEXT);
-				GRANT SELECT (data, extra) ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT, extra TEXT);
+                GRANT SELECT (data, extra) ON foobar TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -74,8 +74,8 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (data) ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (data) ON foobar TO app_user;
 			`,
 		},
 		newSchemaDDL: []string{
@@ -93,8 +93,8 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (data) ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (data) ON foobar TO app_user;
 			`,
 		},
 		// The column must be added before its privilege is granted.
@@ -112,8 +112,8 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles:       []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (data) ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (data) ON foobar TO app_user;
 			`,
 		},
 		newSchemaDDL: []string{
@@ -126,14 +126,14 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (data) ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (data) ON foobar TO app_user;
 			`,
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (data) ON foobar TO app_user WITH GRANT OPTION;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (data) ON foobar TO app_user WITH GRANT OPTION;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -145,14 +145,14 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (data) ON foobar TO app_user WITH GRANT OPTION;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (data) ON foobar TO app_user WITH GRANT OPTION;
 			`,
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (data) ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (data) ON foobar TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -164,15 +164,15 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE SCHEMA app_schema;
-				CREATE TABLE app_schema.foobar(id INT, data TEXT);
+                CREATE SCHEMA app_schema;
+                CREATE TABLE app_schema.foobar(id INT, data TEXT);
 			`,
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE SCHEMA app_schema;
-				CREATE TABLE app_schema.foobar(id INT, data TEXT);
-				GRANT SELECT (data) ON app_schema.foobar TO app_user;
+                CREATE SCHEMA app_schema;
+                CREATE TABLE app_schema.foobar(id INT, data TEXT);
+                GRANT SELECT (data) ON app_schema.foobar TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -184,14 +184,14 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT ON foobar TO app_user;
 			`,
 		},
 		newSchemaDDL: []string{
 			`
-				CREATE TABLE foobar(id INT, data TEXT);
-				GRANT SELECT (data) ON foobar TO app_user;
+                CREATE TABLE foobar(id INT, data TEXT);
+                GRANT SELECT (data) ON foobar TO app_user;
 			`,
 		},
 		// The REVOKE of the table privilege has to come first: revoking a

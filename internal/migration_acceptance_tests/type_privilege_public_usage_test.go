@@ -18,9 +18,9 @@ var typePrivilegePublicUsageTestCases = []acceptanceTestCase{
 		},
 		newSchemaDDL: []string{
 			`
-			CREATE TYPE foo AS (a INT);
-			REVOKE USAGE ON TYPE foo FROM PUBLIC;
-			GRANT USAGE ON TYPE foo TO app_user;
+            CREATE TYPE foo AS (a INT);
+            REVOKE USAGE ON TYPE foo FROM PUBLIC;
+            GRANT USAGE ON TYPE foo TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -39,9 +39,9 @@ var typePrivilegePublicUsageTestCases = []acceptanceTestCase{
 		},
 		newSchemaDDL: []string{
 			`
-			CREATE TYPE foo AS ENUM ('a', 'b');
-			REVOKE USAGE ON TYPE foo FROM PUBLIC;
-			GRANT USAGE ON TYPE foo TO app_user;
+            CREATE TYPE foo AS ENUM ('a', 'b');
+            REVOKE USAGE ON TYPE foo FROM PUBLIC;
+            GRANT USAGE ON TYPE foo TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -60,9 +60,9 @@ var typePrivilegePublicUsageTestCases = []acceptanceTestCase{
 		},
 		newSchemaDDL: []string{
 			`
-			CREATE DOMAIN foo AS INT;
-			REVOKE USAGE ON DOMAIN foo FROM PUBLIC;
-			GRANT USAGE ON DOMAIN foo TO app_user;
+            CREATE DOMAIN foo AS INT;
+            REVOKE USAGE ON DOMAIN foo FROM PUBLIC;
+            GRANT USAGE ON DOMAIN foo TO app_user;
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
@@ -78,9 +78,9 @@ var typePrivilegePublicUsageTestCases = []acceptanceTestCase{
 		roles: []string{"app_user"},
 		newSchemaDDL: []string{
 			`
-			CREATE TYPE foo AS ENUM ('a', 'b');
-			REVOKE USAGE ON TYPE foo FROM PUBLIC;
-			GRANT USAGE ON TYPE foo TO app_user;
+            CREATE TYPE foo AS ENUM ('a', 'b');
+            REVOKE USAGE ON TYPE foo FROM PUBLIC;
+            GRANT USAGE ON TYPE foo TO app_user;
 			`,
 		},
 		expectedPlanDDL: []string{
@@ -94,8 +94,8 @@ var typePrivilegePublicUsageTestCases = []acceptanceTestCase{
 		name: "Restore default PUBLIC USAGE on an existing composite type",
 		oldSchemaDDL: []string{
 			`
-			CREATE TYPE foo AS (a INT);
-			REVOKE USAGE ON TYPE foo FROM PUBLIC;
+            CREATE TYPE foo AS (a INT);
+            REVOKE USAGE ON TYPE foo FROM PUBLIC;
 			`,
 		},
 		newSchemaDDL: []string{

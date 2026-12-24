@@ -10,9 +10,9 @@ var replicaIdentityCases = []acceptanceTestCase{
 	{
 		name: "Create a table with an index as its replica identity",
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL);
-			CREATE UNIQUE INDEX "Foobar_idx" ON foobar (id);
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX "Foobar_idx";
+            CREATE TABLE foobar(id INT NOT NULL);
+            CREATE UNIQUE INDEX "Foobar_idx" ON foobar (id);
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX "Foobar_idx";
 		`},
 		expectedPlanDDL: []string{
 			"CREATE TABLE \"public\".\"foobar\" (\n\t\"id\" integer NOT NULL\n)",
@@ -24,27 +24,27 @@ var replicaIdentityCases = []acceptanceTestCase{
 	{
 		name: "Change something else of a table whose replica identity is an index",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL);
-			CREATE UNIQUE INDEX foobar_idx ON foobar (id);
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
+            CREATE TABLE foobar(id INT NOT NULL);
+            CREATE UNIQUE INDEX foobar_idx ON foobar (id);
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL, bar INT);
-			CREATE UNIQUE INDEX foobar_idx ON foobar (id);
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
+            CREATE TABLE foobar(id INT NOT NULL, bar INT);
+            CREATE UNIQUE INDEX foobar_idx ON foobar (id);
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
 		`},
 		expectedPlanDDL: []string{`ALTER TABLE "public"."foobar" ADD COLUMN "bar" integer`},
 	},
 	{
 		name: "Move the replica identity from an index to the default",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL);
-			CREATE UNIQUE INDEX foobar_idx ON foobar (id);
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
+            CREATE TABLE foobar(id INT NOT NULL);
+            CREATE UNIQUE INDEX foobar_idx ON foobar (id);
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL);
-			CREATE UNIQUE INDEX foobar_idx ON foobar (id);
+            CREATE TABLE foobar(id INT NOT NULL);
+            CREATE UNIQUE INDEX foobar_idx ON foobar (id);
 		`},
 		expectedPlanDDL:     []string{`ALTER TABLE "public"."foobar" REPLICA IDENTITY DEFAULT`},
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeCorrectness},
@@ -52,14 +52,14 @@ var replicaIdentityCases = []acceptanceTestCase{
 	{
 		name: "Move the replica identity to a new index before the old one is dropped",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL);
-			CREATE UNIQUE INDEX id_idx ON foobar (id);
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX id_idx;
+            CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL);
+            CREATE UNIQUE INDEX id_idx ON foobar (id);
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX id_idx;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL);
-			CREATE UNIQUE INDEX bar_idx ON foobar (bar);
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX bar_idx;
+            CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL);
+            CREATE UNIQUE INDEX bar_idx ON foobar (bar);
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX bar_idx;
 		`},
 		expectedPlanDDL: []string{
 			`CREATE UNIQUE INDEX CONCURRENTLY bar_idx ON public.foobar USING btree (bar)`,
@@ -75,14 +75,14 @@ var replicaIdentityCases = []acceptanceTestCase{
 	{
 		name: "Give the mark to the index that replaces the marked one",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL);
-			CREATE UNIQUE INDEX foobar_idx ON foobar (id);
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
+            CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL);
+            CREATE UNIQUE INDEX foobar_idx ON foobar (id);
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL);
-			CREATE UNIQUE INDEX foobar_idx ON foobar (id, bar);
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
+            CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL);
+            CREATE UNIQUE INDEX foobar_idx ON foobar (id, bar);
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
 		`},
 		expectedPlanDDL: []string{
 			`ALTER INDEX "public"."foobar_idx" RENAME TO "pgmp_tmpidx_foobar_idx_EBESExQVRheYGRobHB0eHw"`,
@@ -99,14 +99,14 @@ var replicaIdentityCases = []acceptanceTestCase{
 		name:        "Replace the marked index together with a column it has",
 		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL);
-			CREATE UNIQUE INDEX foobar_idx ON foobar (id, bar);
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
+            CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL);
+            CREATE UNIQUE INDEX foobar_idx ON foobar (id, bar);
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL);
-			CREATE UNIQUE INDEX foobar_idx ON foobar (id);
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
+            CREATE TABLE foobar(id INT NOT NULL);
+            CREATE UNIQUE INDEX foobar_idx ON foobar (id);
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
 		`},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeCorrectness,
@@ -117,12 +117,12 @@ var replicaIdentityCases = []acceptanceTestCase{
 	{
 		name: "Replace a primary key that is the replica identity",
 		oldSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL, PRIMARY KEY (id));
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_pkey;
+            CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL, PRIMARY KEY (id));
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_pkey;
 		`},
 		newSchemaDDL: []string{`
-			CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL, PRIMARY KEY (bar));
-			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_pkey;
+            CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL, PRIMARY KEY (bar));
+            ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_pkey;
 		`},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,

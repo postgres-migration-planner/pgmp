@@ -25,39 +25,39 @@ func TestRecreatedPolicyIsCreatedRightAfterItsDrop(t *testing.T) {
 		{
 			name: "re-created restrictive policy calling a new function over a new indexed table",
 			oldSchemaDDL: `
-				CREATE TABLE t(id INT PRIMARY KEY, owner_id INT);
-				ALTER TABLE t ENABLE ROW LEVEL SECURITY;
-				CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (true);
-				CREATE POLICY t_owner_only ON t AS RESTRICTIVE FOR SELECT TO PUBLIC USING (owner_id = 1);
+                CREATE TABLE t(id INT PRIMARY KEY, owner_id INT);
+                ALTER TABLE t ENABLE ROW LEVEL SECURITY;
+                CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (true);
+                CREATE POLICY t_owner_only ON t AS RESTRICTIVE FOR SELECT TO PUBLIC USING (owner_id = 1);
 			`,
 			newSchemaDDL: `
-				CREATE TABLE t(id INT PRIMARY KEY, owner_id INT);
-				ALTER TABLE t ENABLE ROW LEVEL SECURITY;
-				CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (true);
-				CREATE TABLE v(id INT PRIMARY KEY, owner_id INT, b INT);
-				CREATE INDEX v_owner_idx ON v(owner_id);
-				CREATE INDEX v_b_idx ON v(b);
-				CREATE FUNCTION allowed_owner_ids() RETURNS SETOF INT LANGUAGE SQL STABLE
-				BEGIN ATOMIC
-					SELECT owner_id FROM v;
-				END;
-				CREATE POLICY t_owner_only ON t AS RESTRICTIVE FOR ALL TO PUBLIC
-					USING (owner_id IN (SELECT allowed_owner_ids()));
+                CREATE TABLE t(id INT PRIMARY KEY, owner_id INT);
+                ALTER TABLE t ENABLE ROW LEVEL SECURITY;
+                CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (true);
+                CREATE TABLE v(id INT PRIMARY KEY, owner_id INT, b INT);
+                CREATE INDEX v_owner_idx ON v(owner_id);
+                CREATE INDEX v_b_idx ON v(b);
+                CREATE FUNCTION allowed_owner_ids() RETURNS SETOF INT LANGUAGE SQL STABLE
+                BEGIN ATOMIC
+                    SELECT owner_id FROM v;
+                END;
+                CREATE POLICY t_owner_only ON t AS RESTRICTIVE FOR ALL TO PUBLIC
+                    USING (owner_id IN (SELECT allowed_owner_ids()));
 			`,
 		},
 		{
 			name: "policy that only stops reading a dropped column",
 			oldSchemaDDL: `
-				CREATE TABLE t(id INT PRIMARY KEY, owner_id INT, legacy_flag BOOLEAN);
-				ALTER TABLE t ENABLE ROW LEVEL SECURITY;
-				CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (true);
-				CREATE POLICY t_owner_only ON t AS RESTRICTIVE FOR SELECT TO PUBLIC USING (owner_id = 1 AND legacy_flag);
+                CREATE TABLE t(id INT PRIMARY KEY, owner_id INT, legacy_flag BOOLEAN);
+                ALTER TABLE t ENABLE ROW LEVEL SECURITY;
+                CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (true);
+                CREATE POLICY t_owner_only ON t AS RESTRICTIVE FOR SELECT TO PUBLIC USING (owner_id = 1 AND legacy_flag);
 			`,
 			newSchemaDDL: `
-				CREATE TABLE t(id INT PRIMARY KEY, owner_id INT);
-				ALTER TABLE t ENABLE ROW LEVEL SECURITY;
-				CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (true);
-				CREATE POLICY t_owner_only ON t AS RESTRICTIVE FOR SELECT TO PUBLIC USING (owner_id = 1);
+                CREATE TABLE t(id INT PRIMARY KEY, owner_id INT);
+                ALTER TABLE t ENABLE ROW LEVEL SECURITY;
+                CREATE POLICY t_read ON t AS PERMISSIVE FOR SELECT TO PUBLIC USING (true);
+                CREATE POLICY t_owner_only ON t AS RESTRICTIVE FOR SELECT TO PUBLIC USING (owner_id = 1);
 			`,
 		},
 	} {

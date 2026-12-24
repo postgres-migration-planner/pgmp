@@ -32,13 +32,13 @@ var exclusionConstraintCases = []acceptanceTestCase{
 		name:         "Create a table with a deferrable partial constraint that carries a comment",
 		oldSchemaDDL: []string{`CREATE EXTENSION btree_gist;`},
 		newSchemaDDL: []string{`
-			CREATE EXTENSION btree_gist;
-			CREATE TABLE booking(
-				room INT, starts INT, ends INT, is_cancelled BOOLEAN,
-				CONSTRAINT no_overlap EXCLUDE USING gist (room WITH =, int4range(starts, ends) WITH &&)
-					WITH (fillfactor = 70) WHERE (NOT is_cancelled) DEFERRABLE INITIALLY DEFERRED
-			);
-			COMMENT ON CONSTRAINT no_overlap ON booking IS 'one booking at a time';
+            CREATE EXTENSION btree_gist;
+            CREATE TABLE booking(
+                room INT, starts INT, ends INT, is_cancelled BOOLEAN,
+                CONSTRAINT no_overlap EXCLUDE USING gist (room WITH =, int4range(starts, ends) WITH &&)
+                    WITH (fillfactor = 70) WHERE (NOT is_cancelled) DEFERRABLE INITIALLY DEFERRED
+            );
+            COMMENT ON CONSTRAINT no_overlap ON booking IS 'one booking at a time';
 		`},
 	},
 	{
@@ -78,8 +78,8 @@ var exclusionConstraintCases = []acceptanceTestCase{
 		name:         "Change only the comment",
 		oldSchemaDDL: []string{`CREATE TABLE booking(during TSRANGE, CONSTRAINT no_overlap EXCLUDE USING gist (during WITH &&));`},
 		newSchemaDDL: []string{`
-			CREATE TABLE booking(during TSRANGE, CONSTRAINT no_overlap EXCLUDE USING gist (during WITH &&));
-			COMMENT ON CONSTRAINT no_overlap ON booking IS 'one booking at a time';
+            CREATE TABLE booking(during TSRANGE, CONSTRAINT no_overlap EXCLUDE USING gist (during WITH &&));
+            COMMENT ON CONSTRAINT no_overlap ON booking IS 'one booking at a time';
 		`},
 		expectedPlanDDL: []string{`COMMENT ON CONSTRAINT "no_overlap" ON "public"."booking" IS 'one booking at a time'`},
 	},
@@ -138,8 +138,8 @@ var exclusionConstraintCases = []acceptanceTestCase{
 		name:         "Add a constraint that calls a new function",
 		oldSchemaDDL: []string{`CREATE TABLE booking(starts INT);`},
 		newSchemaDDL: []string{`
-			CREATE FUNCTION a_day_from(INT) RETURNS INT4RANGE LANGUAGE sql IMMUTABLE AS 'SELECT int4range($1, $1 + 24)';
-			CREATE TABLE booking(starts INT, CONSTRAINT no_overlap EXCLUDE USING gist (a_day_from(starts) WITH &&));
+            CREATE FUNCTION a_day_from(INT) RETURNS INT4RANGE LANGUAGE sql IMMUTABLE AS 'SELECT int4range($1, $1 + 24)';
+            CREATE TABLE booking(starts INT, CONSTRAINT no_overlap EXCLUDE USING gist (a_day_from(starts) WITH &&));
 		`},
 		expectedHazardTypes: addedExclusionHazards,
 	},
