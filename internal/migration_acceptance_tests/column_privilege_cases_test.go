@@ -180,49 +180,6 @@ var columnPrivilegeAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name:  "Column privilege on new partition (not implemented)",
-		roles: []string{"app_user"},
-		oldSchemaDDL: []string{
-			`
-				CREATE TABLE foobar(
-					category TEXT
-				) partition by list (category);
-			`,
-		},
-		newSchemaDDL: []string{
-			`
-				CREATE TABLE foobar(
-					category TEXT
-				) partition by list (category);
-				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
-				GRANT SELECT (category) ON foobar_1 TO app_user;
-			`,
-		},
-		expectedPlanErrorIs: diff.ErrNotImplemented,
-	},
-	{
-		name:  "Add column privilege on existing partition (not implemented)",
-		roles: []string{"app_user"},
-		oldSchemaDDL: []string{
-			`
-				CREATE TABLE foobar(
-					category TEXT
-				) partition by list (category);
-				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
-			`,
-		},
-		newSchemaDDL: []string{
-			`
-				CREATE TABLE foobar(
-					category TEXT
-				) partition by list (category);
-				CREATE TABLE foobar_1 PARTITION OF foobar FOR VALUES IN ('category');
-				GRANT SELECT (category) ON foobar_1 TO app_user;
-			`,
-		},
-		expectedPlanErrorIs: diff.ErrNotImplemented,
-	},
-	{
 		name:  "Replace a table privilege with the same privilege on a column",
 		roles: []string{"app_user"},
 		oldSchemaDDL: []string{

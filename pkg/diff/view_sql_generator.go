@@ -43,7 +43,7 @@ func buildViewDiff(
 	// - For some table X, it is currently not possible to create a SQL statement outside the table sql generator
 	// that comes before a column Y's delete statement but after a column Z's add statement.
 	for _, t := range old.TableDependencies {
-		if !t.Kind.IsTable() {
+		if t.Kind != schema.RelationKindTable {
 			// A view reads other views and materialized views too, but only a table's columns are
 			// modelled per column, and a non-table dependency's recreation is not cascaded yet.
 			continue
@@ -105,7 +105,7 @@ func buildViewDiff(
 func stableTableDependencies(dependencies []schema.TableDependency, tableDiffsByName map[string]tableDiff) map[string]bool {
 	stable := make(map[string]bool)
 	for _, t := range dependencies {
-		if !t.Kind.IsTable() {
+		if t.Kind != schema.RelationKindTable {
 			continue
 		}
 		td, ok := tableDiffsByName[t.GetName()]
@@ -336,7 +336,7 @@ func replacedViewDependencies(alterVertexId sqlVertexId, oldDependencies, newDep
 		deps = append(deps, mustRun(alterVertexId).after(buildDependencyVertexId(t, diffTypeAddAlter)))
 	}
 	for _, t := range oldDependencies {
-		if newDependencyNames[t.GetName()] || t.Kind.IsTable() {
+		if newDependencyNames[t.GetName()] || t.Kind == schema.RelationKindTable {
 			continue
 		}
 		deps = append(deps, mustRun(alterVertexId).before(buildDependencyVertexId(t, diffTypeDelete)))

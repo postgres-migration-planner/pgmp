@@ -205,7 +205,7 @@ type schemaDiff struct {
 // A schema follows a hierarchy: Schemas -> Tables -> Columns and Indexes
 // Every level of the hierarchy can depend on other items at the same level (indexes depend on columns).
 // A similar idea applies with constraints, including Foreign key constraints. Because constraints can have cross-table
-// dependencies, they can be viewed at the same level as tables. This hierarchy becomes interwoven with partitions
+// dependencies, they can be viewed at the same level as tables.
 //
 // Diffing two sets of schema objects follows a common pattern:
 // (DIFFING)
@@ -361,7 +361,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 	deletedTablesByName := buildSchemaObjByNameMap(tableDiffs.deletes)
 	tableDiffsByName := buildDiffByNameMap[schema.Table, tableDiff](tableDiffs.alters)
 
-	fsg := newForeignKeyConstraintSQLVertexGenerator(oldAndNew[schema.Schema]{old: old, new: new}, tableDiffs)
+	fsg := newForeignKeyConstraintSQLVertexGenerator(oldAndNew[schema.Schema]{old: old, new: new})
 	foreignKeyConstraintDiffs, err := diffLists(old.ForeignKeyConstraints, new.ForeignKeyConstraints, func(old, new schema.ForeignKeyConstraint, _, _ int) (foreignKeyConstraintDiff, bool, error) {
 		return buildForeignKeyConstraintDiff(fsg, addedTablesByName, tableDiffsByName, old, new)
 	})
@@ -601,13 +601,11 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 }
 
 // refusePartitionedTables returns an error when either schema contains a partitioned table or one
-// of its partitions. The tool does not support partitioned tables, so a plan against such a schema
-// is refused explicitly instead of being generated and validated for a shape the project does not
-// use.
+// of its partitions. No generator behind it knows them.
 func refusePartitionedTables(schemas ...schema.Schema) error {
 	for _, s := range schemas {
 		for _, t := range s.Tables {
-			if t.IsPartitioned() || t.IsPartition() {
+			if t.IsPartitionedOrPartition {
 				return fmt.Errorf("table %s is partitioned: partitioned tables are not supported: %w",
 					t.GetFQEscapedName(), ErrNotImplemented)
 			}
@@ -629,30 +627,6 @@ func schemaPrivilegesOfOthers(s schema.NamedSchema) []schema.Privilege {
 }
 
 func buildTableDiff(oldTable, newTable schema.Table, _, _ int) (diff tableDiff, requiresRecreation bool, err error) {
-	if oldTable.IsPartitioned() != newTable.IsPartitioned() {
-		return tableDiff{}, true, nil
-	} else if oldTable.PartitionKeyDef != newTable.PartitionKeyDef {
-		// We won't support changing partition key def due to issues with requiresRecreation.
-		//
-		// BLUF of the problem: If you have a flattened hierarchy (partitions, materialized views) and the parent
-		// is re-created but the children are unchanged, the children need to be re-created.
-		//
-		// If we want to add support, then we need diffLists to identify if a parent has been re-created (or if parents have changed),
-		// so it knows to re-create the child. This problem becomes more acute when a child can belong to
-		// multiple parents, e.g., materialized views. Ultimately, it's a graph problem in diffLists that can
-		// be solved through a `getParents` function
-		//
-		// Until the above is implemented, we can't support requiresRecreation on any flattened hierarchies
-		return tableDiff{}, false, fmt.Errorf("changing partition key def: %w", ErrNotImplemented)
-	}
-
-	if !cmp.Equal(oldTable.ParentTable, newTable.ParentTable) {
-		// Since diffLists doesn't handle re-creating hierarchies that change, we need to manually
-		// identify if the hierarchy has changed. This approach will NOT work if we support multiple layers
-		// of partitioning because it's possible the parent's parent changed but the parent remained the same
-		return tableDiff{}, true, nil
-	}
-
 	columnsDiff, err := diffLists(
 		oldTable.Columns,
 		newTable.Columns,
@@ -856,15 +830,12 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	droppedFunctions := droppedFunctionNames(diff.functionDiffs)
 
 	tablePartialGraph, err := generatePartialGraph(legacyToNewSqlVertexGenerator[schema.Table, tableDiff](&tableSQLVertexGenerator{
-		randReader:              s.randReader,
-		deletedTablesByName:     deletedTablesByName,
-		tablesInNewSchemaByName: tablesInNewSchemaByName,
-		tableDiffsByName:        buildDiffByNameMap[schema.Table, tableDiff](diff.tableDiffs.alters),
-		droppedRelationsByName:  droppedRelations,
-		startingPrivileges:      startingPrivileges,
-		serverVersionNum:        diff.old.ServerVersionNum,
-		addedFunctionNames:      addedFunctionNames,
-		droppedFunctionNames:    droppedFunctions,
+		randReader:             s.randReader,
+		droppedRelationsByName: droppedRelations,
+		startingPrivileges:     startingPrivileges,
+		serverVersionNum:       diff.old.ServerVersionNum,
+		addedFunctionNames:     addedFunctionNames,
+		droppedFunctionNames:   droppedFunctions,
 
 		droppedIndexesByTableName: indexesByTableName(diff.indexDiffs.deletes),
 		targetSequences:           diff.new.Sequences,
@@ -920,13 +891,6 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		return nil, fmt.Errorf("resolving enum diff: %w", err)
 	}
 
-	attachPartitionGenerator := newAttachPartitionSQLVertexGenerator(diff.new.Indexes, diff.tableDiffs.adds)
-	attachPartitionsPartialGraph, err := generatePartialGraph(legacyToNewSqlVertexGenerator[schema.Table, tableDiff](attachPartitionGenerator), diff.tableDiffs)
-	if err != nil {
-		return nil, fmt.Errorf("resolving attach partition diff: %w", err)
-	}
-	partialGraph = concatPartialGraphs(partialGraph, attachPartitionsPartialGraph)
-
 	renameConflictingIndexesGenerator := newRenameConflictingIndexSQLVertexGenerator(s.randReader, buildSchemaObjByNameMap(diff.old.Indexes))
 	renameConflictingIndexesPartialGraph, err := generatePartialGraph(legacyToNewSqlVertexGenerator[schema.Index, indexDiff](renameConflictingIndexesGenerator), diff.indexDiffs)
 	if err != nil {
@@ -945,11 +909,8 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		addedMaterializedViewsByName:       addedMaterializedViewsByName,
 		materializedViewsInNewSchemaByName: materializedViewsInNewSchemaByName,
 
-		indexesInNewSchemaByName: buildSchemaObjByNameMap(diff.new.Indexes),
-
-		renameSQLVertexGenerator:          renameConflictingIndexesGenerator,
-		attachPartitionSQLVertexGenerator: attachPartitionGenerator,
-		planOptions:                       s.planOptions,
+		renameSQLVertexGenerator: renameConflictingIndexesGenerator,
+		planOptions:              s.planOptions,
 	})
 	indexesPartialGraph, err := generatePartialGraph(indexGenerator, diff.indexDiffs)
 	if err != nil {
@@ -965,7 +926,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	}
 	partialGraph = concatPartialGraphs(partialGraph, extendedStatisticsPartialGraph)
 
-	foreignKeyGenerator := newForeignKeyConstraintSQLVertexGenerator(diff.oldAndNew, diff.tableDiffs)
+	foreignKeyGenerator := newForeignKeyConstraintSQLVertexGenerator(diff.oldAndNew)
 	fkConsPartialGraph, err := generatePartialGraph(foreignKeyGenerator, diff.foreignKeyConstraintDiffs)
 	if err != nil {
 		return nil, fmt.Errorf("resolving foreign key constraint diff: %w", err)
@@ -1089,60 +1050,6 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	statements = append(statements, extensionStatements.Deletes...)
 	statements = append(statements, namedSchemaStatements.Deletes...)
 	return statements, nil
-}
-
-func buildIndexesByTableNameMap(indexes []schema.Index) map[string][]schema.Index {
-	var output = make(map[string][]schema.Index)
-	for _, idx := range indexes {
-		output[idx.OwningRelName.GetName()] = append(output[idx.OwningRelName.GetName()], idx)
-	}
-	return output
-}
-
-// buildChildrenByPartitionedIndexNameMap builds a map of indexes by their parent index name. This map will include
-// all descendents, not just direct descendents. For example, if foobar idx  has 5 children and each of those children
-// has 5 children, the slice for foobar index will contain 30 indexes (the 5 direct children and the 25 "grandchildren")
-func buildChildrenByPartitionedIndexNameMap(indexes []schema.Index) map[string][]schema.Index {
-	// Build a map of children by their direct parent index
-	var childrenByDirectParentIdxName = make(map[string][]schema.Index)
-	for _, idx := range indexes {
-		parentIdxName := ""
-		if idx.ParentIdx != nil {
-			parentIdxName = idx.ParentIdx.GetName()
-		}
-		childrenByDirectParentIdxName[parentIdxName] = append(childrenByDirectParentIdxName[parentIdxName], idx)
-	}
-
-	// Use this map to build a map of root index by child index name
-	var rootsByChildIdxName = make(map[string]schema.Index)
-	// We need to calculate this level by level. We will start with the roots.
-	var currentNodes = childrenByDirectParentIdxName[""]
-	for len(currentNodes) > 0 {
-		var idx = currentNodes[0]
-		currentNodes = currentNodes[1:]
-
-		rootIdx := idx
-		if idx.ParentIdx != nil {
-			rootIdx = rootsByChildIdxName[idx.ParentIdx.GetName()]
-		}
-		rootsByChildIdxName[idx.GetName()] = rootIdx
-
-		// We can now calculate the next level of children for this node
-		currentNodes = append(currentNodes, childrenByDirectParentIdxName[idx.GetName()]...)
-	}
-
-	// Build a map of all children by the root index name using the result of the previous step
-	var allChildrenByRootIndexName = make(map[string][]schema.Index)
-	for _, idx := range indexes {
-		if idx.ParentIdx == nil {
-			// Skip nodes without parents
-			continue
-		}
-		rootIdx := rootsByChildIdxName[idx.GetName()]
-		allChildrenByRootIndexName[rootIdx.GetName()] = append(allChildrenByRootIndexName[rootIdx.GetName()], idx)
-	}
-
-	return allChildrenByRootIndexName
 }
 
 func buildSchemaObjByNameMap[S schema.Object](s []S) map[string]S {
@@ -1271,10 +1178,7 @@ func buildMap[K comparable, V any](v []V, getKey func(V) K) map[K]V {
 }
 
 type tableSQLVertexGenerator struct {
-	randReader              io.Reader
-	deletedTablesByName     map[string]schema.Table
-	tablesInNewSchemaByName map[string]schema.Table
-	tableDiffsByName        map[string]tableDiff
+	randReader io.Reader
 	// droppedRelationsByName holds every table, view and materialized view the plan drops,
 	// re-created ones included: the relations whose delete vertex actually runs a DROP.
 	droppedRelationsByName map[string]bool
@@ -1297,27 +1201,6 @@ type tableSQLVertexGenerator struct {
 }
 
 func (t *tableSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
-	if table.IsPartition() {
-		if table.IsPartitioned() {
-			return nil, fmt.Errorf("partitioned partitions: %w", ErrNotImplemented)
-		}
-		if len(table.CheckConstraints) > 0 {
-			return nil, fmt.Errorf("check constraints on partitions: %w", ErrNotImplemented)
-		}
-		if len(table.Policies) > 0 {
-			return nil, fmt.Errorf("policies on partitions: %w", ErrNotImplemented)
-		}
-		if len(table.Privileges) > 0 {
-			return nil, fmt.Errorf("privileges on partitions: %w", ErrNotImplemented)
-		}
-		if len(table.ColumnPrivileges) > 0 {
-			return nil, fmt.Errorf("column privileges on partitions: %w", ErrNotImplemented)
-		}
-		// We attach the partitions separately. So the partition must have all the same check constraints
-		// as the original table
-		table.CheckConstraints = append(table.CheckConstraints, t.tablesInNewSchemaByName[table.ParentTable.GetName()].CheckConstraints...)
-	}
-
 	var stmts []Statement
 
 	stmts = append(stmts, keepsStoredData(Statement{
@@ -1405,9 +1288,6 @@ func createTableDDL(table schema.Table, notNullNames notNullConstraintNames) str
 		table.GetFQEscapedName(),
 		strings.Join(columnDefs, ",\n"),
 	))
-	if table.IsPartitioned() {
-		createTableSb.WriteString(fmt.Sprintf(" PARTITION BY %s", table.PartitionKeyDef))
-	}
 	if len(table.Options) > 0 {
 		createTableSb.WriteString(fmt.Sprintf(" WITH (%s)", buildTableOptionsClause(table.Options)))
 	}
@@ -1415,18 +1295,6 @@ func createTableDDL(table schema.Table, notNullNames notNullConstraintNames) str
 }
 
 func (t *tableSQLVertexGenerator) Delete(table schema.Table) ([]Statement, error) {
-	if table.IsPartition() {
-		// Don't support dropping partitions without dropping the base table. This would be easy to implement, but we
-		// would need to add tests for it.
-		//
-		// The base table might be recreated, so check if its deleted rather than just checking if it does not exist in
-		// the new schema
-		if _, baseTableDropped := t.deletedTablesByName[table.ParentTable.GetName()]; !baseTableDropped {
-			return nil, fmt.Errorf("deleting partitions without dropping parent table: %w", ErrNotImplemented)
-		}
-		// It will be dropped when the parent table is dropped
-		return nil, nil
-	}
 	return []Statement{stopFor(droppedTable{table: table, drop: Statement{
 		DDL:         fmt.Sprintf("DROP TABLE %s", table.GetFQEscapedName()),
 		Timeout:     statementTimeoutTableDrop,
@@ -1435,10 +1303,6 @@ func (t *tableSQLVertexGenerator) Delete(table schema.Table) ([]Statement, error
 }
 
 func (t *tableSQLVertexGenerator) Alter(diff tableDiff) ([]Statement, error) {
-	if diff.old.IsPartition() != diff.new.IsPartition() {
-		return nil, fmt.Errorf("changing a partition to no longer be a partition (or vice versa): %w", ErrNotImplemented)
-	}
-
 	var stmts []Statement
 	stmts = append(stmts, ownerDDLForAlter(ownershipTarget("TABLE", diff.new.SchemaQualifiedName), diff.old.Owner, diff.new.Owner)...)
 	stmts = append(stmts, commentDDLForAlter(commentTargetTable(diff.new.SchemaQualifiedName), diff.old.Description, diff.new.Description)...)
@@ -1452,19 +1316,11 @@ func (t *tableSQLVertexGenerator) Alter(diff tableDiff) ([]Statement, error) {
 		stmts = append(stmts, unforceRLSForTable(diff.new))
 	}
 
-	if diff.new.IsPartition() {
-		alterPartitionStmts, err := t.alterPartition(diff)
-		if err != nil {
-			return nil, fmt.Errorf("altering partition: %w", err)
-		}
-		stmts = append(stmts, alterPartitionStmts...)
-	} else {
-		alterBaseTableStmts, err := t.alterBaseTable(diff)
-		if err != nil {
-			return nil, fmt.Errorf("altering base table: %w", err)
-		}
-		stmts = append(stmts, alterBaseTableStmts...)
+	definitionStmts, err := t.alterDefinition(diff)
+	if err != nil {
+		return nil, fmt.Errorf("altering the definition of the table: %w", err)
 	}
+	stmts = append(stmts, definitionStmts...)
 
 	if optionsToSet, optionsToReset := diffTableOptions(diff.old.Options, diff.new.Options); len(optionsToSet) > 0 || len(optionsToReset) > 0 {
 		tableName := diff.new.SchemaQualifiedName
@@ -1504,11 +1360,8 @@ func (t *tableSQLVertexGenerator) Alter(diff tableDiff) ([]Statement, error) {
 	return stmts, nil
 }
 
-func (t *tableSQLVertexGenerator) alterBaseTable(diff tableDiff) ([]Statement, error) {
-	if diff.old.PartitionKeyDef != diff.new.PartitionKeyDef {
-		return nil, fmt.Errorf("changing partition key def: %w", ErrNotImplemented)
-	}
-
+// alterDefinition changes what is inside the table: its columns, check constraints, policies and privileges.
+func (t *tableSQLVertexGenerator) alterDefinition(diff tableDiff) ([]Statement, error) {
 	var tempCCs []schema.CheckConstraint
 	for _, colDiff := range getDangerousNotNullAlters(diff.columnsDiff.alters, diff.new.CheckConstraints, diff.old.CheckConstraints) {
 		tempCC, err := buildTempNotNullConstraint(t.randReader, colDiff)
@@ -1688,77 +1541,6 @@ func alterTablePersistenceStatement(table schema.SchemaQualifiedName, isUnlogged
 	}
 }
 
-func (t *tableSQLVertexGenerator) alterPartition(diff tableDiff) ([]Statement, error) {
-	if diff.old.ForValues != diff.new.ForValues {
-		return nil, fmt.Errorf("altering partition FOR VALUES: %w", ErrNotImplemented)
-	}
-	if !diff.checkConstraintDiff.isEmpty() {
-		return nil, fmt.Errorf("check constraints on partitions: %w", ErrNotImplemented)
-	}
-	if !diff.policiesDiff.isEmpty() {
-		// Policy diffing on individual partitions cannot be supported until where a SQL statement is generated is
-		// _independent_ of how it is ordered.
-		return nil, fmt.Errorf("policies on partitions: %w", ErrNotImplemented)
-	}
-	if !diff.privilegesDiff.isEmpty() {
-		// Privilege diffing on individual partitions cannot be supported until where a SQL statement is generated is
-		// _independent_ of how it is ordered.
-		return nil, fmt.Errorf("privileges on partitions: %w", ErrNotImplemented)
-	}
-	if !diff.columnPrivilegesDiff.isEmpty() {
-		// Column privilege diffing on individual partitions cannot be supported until where a SQL statement is
-		// generated is _independent_ of how it is ordered.
-		return nil, fmt.Errorf("column privileges on partitions: %w", ErrNotImplemented)
-	}
-
-	var alteredParentColumnsByName map[string]columnDiff
-	if parentDiff, ok := t.tableDiffsByName[diff.new.ParentTable.GetName()]; ok {
-		alteredParentColumnsByName = buildDiffByNameMap[schema.Column, columnDiff](parentDiff.columnsDiff.alters)
-	}
-
-	var stmts []Statement
-	// ColumnsDiff should only have nullability changes. Partitioned tables
-	// aren't concerned about old/new columns added
-	for _, colDiff := range diff.columnsDiff.alters {
-		if colDiff.old.IsNullable == colDiff.new.IsNullable {
-			continue
-		}
-
-		if parentCol, ok := alteredParentColumnsByName[colDiff.new.Name]; ok {
-			if colDiff.new.IsNullable == parentCol.new.IsNullable && parentCol.new.IsNullable != parentCol.old.IsNullable {
-				// If the parent column's new nullability matches the child column, and the parent column's nullability
-				// is being altered, then we don't need to alter the child column's nullability because the DDL required
-				// to alter the parent's nullability will alter the child's nullability as well.
-				continue
-			}
-		}
-
-		alterColumnPrefix := fmt.Sprintf("%s ALTER COLUMN %s", alterTablePrefix(diff.new.SchemaQualifiedName), schema.EscapeIdentifier(colDiff.new.Name))
-		if colDiff.new.IsNullable {
-			stmts = append(stmts, keepsStoredData(Statement{
-				DDL:         fmt.Sprintf("%s DROP NOT NULL", alterColumnPrefix),
-				Timeout:     statementTimeoutDefault,
-				LockTimeout: lockTimeoutDefault,
-			}))
-		} else {
-			stmts = append(stmts, keepsStoredData(Statement{
-				DDL:         fmt.Sprintf("%s SET NOT NULL", alterColumnPrefix),
-				Timeout:     statementTimeoutDefault,
-				LockTimeout: lockTimeoutDefault,
-				Hazards: []MigrationHazard{
-					{
-						Type: MigrationHazardTypeAcquiresAccessExclusiveLock,
-						Message: "Marking a column as not null requires a full table scan, which will lock out " +
-							"writes on the partition",
-					},
-				},
-			}))
-		}
-	}
-
-	return stmts, nil
-}
-
 func alterReplicaIdentityStatement(table schema.SchemaQualifiedName, identity schema.ReplicaIdentity) Statement {
 	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s REPLICA IDENTITY %s", alterTablePrefix(table), identity),
@@ -1793,7 +1575,6 @@ func buildRelationKindVertexId(kind schema.RelationKind, name schema.SchemaQuali
 	case schema.RelationKindMaterializedView:
 		return buildMaterializedViewVertexId(name, diffType)
 	default:
-		// Ordinary and partitioned tables share the table generator.
 		return buildTableVertexId(name, diffType)
 	}
 }
@@ -1813,11 +1594,6 @@ func (t *tableSQLVertexGenerator) GetAddAlterDependencies(table, oldTable schema
 		mustRun(t.GetSQLVertexId(table, diffTypeAddAlter)).after(t.GetSQLVertexId(table, diffTypeDelete)),
 	}
 
-	if table.ParentTable != nil {
-		deps = append(deps,
-			mustRun(t.GetSQLVertexId(table, diffTypeAddAlter)).after(buildTableVertexId(*table.ParentTable, diffTypeAddAlter)),
-		)
-	}
 	// A column default or generation expression is resolved when the table or column is created/altered:
 	// a function it calls must exist first. Re-emitting a default that already exists would make an
 	// unchanged table (whose add/alter vertex carries no statements) wait for a function that
@@ -1926,14 +1702,7 @@ func buildTempNotNullConstraint(randReader io.Reader, colDiff columnDiff) (schem
 }
 
 func (t *tableSQLVertexGenerator) GetDeleteDependencies(table schema.Table) ([]dependency, error) {
-	var deps []dependency
-	if table.ParentTable != nil {
-		deps = append(deps,
-			mustRun(t.GetSQLVertexId(table, diffTypeDelete)).after(buildTableVertexId(*table.ParentTable, diffTypeDelete)),
-		)
-	}
-	deps = append(deps, policyFunctionDeleteDependencies(table, t.droppedRelationsByName)...)
-	return deps, nil
+	return policyFunctionDeleteDependencies(table, t.droppedRelationsByName), nil
 }
 
 // policyFunctionDeleteDependencies orders a table's drop before the drop of every function its
@@ -2561,13 +2330,13 @@ func buildRenameConflictingIndexVertexId(indexName schema.SchemaQualifiedName, d
 }
 
 type indexSQLVertexGenerator struct {
-	// deletedTablesByName is a map of table name to the deleted tables (and partitions)
+	// deletedTablesByName is a map of table name to the deleted tables
 	deletedTablesByName map[string]schema.Table
-	// addedTablesByName is a map of table name to the new tables (and partitions)
+	// addedTablesByName is a map of table name to the new tables
 	// This is used to identify if hazards are necessary
 	addedTablesByName map[string]schema.Table
-	// tablesInNewSchemaByName is a map of table name to tables (and partitions) in the new schema.
-	// These tables are not necessarily new. This is used to identify if the table is partitioned
+	// tablesInNewSchemaByName is a map of table name to tables in the new schema.
+	// These tables are not necessarily new.
 	tablesInNewSchemaByName map[string]schema.Table
 	// tableDiffsByName is a map of table name to the diff of a table the plan keeps
 	tableDiffsByName map[string]tableDiff
@@ -2583,14 +2352,8 @@ type indexSQLVertexGenerator struct {
 	// These materialized views are not necessarily new.
 	materializedViewsInNewSchemaByName map[string]schema.MaterializedView
 
-	// indexesInNewSchemaByName is a map of index name to the index
-	// This is used to identify the parent index is a primary key
-	indexesInNewSchemaByName map[string]schema.Index
-
 	// renameSQLVertexGenerator is used to find renames
 	renameSQLVertexGenerator *renameConflictingIndexSQLVertexGenerator
-	// attachPartitionSQLVertexGenerator is used to find if a partition will be attached after an index builds
-	attachPartitionSQLVertexGenerator *attachPartitionSQLVertexGenerator
 	// planOptions contains plan generation options
 	planOptions *planOptions
 }
@@ -2656,29 +2419,7 @@ func (isg *indexSQLVertexGenerator) addIdxStmtsWithHazards(index schema.Index) (
 		return addConstraintWithItsIndexStatements(index), nil
 	}
 
-	isOnPartitionedTable, err := isg.isIndexOnPartitionedTable(index)
-	if err != nil {
-		return nil, err
-	}
-	if isOnPartitionedTable && index.Constraint != nil {
-		// If it's associated with a constraint, the index will be created implicitly through the constraint
-		// If we attempt to create the index and the primary key, it will throw an error about the relation already existing.
-		// If the table is the base table of a partitioned table, the constraint should "ONLY" be added to the base
-		//table. We can then concurrently build all of the partitioned indexes and attach them.
-		// Without "ONLY", all the partitioned indexes will be automatically built
-		stmts := []Statement{keepsStoredData(Statement{
-			DDL:         fmt.Sprintf("ALTER TABLE ONLY %s ADD CONSTRAINT %s %s", index.OwningRelName.GetFQEscapedName(), index.Constraint.EscapedConstraintName, index.Constraint.ConstraintDef),
-			Timeout:     statementTimeoutDefault,
-			LockTimeout: lockTimeoutDefault,
-		})}
-		stmts = append(stmts, commentDDLForAdd(commentTargetConstraint(index.Constraint.EscapedConstraintName, index.OwningRelName), index.Constraint.Description)...)
-		stmts = append(stmts, commentDDLForAdd(commentTargetIndex(index.GetSchemaQualifiedName()), index.Description)...)
-		return stmts, nil
-	}
-
-	// Only indexes on non-partitioned tables can be created concurrently
-	concurrently := !isOnPartitionedTable && !isg.planOptions.noConcurrentIndexOps
-	createIndexStmt, err := isg.buildCreateIndexStatement(index, concurrently, isOnPartitionedTable)
+	createIndexStmt, err := isg.buildCreateIndexStatement(index)
 	if err != nil {
 		return nil, fmt.Errorf("buildCreateIndexStatement: %w", err)
 	}
@@ -2694,13 +2435,6 @@ func (isg *indexSQLVertexGenerator) addIdxStmtsWithHazards(index schema.Index) (
 	}
 
 	stmts = append(stmts, commentDDLForAdd(commentTargetIndex(index.GetSchemaQualifiedName()), index.Description)...)
-
-	if index.ParentIdx != nil && isg.attachPartitionSQLVertexGenerator.isPartitionAlreadyAttachedBeforeIndexBuilds(index.OwningRelName) {
-		// Only attach the index if the index is built after the table is partitioned. If the partition
-		// hasn't already been attached, the index/constraint will be automatically attached when the table partition is
-		// attached
-		stmts = append(stmts, buildAttachIndex(index))
-	}
 
 	return stmts, nil
 }
@@ -2724,19 +2458,13 @@ func addConstraintWithItsIndexStatements(index schema.Index) []Statement {
 	return append(stmts, commentDDLForAdd(commentTargetIndex(index.GetSchemaQualifiedName()), index.Description)...)
 }
 
-func (isg *indexSQLVertexGenerator) buildCreateIndexStatement(index schema.Index, concurrently bool, isOnPartitionedTable bool) (Statement, error) {
-	if !concurrently {
-		hazards := []MigrationHazard{migrationHazardIndexCreateAcquiresLock}
-		if isOnPartitionedTable {
-			// The partitioned table (base table) contains no data, so the index build should be very fast.
-			// Exclude the lock hazard for this reason.
-			hazards = nil
-		}
+func (isg *indexSQLVertexGenerator) buildCreateIndexStatement(index schema.Index) (Statement, error) {
+	if isg.planOptions.noConcurrentIndexOps {
 		return keepsStoredData(Statement{
 			DDL:         string(index.GetIndexDefStmt),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-			Hazards:     hazards,
+			Hazards:     []MigrationHazard{migrationHazardIndexCreateAcquiresLock},
 		}), nil
 	}
 	concurrentCreateIdxStmt, err := index.GetIndexDefStmt.ToCreateIndexConcurrently()
@@ -2775,19 +2503,6 @@ func (isg *indexSQLVertexGenerator) dropStatements(index schema.Index) ([]Statem
 		return nil, nil
 	}
 
-	if index.ParentIdx != nil {
-		if index.Constraint != nil && index.Constraint.IsLocal {
-			// This creates a weird circular dependency that Postgres doesn't have any easy way of out.
-			// You can't drop the parent index without dropping the local constraint. But if you try dropping the local
-			// constraint, it will try to drop the partition of the index without dropping the shared index, which errors
-			// because an individual index partition cannot be dropped. Only the whole index can be dropped
-			// A workaround could be implemented with "CASCADE" if this ends up blocking users
-			return nil, fmt.Errorf("dropping an index partition that backs a local constraint is not supported: %w", ErrNotImplemented)
-		}
-		// A partition of an index will be dropped when the parent index is dropped
-		return nil, nil
-	}
-
 	// An index used by a primary key constraint/unique constraint cannot be dropped concurrently
 	if index.Constraint != nil {
 		// The index has been potentially renamed, which causes the constraint to be renamed. Use the updated name
@@ -2812,19 +2527,13 @@ func (isg *indexSQLVertexGenerator) dropStatements(index schema.Index) ([]Statem
 		}, nil
 	}
 
-	isOnPartitionedTable, err := isg.isIndexOnPartitionedTable(index)
-	if err != nil {
-		return nil, err
-	}
-
 	// The index has been potentially renamed. Use the updated name
 	indexToDrop := index
 	if rename, hasRename := isg.renameSQLVertexGenerator.rename(index); hasRename {
 		indexToDrop.Name = rename
 	}
 
-	if isOnPartitionedTable || isg.planOptions.noConcurrentIndexOps {
-		// Currently, postgres has no good way of dropping an index partition concurrently.
+	if isg.planOptions.noConcurrentIndexOps {
 		return []Statement{keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("DROP INDEX %s", indexToDrop.GetSchemaQualifiedName().GetFQEscapedName()),
 			Timeout:     statementTimeoutDefault,
@@ -2844,13 +2553,6 @@ func (isg *indexSQLVertexGenerator) dropStatements(index schema.Index) ([]Statem
 func (isg *indexSQLVertexGenerator) Alter(diff indexDiff) ([]Statement, error) {
 	var stmts []Statement
 
-	if isOnPartitionedTable, err := isg.isIndexOnPartitionedTable(diff.new); err != nil {
-		return nil, err
-	} else if isOnPartitionedTable && diff.old.IsInvalid && !diff.new.IsInvalid {
-		// If the index is a partitioned index, it can be made valid automatically by attaching the index partitions
-		diff.old.IsInvalid = diff.new.IsInvalid
-	}
-
 	if diff.old.Constraint == nil && diff.new.Constraint != nil {
 		addConstraintStmt, err := isg.addIndexConstraint(diff.new)
 		if err != nil {
@@ -2859,11 +2561,6 @@ func (isg *indexSQLVertexGenerator) Alter(diff indexDiff) ([]Statement, error) {
 		stmts = append(stmts, addConstraintStmt)
 		stmts = append(stmts, commentDDLForAdd(commentTargetConstraint(diff.new.Constraint.EscapedConstraintName, diff.new.OwningRelName), diff.new.Constraint.Description)...)
 		diff.old.Constraint = diff.new.Constraint
-	}
-
-	if diff.old.ParentIdx == nil && diff.new.ParentIdx != nil {
-		stmts = append(stmts, buildAttachIndex(diff.new))
-		diff.old.ParentIdx = diff.new.ParentIdx
 	}
 
 	// Mask Description fields: handled by explicit COMMENT statements emitted at the end.
@@ -2892,28 +2589,6 @@ func (isg *indexSQLVertexGenerator) Alter(diff indexDiff) ([]Statement, error) {
 	return stmts, nil
 }
 
-func (isg *indexSQLVertexGenerator) isIndexOnPartitionedTable(index schema.Index) (bool, error) {
-	// Materialized views cannot be partitioned
-	if index.OwningRelKind == schema.RelKindMaterializedView {
-		return false, nil
-	}
-	return isIndexOnPartitionedTable(isg.tablesInNewSchemaByName, index)
-}
-
-// Returns true if the table the index belongs too is partitioned. If the table is a partition of a
-// partitioned table, this will always return false. Materialized views cannot be partitioned.
-func isIndexOnPartitionedTable(tablesInNewSchemaByName map[string]schema.Table, index schema.Index) (bool, error) {
-	// Materialized views cannot be partitioned
-	if index.OwningRelKind == schema.RelKindMaterializedView {
-		return false, nil
-	}
-	if owningTable, ok := tablesInNewSchemaByName[index.OwningRelName.GetName()]; !ok {
-		return false, fmt.Errorf("could not find table in new schema with name %s", index.OwningRelName.GetName())
-	} else {
-		return owningTable.IsPartitioned(), nil
-	}
-}
-
 func (isg *indexSQLVertexGenerator) addIndexConstraint(index schema.Index) (Statement, error) {
 	sqlConstraintType, err := constraintTypeAsSQL(index.Constraint.Type)
 	if err != nil {
@@ -2939,14 +2614,6 @@ func constraintTypeAsSQL(constraintType schema.IndexConstraintType) (string, err
 	default:
 		return "", fmt.Errorf("unknown/unsupported index constraint type: %s", constraintType)
 	}
-}
-
-func buildAttachIndex(index schema.Index) Statement {
-	return keepsStoredData(Statement{
-		DDL:         fmt.Sprintf("ALTER INDEX %s ATTACH PARTITION %s", index.ParentIdx.GetFQEscapedName(), index.GetSchemaQualifiedName().GetFQEscapedName()),
-		Timeout:     statementTimeoutDefault,
-		LockTimeout: lockTimeoutDefault,
-	})
 }
 
 func (*indexSQLVertexGenerator) GetSQLVertexId(index schema.Index, diffType diffType) sqlVertexId {
@@ -2977,12 +2644,6 @@ func (isg *indexSQLVertexGenerator) GetAddAlterDependencies(index, _ schema.Inde
 			mustRun(isg.GetSQLVertexId(index, diffTypeAddAlter)).after(buildFunctionVertexId(f, diffTypeAddAlter)))
 	}
 
-	if index.ParentIdx != nil {
-		// Partitions of indexes must be created after the parent index is created
-		dependencies = append(dependencies,
-			mustRun(isg.GetSQLVertexId(index, diffTypeAddAlter)).after(buildIndexVertexId(*index.ParentIdx, diffTypeAddAlter)))
-	}
-
 	return dependencies, nil
 }
 
@@ -3001,19 +2662,13 @@ func (isg *indexSQLVertexGenerator) GetDeleteDependencies(index schema.Index) ([
 			mustRun(isg.GetSQLVertexId(index, diffTypeDelete)).after(buildTableVertexId(index.OwningRelName, diffTypeDelete)))
 	}
 
-	if index.ParentIdx != nil {
-		// Since dropping the parent index will cause the partition of the index to drop, the parent drop should come
-		// before
-		dependencies = append(dependencies,
-			mustRun(isg.GetSQLVertexId(index, diffTypeDelete)).after(buildIndexVertexId(*index.ParentIdx, diffTypeDelete)))
-	}
 	dependencies = append(dependencies, isg.addDepsOnRelationAddAlterIfNecessary(index)...)
 
 	return dependencies, nil
 }
 
 func (isg *indexSQLVertexGenerator) addDepsOnRelationAddAlterIfNecessary(index schema.Index) []dependency {
-	// Materialized views don't have column-level dependencies or partitioning
+	// Materialized views don't have column-level dependencies
 	if index.OwningRelKind == schema.RelKindMaterializedView {
 		if !isg.isOwningRelationInNewSchema(index) {
 			// If the MV is deleted, we don't need dependencies
@@ -3026,31 +2681,20 @@ func (isg *indexSQLVertexGenerator) addDepsOnRelationAddAlterIfNecessary(index s
 	}
 
 	// This could be cleaner if start sorting columns separately in the graph
-	parentTable, ok := isg.tablesInNewSchemaByName[index.OwningRelName.GetName()]
+	newTable, ok := isg.tablesInNewSchemaByName[index.OwningRelName.GetName()]
 	if !ok {
-		// If the parent table is deleted, we don't need to worry about making the index statement come
+		// If the table is deleted, we don't need to worry about making the index statement come
 		// before any alters
 		return nil
 	}
 
-	// These dependencies will force the index deletion statement to come before the table AddAlter
-	addAlterColumnDeps := []dependency{
-		mustRun(isg.GetSQLVertexId(index, diffTypeDelete)).before(buildTableVertexId(index.OwningRelName, diffTypeAddAlter)),
-	}
-	if parentTable.ParentTable != nil {
-		// If the table is partitioned, columns modifications occur on the base table not the children. Thus, we
-		// need the dependency to also be on the parent table add/alter statements
-		addAlterColumnDeps = append(
-			addAlterColumnDeps,
-			mustRun(isg.GetSQLVertexId(index, diffTypeDelete)).before(buildTableVertexId(*parentTable.ParentTable, diffTypeAddAlter)),
-		)
+	if oldIndexGoesFirst(index, newTable, columnValueChanges(isg.tableDiffsByName[index.OwningRelName.GetName()])) {
+		return []dependency{
+			mustRun(isg.GetSQLVertexId(index, diffTypeDelete)).before(buildTableVertexId(index.OwningRelName, diffTypeAddAlter)),
+		}
 	}
 
-	if oldIndexGoesFirst(index, parentTable, columnValueChanges(isg.tableDiffsByName[index.OwningRelName.GetName()])) {
-		return addAlterColumnDeps
-	}
-
-	if parentTable.ReplicaIdentity.IsIndex() {
+	if newTable.ReplicaIdentity.IsIndex() {
 		// The index can be the table's replica identity until another one is. Without one, PostgreSQL
 		// refuses updates and deletes of a published table.
 		return []dependency{
@@ -3257,89 +2901,6 @@ func getTargetColumns(targetColumnNames []string, columnsByName map[string]schem
 	return targetColumns, nil
 }
 
-type attachPartitionSQLVertexGenerator struct {
-	indexesInNewSchemaByTableName map[string][]schema.Index
-	addedTablesByName             map[string]schema.Table
-
-	// isPartitionAttachedAfterIdxBuildsByTableName is a map of table name to whether or not the table partition will be
-	// attached after its indexes are built. This is useful for determining when indexes need to be attached
-	isPartitionAttachedAfterIdxBuildsByTableName map[string]bool
-
-	sqlVertexGenerator[schema.Table, tableDiff]
-}
-
-func newAttachPartitionSQLVertexGenerator(newSchemaIndexes []schema.Index, addedTables []schema.Table) *attachPartitionSQLVertexGenerator {
-	asg := &attachPartitionSQLVertexGenerator{
-		indexesInNewSchemaByTableName: buildIndexesByTableNameMap(newSchemaIndexes),
-		addedTablesByName:             buildSchemaObjByNameMap(addedTables),
-
-		isPartitionAttachedAfterIdxBuildsByTableName: make(map[string]bool),
-	}
-	sqlVertexGenerator := legacyToNewSqlVertexGenerator[schema.Table, tableDiff](asg)
-	asg.sqlVertexGenerator = sqlVertexGenerator
-	return asg
-}
-
-func (*attachPartitionSQLVertexGenerator) Add(table schema.Table) ([]Statement, error) {
-	if table.ParentTable == nil {
-		return nil, nil
-	}
-
-	return []Statement{keepsStoredData(Statement{
-		DDL:         fmt.Sprintf("%s ATTACH PARTITION %s %s", alterTablePrefix(*table.ParentTable), table.GetFQEscapedName(), table.ForValues),
-		Timeout:     statementTimeoutDefault,
-		LockTimeout: lockTimeoutDefault,
-	})}, nil
-}
-
-func (*attachPartitionSQLVertexGenerator) Alter(_ tableDiff) ([]Statement, error) {
-	return nil, nil
-}
-
-func (*attachPartitionSQLVertexGenerator) Delete(_ schema.Table) ([]Statement, error) {
-	return nil, nil
-}
-
-func (*attachPartitionSQLVertexGenerator) GetSQLVertexId(table schema.Table, diffType diffType) sqlVertexId {
-	return buildSchemaObjVertexId("attachpartition", table.GetName(), diffType)
-}
-
-func (a *attachPartitionSQLVertexGenerator) GetAddAlterDependencies(table, old schema.Table) ([]dependency, error) {
-	if table.ParentTable == nil || !cmp.Equal(old, schema.Table{}) {
-		// The table is not partitioned or the table already exists. Skip building dependencies
-		return nil, nil
-	}
-
-	deps := []dependency{
-		mustRun(a.GetSQLVertexId(table, diffTypeAddAlter)).after(buildTableVertexId(table.SchemaQualifiedName, diffTypeAddAlter)),
-	}
-
-	if _, baseTableIsNew := a.addedTablesByName[table.ParentTable.GetName()]; baseTableIsNew {
-		// If the base table is new, we should force the partition to be attached before we build any non-local indexes.
-		// This allows us to create fresh schemas where the base table has a PK but none of the children tables
-		// have the PK (this is useful when creating the fresh database schema for migration validation)
-		// If we attach the partition after the index is built, the index will be automatically built by Postgres
-		for _, idx := range a.indexesInNewSchemaByTableName[table.ParentTable.GetName()] {
-			deps = append(deps, mustRun(a.GetSQLVertexId(table, diffTypeAddAlter)).before(buildIndexVertexId(idx.GetSchemaQualifiedName(), diffTypeAddAlter)))
-		}
-		return deps, nil
-	}
-
-	a.isPartitionAttachedAfterIdxBuildsByTableName[table.GetName()] = true
-	for _, idx := range a.indexesInNewSchemaByTableName[table.GetName()] {
-		deps = append(deps, mustRun(a.GetSQLVertexId(table, diffTypeAddAlter)).after(buildIndexVertexId(idx.GetSchemaQualifiedName(), diffTypeAddAlter)))
-	}
-	return deps, nil
-}
-
-func (a *attachPartitionSQLVertexGenerator) isPartitionAlreadyAttachedBeforeIndexBuilds(table schema.SchemaQualifiedName) bool {
-	return !a.isPartitionAttachedAfterIdxBuildsByTableName[table.GetName()]
-}
-
-func (a *attachPartitionSQLVertexGenerator) GetDeleteDependencies(_ schema.Table) ([]dependency, error) {
-	return nil, nil
-}
-
 func buildForeignKeyConstraintDiff(
 	fsg sqlVertexGenerator[schema.ForeignKeyConstraint, foreignKeyConstraintDiff],
 	addedTablesByName map[string]schema.Table,
@@ -3379,63 +2940,29 @@ func buildForeignKeyConstraintDiff(
 }
 
 type foreignKeyConstraintSQLVertexGenerator struct {
-	// newSchemaTablesByName is a map of table name to tables in the new schema.
-	newSchemaTablesByName map[string]schema.Table
-	// addedTablesByName is a map of table name to the added tables
-	// This is used to identify if hazards are necessary
-	addedTablesByName map[string]schema.Table
 	// indexInOldSchemaByTableName is a map of index name to the index in the old schema
 	// This is used to force the foreign key constraint to be dropped before the index it depends on is dropped
 	indexInOldSchemaByTableName map[string][]schema.Index
-	// childrenInOldSchemaByPartitionedIndexName gives all child indexes (across all levels) for a given
-	// partitioned index in the old schema.
-	childrenInOldSchemaByPartitionedIndexName map[string][]schema.Index
 	// indexesInNewSchemaByTableName is a map of index name to the index
 	// Same as above but for adds and after
 	indexesInNewSchemaByTableName map[string][]schema.Index
-	// childrenInNewSchemaByPartitionedIndexName gives all child indexes (across all levels) for a given
-	// partitioned index in the new schema.
-	childrenInNewSchemaByPartitionedIndexName map[string][]schema.Index
 }
 
-func newForeignKeyConstraintSQLVertexGenerator(oldAndNewSchema oldAndNew[schema.Schema], tableDiffs listDiff[schema.Table, tableDiff]) sqlVertexGenerator[schema.ForeignKeyConstraint, foreignKeyConstraintDiff] {
+func newForeignKeyConstraintSQLVertexGenerator(oldAndNewSchema oldAndNew[schema.Schema]) sqlVertexGenerator[schema.ForeignKeyConstraint, foreignKeyConstraintDiff] {
 	return legacyToNewSqlVertexGenerator[schema.ForeignKeyConstraint, foreignKeyConstraintDiff](&foreignKeyConstraintSQLVertexGenerator{
-		newSchemaTablesByName:                     buildSchemaObjByNameMap(oldAndNewSchema.new.Tables),
-		addedTablesByName:                         buildSchemaObjByNameMap(tableDiffs.adds),
-		indexInOldSchemaByTableName:               buildIndexesByTableNameMap(oldAndNewSchema.old.Indexes),
-		childrenInOldSchemaByPartitionedIndexName: buildChildrenByPartitionedIndexNameMap(oldAndNewSchema.old.Indexes),
-		indexesInNewSchemaByTableName:             buildIndexesByTableNameMap(oldAndNewSchema.new.Indexes),
-		childrenInNewSchemaByPartitionedIndexName: buildChildrenByPartitionedIndexNameMap(oldAndNewSchema.new.Indexes),
+		indexInOldSchemaByTableName:   indexesByTableName(oldAndNewSchema.old.Indexes),
+		indexesInNewSchemaByTableName: indexesByTableName(oldAndNewSchema.new.Indexes),
 	})
 }
 
 func (f *foreignKeyConstraintSQLVertexGenerator) Add(con schema.ForeignKeyConstraint) ([]Statement, error) {
 	if con.IsValid {
-		table, ok := f.newSchemaTablesByName[con.OwningTable.GetName()]
-		if !ok {
-			return nil, fmt.Errorf("could not find table with name %s", con.OwningTable.GetName())
-		}
-		if !table.IsPartitioned() {
-			// Postgres does not support adding invalid foreign keys to partitioned tables.
-			return f.addAsInvalidThenValidateStatements(con), nil
-		}
-	}
-
-	var hazards []MigrationHazard
-	_, isOnNewTable := f.addedTablesByName[con.OwningTable.GetName()]
-	_, isReferencedTableNew := f.addedTablesByName[con.ForeignTable.GetName()]
-	if con.IsValid && (!isOnNewTable || !isReferencedTableNew) {
-		hazards = append(hazards, MigrationHazard{
-			Type: MigrationHazardTypeAcquiresShareRowExclusiveLock,
-			Message: "This will lock writes to the owning table and referenced table while the constraint is being added. " +
-				"Instead, consider adding the constraint as NOT VALID and validating it later.",
-		})
+		return f.addAsInvalidThenValidateStatements(con), nil
 	}
 	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s %s", addConstraintPrefix(con.OwningTable, con.EscapedName), con.ConstraintDef),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-		Hazards:     hazards,
 	})}
 	stmts = append(stmts, commentDDLForAdd(commentTargetConstraint(con.EscapedName, con.OwningTable), con.Description)...)
 	return stmts, nil
@@ -3507,13 +3034,8 @@ func (f *foreignKeyConstraintSQLVertexGenerator) GetAddAlterDependencies(con, _ 
 	// This is the slightly lazy way of ensuring the foreign key constraint is added after the requisite index is
 	// built and marked as valid.
 	// We __could__ do this just for the index the fk depends on, but that's slightly more wiring than we need right now
-	// because of partitioned indexes, which are only valid when all child indexes have been built
 	for _, i := range f.indexesInNewSchemaByTableName[con.ForeignTable.GetName()] {
 		deps = append(deps, mustRun(f.GetSQLVertexId(con, diffTypeAddAlter)).after(buildIndexVertexId(i.GetSchemaQualifiedName(), diffTypeAddAlter)))
-		// Build a dependency on any child index if the index is partitioned
-		for _, c := range f.childrenInNewSchemaByPartitionedIndexName[i.GetName()] {
-			deps = append(deps, mustRun(f.GetSQLVertexId(con, diffTypeAddAlter)).after(buildIndexVertexId(c.GetSchemaQualifiedName(), diffTypeAddAlter)))
-		}
 	}
 
 	return deps, nil
@@ -3526,13 +3048,8 @@ func (f *foreignKeyConstraintSQLVertexGenerator) GetDeleteDependencies(con schem
 	}
 	// This is the slightly lazy way of ensuring the foreign key constraint is deleted before the index it depends on is deleted
 	// We __could__ do this just for the index the fk depends on, but that's slightly more wiring than we need right now
-	// because of partitioned indexes, which are only valid when all child indexes have been built
 	for _, i := range f.indexInOldSchemaByTableName[con.ForeignTable.GetName()] {
 		deps = append(deps, mustRun(f.GetSQLVertexId(con, diffTypeDelete)).before(buildIndexVertexId(i.GetSchemaQualifiedName(), diffTypeDelete)))
-		// Build a dependency on any child index if the index is partitioned
-		for _, c := range f.childrenInOldSchemaByPartitionedIndexName[i.GetName()] {
-			deps = append(deps, mustRun(f.GetSQLVertexId(con, diffTypeDelete)).before(buildIndexVertexId(c.GetSchemaQualifiedName(), diffTypeDelete)))
-		}
 	}
 	return deps, nil
 }

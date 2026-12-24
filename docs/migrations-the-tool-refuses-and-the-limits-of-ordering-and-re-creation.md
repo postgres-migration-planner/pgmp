@@ -19,8 +19,7 @@ planned.
 
 **Partitioned tables and their partitions.** A plan against a schema that
 contains a partitioned table or one of its partitions fails with
-`partitioned tables are not supported`. The tool has no partition support, and
-its tests check this refusal rather than any partition behaviour.
+`partitioned tables are not supported`. The tool has no partition support.
 
 **Renaming anything but a table or a column.** The tool identifies the old and
 new version of an object by name. A table or a column that could have been

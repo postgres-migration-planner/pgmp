@@ -124,54 +124,6 @@ var triggerAcceptanceTestCases = []acceptanceTestCase{
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
 	},
 	{
-		name: "Create triggers with quoted names on partitioned table and partition",
-		oldSchemaDDL: []string{
-			`
-           CREATE TABLE "some foo" (
-               id INTEGER,
-               author TEXT,
-               content TEXT NOT NULL DEFAULT '',
-               version INT NOT NULL DEFAULT 0
-           ) PARTITION BY LIST (content);
-    
-           CREATE TABLE "foobar 1" PARTITION OF "some foo" FOR VALUES IN ('foo_2');
-    
-			`,
-		},
-		newSchemaDDL: []string{
-			`
-           CREATE TABLE "some foo" (
-               id INTEGER,
-               author TEXT,
-               content TEXT NOT NULL DEFAULT '',
-               version INT NOT NULL DEFAULT 0
-           ) PARTITION BY LIST (content);
-    
-           CREATE TABLE "foobar 1" PARTITION OF "some foo" FOR VALUES IN ('foo_2');
-    
-           CREATE FUNCTION "increment version"() RETURNS TRIGGER AS $$
-               BEGIN
-                   NEW.version = OLD.version + 1;
-                   RETURN NEW;
-               END;
-           $$ language 'plpgsql';
-    
-           CREATE TRIGGER "some trigger"
-               BEFORE UPDATE ON "some foo"
-               FOR EACH ROW
-               WHEN (OLD.* IS DISTINCT FROM NEW.*)
-               EXECUTE PROCEDURE "increment version"();
-    
-           CREATE TRIGGER "some partition trigger"
-               BEFORE UPDATE ON "foobar 1"
-               FOR EACH ROW
-               WHEN (OLD.* IS DISTINCT FROM NEW.*)
-               EXECUTE PROCEDURE "increment version"();
-			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
-	},
-	{
 		name: "Create two triggers depending on the same function",
 		oldSchemaDDL: []string{
 			`
@@ -317,54 +269,6 @@ var triggerAcceptanceTestCases = []acceptanceTestCase{
            $$ language 'plpgsql';
 			`,
 		},
-	},
-	{
-		name: "Drop triggers with quoted names on partitioned table and partition",
-		oldSchemaDDL: []string{
-			`
-           CREATE TABLE "some foo" (
-               id INTEGER,
-               author TEXT,
-               content TEXT NOT NULL DEFAULT '',
-               version INT NOT NULL DEFAULT 0
-           ) PARTITION BY LIST (content);
-    
-           CREATE TABLE "foobar 1" PARTITION OF "some foo" FOR VALUES IN ('foo_2');
-    
-           CREATE FUNCTION "increment version"() RETURNS TRIGGER AS $$
-               BEGIN
-                   NEW.version = OLD.version + 1;
-                   RETURN NEW;
-               END;
-           $$ language 'plpgsql';
-    
-           CREATE TRIGGER "some trigger"
-               BEFORE UPDATE ON "some foo"
-               FOR EACH ROW
-               WHEN (OLD.* IS DISTINCT FROM NEW.*)
-               EXECUTE PROCEDURE "increment version"();
-    
-           CREATE TRIGGER "some partition trigger"
-               BEFORE UPDATE ON "foobar 1"
-               FOR EACH ROW
-               WHEN (OLD.* IS DISTINCT FROM NEW.*)
-               EXECUTE PROCEDURE "increment version"();
-			`,
-		},
-		newSchemaDDL: []string{
-			`
-           CREATE TABLE "some foo" (
-               id INTEGER,
-               author TEXT,
-               content TEXT NOT NULL DEFAULT '',
-               version INT NOT NULL DEFAULT 0
-           ) PARTITION BY LIST (content);
-    
-           CREATE TABLE "foobar 1" PARTITION OF "some foo" FOR VALUES IN ('foo_2');
-    
-			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
 	},
 	{
 		name: "Drop two triggers with the same name",
@@ -721,71 +625,6 @@ var triggerAcceptanceTestCases = []acceptanceTestCase{
                EXECUTE PROCEDURE "decrement version"();
 		`},
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
-	},
-	{
-		name: "Trigger on re-created table is re-created",
-		oldSchemaDDL: []string{
-			`
-           CREATE TABLE "some foobar" (
-               id INTEGER,
-               version INT NOT NULL DEFAULT 0,
-               author TEXT,
-               content TEXT NOT NULL DEFAULT ''
-           ) PARTITION BY LIST (content);
-    
-           CREATE TABLE "foobar 1" PARTITION OF "some foobar" FOR VALUES IN ('foo_2');
-    
-           CREATE FUNCTION "increment version"() RETURNS TRIGGER AS $$
-               BEGIN
-                   NEW.version = OLD.version + 1;
-                   RETURN NEW;
-               END;
-           $$ language 'plpgsql';
-    
-           CREATE TRIGGER "some trigger"
-               BEFORE UPDATE ON "some foobar"
-               FOR EACH ROW
-               WHEN (OLD.* IS DISTINCT FROM NEW.*)
-               EXECUTE PROCEDURE "increment version"();
-    
-           CREATE TRIGGER "some partition trigger"
-               BEFORE UPDATE ON "foobar 1"
-               FOR EACH ROW
-               WHEN (OLD.* IS DISTINCT FROM NEW.*)
-               EXECUTE PROCEDURE "increment version"();
-			`,
-		},
-		newSchemaDDL: []string{
-			`
-           CREATE TABLE "some other foobar" (
-               id INTEGER,
-               version INT NOT NULL DEFAULT 0,
-               author TEXT,
-               content TEXT NOT NULL DEFAULT ''
-           ) PARTITION BY LIST (content);
-    
-           CREATE TABLE "foobar 1" PARTITION OF "some other foobar" FOR VALUES IN ('foo_2');
-    
-           CREATE FUNCTION "increment version"() RETURNS TRIGGER AS $$
-               BEGIN
-                   NEW.version = OLD.version + 1;
-                   RETURN NEW;
-               END;
-           $$ language 'plpgsql';
-    
-           CREATE TRIGGER "some trigger"
-               BEFORE UPDATE ON "some other foobar"
-               FOR EACH ROW
-               WHEN (OLD.* IS DISTINCT FROM NEW.*)
-               EXECUTE PROCEDURE "increment version"();
-    
-           CREATE TRIGGER "some partition trigger"
-               BEFORE UPDATE ON "foobar 1"
-               FOR EACH ROW
-               WHEN (OLD.* IS DISTINCT FROM NEW.*)
-               EXECUTE PROCEDURE "increment version"();
-			`,
-		},
 	},
 	{
 		name: "alter - non-constraint trigger to constraint trigger",

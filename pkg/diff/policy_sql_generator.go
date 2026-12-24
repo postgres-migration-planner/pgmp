@@ -59,9 +59,6 @@ var (
 // If not done in this order, we may create an outtage for a user's queries where RLS rejects their queries because
 // the policy allowing them hasn't been created yet. The same is true for disabling RLS, but in the reverse order. RLS
 // must be disabled before policies are dropped.
-//
-// Another quirk of policies: Policies on partitions must be dropped before the base table is altered, otherwise
-// the SQL could fail because, e.g., the policy references a column that no longer exists.
 
 func enableRLSForTable(t schema.Table) Statement {
 	return keepsStoredData(Statement{
