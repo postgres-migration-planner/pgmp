@@ -300,7 +300,7 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 	},
 	{
 		name:        "Add and drop a table (conflicting schemas)",
-		keptOptions: []string{"drop"},
+		keptOptions: []string{"drop-and-create"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
