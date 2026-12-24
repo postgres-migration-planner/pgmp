@@ -1197,6 +1197,60 @@ func (q *Queries) GetDependsOnRelations(ctx context.Context, arg GetDependsOnRel
 	return items, nil
 }
 
+const getDependsOnSequences = `-- name: GetDependsOnSequences :many
+SELECT DISTINCT
+    sequence_class.relname::TEXT AS sequence_name,
+    sequence_namespace.nspname::TEXT AS sequence_schema_name
+FROM pg_catalog.pg_depend AS depend
+INNER JOIN pg_catalog.pg_class AS sequence_class
+    ON
+        depend.refclassid = 'pg_class'::REGCLASS
+        AND depend.refobjid = sequence_class.oid
+        AND sequence_class.relkind = 'S'
+INNER JOIN
+    pg_catalog.pg_namespace AS sequence_namespace
+    ON sequence_class.relnamespace = sequence_namespace.oid
+WHERE
+    depend.classid = $1::REGCLASS
+    AND depend.objid = $2
+    AND depend.deptype = 'n'
+`
+
+type GetDependsOnSequencesParams struct {
+	SystemCatalog interface{}
+	ObjectID      interface{}
+}
+
+type GetDependsOnSequencesRow struct {
+	SequenceName       string
+	SequenceSchemaName string
+}
+
+// Returns the sequences that the given object names, e.g. in the `nextval` of
+// a domain's default. Used to order the object after them.
+func (q *Queries) GetDependsOnSequences(ctx context.Context, arg GetDependsOnSequencesParams) ([]GetDependsOnSequencesRow, error) {
+	rows, err := q.db.QueryContext(ctx, getDependsOnSequences, arg.SystemCatalog, arg.ObjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetDependsOnSequencesRow
+	for rows.Next() {
+		var i GetDependsOnSequencesRow
+		if err := rows.Scan(&i.SequenceName, &i.SequenceSchemaName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getDomainConstraints = `-- name: GetDomainConstraints :many
 SELECT
     con.oid,
