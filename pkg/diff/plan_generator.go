@@ -14,6 +14,7 @@ import (
 	"github.com/kr/pretty"
 	"github.com/postgres-migration-planner/pgmp/internal/graph"
 	"github.com/postgres-migration-planner/pgmp/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/internal/util"
 	externalschema "github.com/postgres-migration-planner/pgmp/pkg/schema"
 	"golang.org/x/sync/errgroup"
 
@@ -124,6 +125,9 @@ func WithNoConcurrentIndexOps() PlanOpt {
 // targetSchema:	The (source of the) schema you want to migrate the database to. Use DDLSchemaSource if the new
 // schema is encoded in DDL.
 // opts: 			Additional options to configure the plan generation
+//
+// A step that can lose or distort data, or that has more than one meaning, is in the plan as a statement with a
+// Stop: it fails when it is run, and a person keeps one of its options.
 func Generate(
 	ctx context.Context,
 	fromSchema SchemaSource,
@@ -174,9 +178,9 @@ func Generate(
 		return Plan{}, err
 	}
 
-	statements, err := generateMigrationStatements(currentSchema, newSchema, planOptions)
+	statements, err := generateStatementsWithRenames(ctx, currentSchema, newSchema, planOptions)
 	if err != nil {
-		return Plan{}, fmt.Errorf("generating plan statements: %w", err)
+		return Plan{}, err
 	}
 
 	hash, err := currentSchema.Hash()
@@ -187,15 +191,6 @@ func Generate(
 	plan := Plan{
 		Statements:        statements,
 		CurrentSchemaHash: hash,
-	}
-
-	if planOptions.validatePlan {
-		if planOptions.tempDbFactory == nil {
-			return Plan{}, fmt.Errorf("cannot validate plan without a tempDbFactory: %w", errTempDbFactoryRequired)
-		}
-		if err := assertValidPlan(ctx, planOptions.tempDbFactory, currentSchema, newSchema, plan, planOptions); err != nil {
-			return Plan{}, fmt.Errorf("validating migration plan: %w \n%# v", err, pretty.Formatter(plan))
-		}
 	}
 
 	return plan, nil
@@ -214,7 +209,7 @@ func generateMigrationStatements(oldSchema, newSchema schema.Schema, planOptions
 	for {
 		statements, err := generateMigrationStatementsRecreatingViews(oldSchema, newSchema, planOptions, recreatedViews)
 		if err == nil {
-			return deferRoutineBodyChecks(statements), nil
+			return allJudged(deferRoutineBodyChecks(statements)), nil
 		}
 		var cycleErr *graph.CycleError
 		if !errors.As(err, &cycleErr) {
@@ -483,41 +478,29 @@ func assertMigratedSchemaMatchesTarget(migratedSchema, targetSchema schema.Schem
 	return nil
 }
 
+// validationStatementTimeout bounds each statement that runs in a temporary database.
+const validationStatementTimeout = 10 * time.Second
+
 // executeStatementsIgnoreTimeouts executes the statements using the sql connection but ignores any provided timeouts.
 // This function is currently used to validate migration plans.
 func executeStatementsIgnoreTimeouts(ctx context.Context, connPool *sql.DB, statements []Statement) error {
-	conn, err := connPool.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("getting connection from pool: %w", err)
-	}
-	defer conn.Close()
-
-	// Set a session-level statement_timeout to bound the execution of the migration plan.
-	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET SESSION statement_timeout = %d", (10*time.Second).Milliseconds())); err != nil {
-		return fmt.Errorf("setting statement timeout: %w", err)
-	}
-	// The statements run with the session the migration starts with: check_function_bodies on. The
-	// connection comes from a pool and keeps a previous caller's session state, and a plan that stopped
-	// between its own `SET check_function_bodies = off` and its `RESET` left the check off, so the
-	// setting is restored explicitly rather than assumed.
-	if _, err := conn.ExecContext(ctx, "SET SESSION check_function_bodies = on"); err != nil {
-		return fmt.Errorf("setting check_function_bodies: %w", err)
-	}
-	// Due to the way *sql.Db works, when a statement_timeout is set for the session, it will NOT reset
-	// by default when it's returned to the pool.
-	//
-	// We can't set the timeout at the TRANSACTION-level (for each transaction) because `ADD INDEX CONCURRENTLY`
-	// must be executed within its own transaction block. Postgres will error if you try to set a TRANSACTION-level
-	// timeout for it. SESSION-level statement_timeouts are respected by `ADD INDEX CONCURRENTLY`
-	for _, stmt := range statements {
-		if stmt.SkipValidation {
-			// Skip statements that cannot be validated in temp DB (e.g., GRANT/REVOKE which reference roles
-			// that don't exist in the temp DB)
-			continue
+	// The timeout is one of the session, because `CREATE INDEX CONCURRENTLY` runs in no transaction that could hold
+	// one.
+	return util.WithStatementTimeout(ctx, connPool, validationStatementTimeout, func(conn *sql.Conn) error {
+		// The statements run with the session the migration starts with, whatever the server's default is.
+		if _, err := conn.ExecContext(ctx, "SET SESSION check_function_bodies = on"); err != nil {
+			return fmt.Errorf("setting check_function_bodies: %w", err)
 		}
-		if _, err := conn.ExecContext(ctx, stmt.ToSQL()); err != nil {
-			return fmt.Errorf("executing migration statement: %s: %w", stmt.DDL, err)
+		for _, stmt := range statements {
+			if stmt.SkipValidation {
+				// Skip statements that cannot be validated in temp DB (e.g., GRANT/REVOKE which reference roles
+				// that don't exist in the temp DB)
+				continue
+			}
+			if _, err := conn.ExecContext(ctx, stmt.ToSQL()); err != nil {
+				return fmt.Errorf("executing migration statement: %s: %w", stmt.DDL, err)
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }

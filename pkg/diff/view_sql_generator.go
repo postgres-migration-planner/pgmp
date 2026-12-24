@@ -155,11 +155,11 @@ func newViewSQLVertexGenerator(startingPrivileges startingPrivileges) sqlVertexG
 }
 
 func (vsg *viewSQLGenerator) Add(v schema.View) (partialSQLGraph, error) {
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         buildViewDefinitionDDL(v, false),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}
+	})}
 
 	privilegeStmts, err := vsg.startingPrivileges.statementsToReach(v.Privileges, newPrivilegeSQLVertexGenerator(v.SchemaQualifiedName),
 		createdObject{objectType: "TABLES", schemaName: v.SchemaName, owner: v.Owner})
@@ -218,11 +218,11 @@ func (vsg *viewSQLGenerator) Delete(v schema.View) (partialSQLGraph, error) {
 		vertices: []sqlVertex{{
 			id:       deleteVertexId,
 			priority: sqlPriorityLater,
-			statements: []Statement{{
+			statements: []Statement{keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("DROP VIEW %s", v.GetFQEscapedName()),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			}},
+			})},
 		}},
 		dependencies: deps,
 	}, nil
@@ -283,11 +283,11 @@ func (vsg *viewSQLGenerator) Alter(vd viewDiff) (partialSQLGraph, error) {
 	if definitionChanged {
 		// A definition change that keeps the output columns is replaced in place. A drop-and-create
 		// would fail outright whenever an unchanged view reads this one.
-		stmts = append(stmts, Statement{
+		stmts = append(stmts, keepsStoredData(Statement{
 			DDL:         buildViewDefinitionDDL(vd.new, true),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		})
+		}))
 	}
 	stmts = append(stmts, ownerDDLForAlter(ownershipTarget("VIEW", vd.new.SchemaQualifiedName), vd.old.Owner, vd.new.Owner)...)
 	stmts = append(stmts, commentDDLForAlter(commentTargetView(vd.new.SchemaQualifiedName), vd.old.Description, vd.new.Description)...)

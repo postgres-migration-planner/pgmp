@@ -129,19 +129,23 @@ Durations use Go syntax: `3s`, `5m`, `1h30m`.
 Insert a statement of your own so that it becomes statement N of the printed
 plan. N counts from 1, as the statement numbers do; the number of statements
 plus one appends; 0 or a larger number is refused with the allowed range.
-Repeatable; each one is placed in the plan the earlier ones produced. Carries
-`IS_USER_GENERATED`.
+Repeatable; each one is placed in the plan the earlier ones produced. It is a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)
+with the option `run`, which carries `IS_USER_GENERATED`, so `apply` does not run
+the plan.
 
 ### Output formats
 
-- `sql` (default): one runnable script. Each statement is preceded by a comment
+- `sql` (default): one script, which can be run when it has no
+  [stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md). Each statement is preceded by a comment
   with its number and hazards, and by the `SET SESSION statement_timeout` and
   `SET SESSION lock_timeout` that apply to it. An empty plan prints an empty
   line.
 - `pretty`: numbered statements with their timeouts and hazards as comments.
   An empty plan prints `Schema matches expected. No plan generated`.
 - `json`: the plan as data: `statements` (each with `ddl`, `timeout_ms`,
-  `lock_timeout_ms` and `hazards`, a list of `type` and `message`) and
+  `lock_timeout_ms`, `hazards`, a list of `type` and `message`, and for a stop
+  `stop` with its `object` and `options`) and
   `current_schema_hash`. An empty plan has `"statements": null`.
 
 ## `pgmp apply`
@@ -165,7 +169,9 @@ databases), and adds:
 ```
 
 The hazards you accept. If the plan carries any other, `apply` prints the plan,
-names the statements, and stops before running anything.
+names the statements, and stops before running anything. A
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)
+cannot be allowed.
 
 ### Confirmation
 

@@ -381,7 +381,8 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Delete a normal index and columns (index dropped concurrently first)",
+		name:        "Delete a normal index and columns (index dropped concurrently first)",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -399,7 +400,6 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeIndexDropped,
 		},
 		expectedPlanDDL: []string{
@@ -663,7 +663,8 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Delete columns and associated index",
+		name:        "Delete columns and associated index",
+		keptOptions: []string{"drop", "drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -683,12 +684,12 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeIndexDropped,
 		},
 	},
 	{
-		name: "Switch primary key and make old key nullable",
+		name:        "Switch primary key and make old key nullable",
+		keptOptions: []string{"change-type: foo::int"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -715,7 +716,8 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Switch primary key with quoted name",
+		name:        "Switch primary key with quoted name",
+		keptOptions: []string{"change-type: foo::int"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE "Foobar"(
@@ -740,7 +742,8 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Switch primary key when the original primary key constraint has a non-default name",
+		name:        "Switch primary key when the original primary key constraint has a non-default name",
+		keptOptions: []string{"change-type: foo::int"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -767,7 +770,8 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter primary key columns (name stays same)",
+		name:        "Alter primary key columns (name stays same)",
+		keptOptions: []string{"change-type: foo::int"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -789,6 +793,7 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeCorrectness,
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
 			diff.MigrationHazardTypeIndexDropped,
@@ -1082,7 +1087,8 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Replace a unique index that only includes a column whose values change",
+		name:        "Replace a unique index that only includes a column whose values change",
+		keptOptions: []string{`change-type: "amount"::integer`},
 		oldSchemaDDL: []string{`
             CREATE TABLE foobar(id INT, amount NUMERIC);
             CREATE UNIQUE INDEX foobar_key ON foobar (id) INCLUDE (amount);
@@ -1106,7 +1112,8 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Name the time without uniqueness when a replaced unique index goes first",
+		name:        "Name the time without uniqueness when a replaced unique index goes first",
+		keptOptions: []string{`change-type: "amount"::integer`},
 		oldSchemaDDL: []string{`
             CREATE TABLE foobar(id INT, amount NUMERIC);
             CREATE UNIQUE INDEX foobar_key ON foobar (amount);
@@ -1131,7 +1138,8 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Name the time without uniqueness when a primary key whose values change is replaced",
+		name:        "Name the time without uniqueness when a primary key whose values change is replaced",
+		keptOptions: []string{`change-type: "amount"::integer`},
 		oldSchemaDDL: []string{`
             CREATE TABLE foobar(id INT NOT NULL, amount NUMERIC, CONSTRAINT foobar_key PRIMARY KEY (amount));
 		`},
@@ -1147,7 +1155,8 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop a unique index of a column whose values change",
+		name:        "Drop a unique index of a column whose values change",
+		keptOptions: []string{`change-type: "amount"::integer`},
 		oldSchemaDDL: []string{`
             CREATE TABLE foobar(id INT, amount NUMERIC);
             CREATE UNIQUE INDEX foobar_key ON foobar (amount);
@@ -1167,7 +1176,8 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Keep a unique index and name the risk when the plan cannot tell what a cast does",
+		name:        "Keep a unique index and name the risk when the plan cannot tell what a cast does",
+		keptOptions: []string{`change-type: "code"::text`},
 		oldSchemaDDL: []string{`
             CREATE TYPE mood AS ENUM ('sad', 'happy');
             CREATE TABLE foobar(id INT, code mood);
@@ -1195,7 +1205,8 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 	},
 	{
 		// PostgreSQL drops an index together with a column that only its predicate or an expression reads.
-		name: "Drop columns that only the predicate and the expression of dropped indexes read",
+		name:        "Drop columns that only the predicate and the expression of dropped indexes read",
+		keptOptions: []string{"drop", "drop"},
 		oldSchemaDDL: []string{`
             CREATE TABLE foobar(id INT, is_open BOOLEAN, amount INT);
             CREATE INDEX foobar_open_idx ON foobar (id) WHERE is_open;
@@ -1210,7 +1221,6 @@ var indexAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeIndexDropped,
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{

@@ -2,6 +2,7 @@ package diff
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/go-cmp/cmp"
@@ -10,8 +11,8 @@ import (
 
 // domainSQLVertexGenerator handles `CREATE DOMAIN`, `DROP DOMAIN` and `ALTER DOMAIN` for
 // user-defined domains. It is a sqlVertexGenerator (rather than a plain sqlGenerator) because a
-// domain sits in the middle of the dependency graph: it must be created after the functions its
-// CHECK expressions and default value call, and before every object typed with it — table columns,
+// domain sits in the middle of the dependency graph: it must be created after the functions and the
+// sequences its CHECK expressions and default value name, and before every object typed with it — table columns,
 // function/procedure signatures, and other domains.
 type domainSQLVertexGenerator struct {
 	oldSchema schema.Schema
@@ -40,11 +41,11 @@ func (d *domainSQLVertexGenerator) Add(domain schema.Domain) (partialSQLGraph, e
 	deps = append(deps, d.dependsOnDepsForAddAlter(domain)...)
 	deps = append(deps, d.consumerDepsForAddAlter(domain)...)
 
-	statements := append([]Statement{{
+	statements := append([]Statement{keepsStoredData(Statement{
 		DDL:         buildCreateDomainDDL(domain),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}, commentDDLForAdd(commentTargetDomain(domain.SchemaQualifiedName), domain.Description)...)
+	})}, commentDDLForAdd(commentTargetDomain(domain.SchemaQualifiedName), domain.Description)...)
 	statements = append(statements, ownerDDLForAdd(ownershipTarget("DOMAIN", domain.SchemaQualifiedName), domain.Owner)...)
 	privilegeStmts, err := newStartingPrivileges(d.oldSchema, d.newSchema).statementsToReach(domain.Privileges, newTypePrivilegeSQLVertexGenerator(domain.SchemaQualifiedName, "DOMAIN"),
 		createdObject{objectType: "TYPES", schemaName: domain.SchemaName, owner: domain.Owner})
@@ -83,12 +84,12 @@ func (d *domainSQLVertexGenerator) Delete(domain schema.Domain) (partialSQLGraph
 		vertices: []sqlVertex{{
 			id:       deleteVertexId,
 			priority: sqlPriorityDropsLast,
-			statements: []Statement{{
+			statements: []Statement{keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("DROP DOMAIN %s", domain.GetFQEscapedName()),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
 				Hazards:     hazards,
-			}},
+			})},
 		}},
 		dependencies: deps,
 	}, nil
@@ -123,6 +124,11 @@ func (d *domainSQLVertexGenerator) Alter(diff domainDiff) (partialSQLGraph, erro
 	alterVertexId := buildDomainVertexId(diff.new.SchemaQualifiedName, diffTypeAddAlter)
 	deps := d.dependsOnDepsForAddAlter(diff.new)
 	deps = append(deps, d.consumerDepsForAddAlter(diff.new)...)
+	for _, sequence := range diff.old.DependsOnSequences {
+		if !slices.Contains(diff.new.DependsOnSequences, sequence) {
+			deps = append(deps, d.runsBeforeSequenceIsDropped(alterVertexId, sequence)...)
+		}
+	}
 
 	return partialSQLGraph{
 		vertices: []sqlVertex{{
@@ -147,32 +153,38 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 		if newConstraint, ok := newConstraintsByName[oldConstraint.Name]; ok && newConstraint.Def == oldConstraint.Def {
 			continue
 		}
-		statements = append(statements, Statement{
+		statements = append(statements, keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("%s DROP CONSTRAINT %s", alterPrefix, schema.EscapeIdentifier(oldConstraint.Name)),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		})
+		}))
 	}
 
 	if old.Default != new.Default {
 		if new.Default == "" {
-			statements = append(statements, Statement{
+			statements = append(statements, keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("%s DROP DEFAULT", alterPrefix),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			})
+			}))
 		} else {
-			statements = append(statements, Statement{
+			setDefault := Statement{
 				DDL:         fmt.Sprintf("%s SET DEFAULT %s", alterPrefix, new.Default),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			})
+			}
+			if new.DefaultDrawsNothing {
+				setDefault = keepsStoredData(setDefault)
+			} else {
+				setDefault = stopFor(unprovenDefault{holder: domainObject(new.SchemaQualifiedName), option: optionSetDefault, set: setDefault})
+			}
+			statements = append(statements, setDefault)
 		}
 	}
 
 	if old.IsNotNull != new.IsNotNull {
 		if new.IsNotNull {
-			statements = append(statements, Statement{
+			statements = append(statements, keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("%s SET NOT NULL", alterPrefix),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
@@ -181,13 +193,13 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 					Message: "Marking a domain as not null requires a full scan of every table with a column of " +
 						"that domain, which will lock out writes on those tables",
 				}},
-			})
+			}))
 		} else {
-			statements = append(statements, Statement{
+			statements = append(statements, keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("%s DROP NOT NULL", alterPrefix),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			})
+			}))
 		}
 	}
 
@@ -196,7 +208,7 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 		if oldConstraint, ok := oldConstraintsByName[newConstraint.Name]; ok && oldConstraint.Def == newConstraint.Def {
 			continue
 		}
-		statements = append(statements, Statement{
+		statements = append(statements, keepsStoredData(Statement{
 			DDL: fmt.Sprintf("%s ADD CONSTRAINT %s %s", alterPrefix,
 				schema.EscapeIdentifier(newConstraint.Name), newConstraint.Def),
 			Timeout:     statementTimeoutDefault,
@@ -206,7 +218,7 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 				Message: "Adding a constraint to a domain requires a full scan of every table with a column of " +
 					"that domain, which will lock out writes on those tables",
 			}},
-		})
+		}))
 	}
 
 	// Assert the diff is fully resolved: copy over everything the statements above handle and
@@ -214,9 +226,11 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 	oldCopy := old
 	oldCopy.Constraints = new.Constraints
 	oldCopy.Default = new.Default
+	oldCopy.DefaultDrawsNothing = new.DefaultDrawsNothing
 	oldCopy.IsNotNull = new.IsNotNull
 	oldCopy.DependsOnFunctions = new.DependsOnFunctions
 	oldCopy.DependsOnDomains = new.DependsOnDomains
+	oldCopy.DependsOnSequences = new.DependsOnSequences
 	// The comment is resolved by an explicit COMMENT statement in Alter.
 	oldCopy.Description = new.Description
 	// The owner is resolved by an explicit OWNER TO statement in Alter.
@@ -265,11 +279,15 @@ func (d *domainSQLVertexGenerator) dependsOnDepsForAddAlter(domain schema.Domain
 	for _, base := range domain.DependsOnDomains {
 		deps = append(deps, mustRun(addVertexId).after(buildDomainVertexId(base, diffTypeAddAlter)))
 	}
+	for _, sequence := range domain.DependsOnSequences {
+		deps = append(deps, mustRun(addVertexId).after(buildSequenceVertexId(sequence, diffTypeAddAlter)))
+	}
 	return deps
 }
 
 // dependsOnDepsForDelete orders the domain's DROP before the DROP of everything it depends on:
-// the functions called by its CHECK expressions and default value, and the domain it is built on.
+// the functions and the sequences named by its CHECK expressions and default value, and the domain it
+// is built on.
 func (d *domainSQLVertexGenerator) dependsOnDepsForDelete(domain schema.Domain) []dependency {
 	deleteVertexId := buildDomainVertexId(domain.SchemaQualifiedName, diffTypeDelete)
 
@@ -279,6 +297,27 @@ func (d *domainSQLVertexGenerator) dependsOnDepsForDelete(domain schema.Domain) 
 	}
 	for _, base := range domain.DependsOnDomains {
 		deps = append(deps, mustRun(deleteVertexId).before(buildDomainVertexId(base, diffTypeDelete)))
+	}
+	for _, sequence := range domain.DependsOnSequences {
+		deps = append(deps, d.runsBeforeSequenceIsDropped(deleteVertexId, sequence)...)
+	}
+	return deps
+}
+
+// runsBeforeSequenceIsDropped orders the vertex, after which the domain no longer names the sequence,
+// before the sequence goes: with a DROP of its own, or along with the table or the column that owns it.
+func (d *domainSQLVertexGenerator) runsBeforeSequenceIsDropped(vertexId sqlVertexId, name schema.SchemaQualifiedName) []dependency {
+	deps := []dependency{mustRun(vertexId).before(buildSequenceVertexId(name, diffTypeDelete))}
+	owner := buildSchemaObjByNameMap(d.oldSchema.Sequences)[name.GetName()].Owner
+	if owner == nil {
+		return deps
+	}
+	table, isTableKept := buildSchemaObjByNameMap(d.newSchema.Tables)[owner.TableName.GetName()]
+	if !isTableKept {
+		return append(deps, mustRun(vertexId).before(buildTableVertexId(owner.TableName, diffTypeDelete)))
+	}
+	if _, isColumnKept := buildSchemaObjByNameMap(table.Columns)[owner.ColumnName]; !isColumnKept {
+		return append(deps, mustRun(vertexId).before(buildTableContractVertexId(owner.TableName)))
 	}
 	return deps
 }

@@ -36,7 +36,8 @@ var extensionAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "drop one extension",
+		name:        "drop one extension",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -52,12 +53,13 @@ var extensionAcceptanceTestCases = []acceptanceTestCase{
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
 	},
 	{
-		name: "upgrade an extension implicitly and explicitly",
+		name:        "upgrade an extension implicitly and explicitly",
+		keptOptions: []string{"update", "update"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
             CREATE EXTENSION pg_trgm WITH VERSION '1.5';
-            CREATE EXTENSION amcheck WITH SCHEMA schema_1 VERSION '1.3'; 
+            CREATE EXTENSION amcheck WITH SCHEMA schema_1 VERSION '1.2';
 			`,
 		},
 		newSchemaDDL: []string{

@@ -728,6 +728,84 @@ func (q *Queries) GetDefaultPrivileges(ctx context.Context) ([]GetDefaultPrivile
 	return items, nil
 }
 
+const getDefaultsThatDrawNothing = `-- name: GetDefaultsThatDrawNothing :many
+WITH stored_default AS (
+    SELECT
+        d.adrelid AS object_oid,
+        a.attname::TEXT AS column_name,
+        d.adbin::TEXT AS default_expression
+    FROM pg_catalog.pg_attrdef AS d
+    INNER JOIN pg_catalog.pg_attribute AS a
+        ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    WHERE a.attgenerated = ''
+    UNION ALL
+    SELECT
+        t.oid AS object_oid,
+        ''::TEXT AS column_name,
+        t.typdefaultbin::TEXT AS default_expression
+    FROM pg_catalog.pg_type AS t
+    WHERE t.typtype = 'd' AND t.typdefaultbin IS NOT null
+)
+
+SELECT
+    stored_default.object_oid,
+    stored_default.column_name
+FROM stored_default
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM
+        REGEXP_MATCHES(
+            stored_default.default_expression,
+            ':(?:funcid|opfuncid) (\d+)',
+            'g'
+        ) AS function_call (oids)
+    INNER JOIN pg_catalog.pg_proc AS called_proc
+        ON called_proc.oid = function_call.oids[1]::OID
+    WHERE
+        called_proc.pronamespace != 'pg_catalog'::REGNAMESPACE
+        OR (
+            called_proc.provolatile = 'v'
+            AND called_proc.proname NOT IN (
+                'clock_timestamp', 'gen_random_uuid', 'random',
+                'timeofday', 'uuidv4', 'uuidv7'
+            )
+        )
+)
+`
+
+type GetDefaultsThatDrawNothingRow struct {
+	ObjectOid  interface{}
+	ColumnName string
+}
+
+// Returns the columns and the domains (with an empty column name) that have a
+// default which is known to draw from no sequence. A function of PostgreSQL
+// that is not volatile does not, and neither do the volatile ones named here.
+// The stored expression names every function that it calls, also the one behind
+// an operator or a cast.
+func (q *Queries) GetDefaultsThatDrawNothing(ctx context.Context) ([]GetDefaultsThatDrawNothingRow, error) {
+	rows, err := q.db.QueryContext(ctx, getDefaultsThatDrawNothing)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetDefaultsThatDrawNothingRow
+	for rows.Next() {
+		var i GetDefaultsThatDrawNothingRow
+		if err := rows.Scan(&i.ObjectOid, &i.ColumnName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getDependsOnCompositeTypes = `-- name: GetDependsOnCompositeTypes :many
 WITH dependent_object AS (
     SELECT
@@ -1106,6 +1184,60 @@ func (q *Queries) GetDependsOnRelations(ctx context.Context, arg GetDependsOnRel
 	for rows.Next() {
 		var i GetDependsOnRelationsRow
 		if err := rows.Scan(&i.RelationName, &i.RelationSchemaName, &i.RelationKind); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getDependsOnSequences = `-- name: GetDependsOnSequences :many
+SELECT DISTINCT
+    sequence_class.relname::TEXT AS sequence_name,
+    sequence_namespace.nspname::TEXT AS sequence_schema_name
+FROM pg_catalog.pg_depend AS depend
+INNER JOIN pg_catalog.pg_class AS sequence_class
+    ON
+        depend.refclassid = 'pg_class'::REGCLASS
+        AND depend.refobjid = sequence_class.oid
+        AND sequence_class.relkind = 'S'
+INNER JOIN
+    pg_catalog.pg_namespace AS sequence_namespace
+    ON sequence_class.relnamespace = sequence_namespace.oid
+WHERE
+    depend.classid = $1::REGCLASS
+    AND depend.objid = $2
+    AND depend.deptype = 'n'
+`
+
+type GetDependsOnSequencesParams struct {
+	SystemCatalog interface{}
+	ObjectID      interface{}
+}
+
+type GetDependsOnSequencesRow struct {
+	SequenceName       string
+	SequenceSchemaName string
+}
+
+// Returns the sequences that the given object names, e.g. in the `nextval` of
+// a domain's default. Used to order the object after them.
+func (q *Queries) GetDependsOnSequences(ctx context.Context, arg GetDependsOnSequencesParams) ([]GetDependsOnSequencesRow, error) {
+	rows, err := q.db.QueryContext(ctx, getDependsOnSequences, arg.SystemCatalog, arg.ObjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetDependsOnSequencesRow
+	for rows.Next() {
+		var i GetDependsOnSequencesRow
+		if err := rows.Scan(&i.SequenceName, &i.SequenceSchemaName); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

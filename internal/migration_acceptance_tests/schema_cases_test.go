@@ -195,8 +195,9 @@ var schemaAcceptanceTests = []acceptanceTestCase{
 		expectEmptyPlan: true,
 	},
 	{
-		name:  "Add/drop all objects",
-		roles: []string{"role_1"},
+		name:        "Add/drop all objects",
+		keptOptions: []string{"drop", "drop", "drop"},
+		roles:       []string{"role_1"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -242,7 +243,7 @@ var schemaAcceptanceTests = []acceptanceTestCase{
             $$ language 'plpgsql';
 
             CREATE TABLE foobar(
-                id INT PRIMARY KEY,
+                foobar_id INT PRIMARY KEY,
                 bar SERIAL NOT NULL,
                 foo VARCHAR(255) DEFAULT 'some default' NOT NULL,
                 fizz TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
@@ -394,7 +395,6 @@ var schemaAcceptanceTests = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAuthzUpdate,
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeHasUntrackableDependencies,
 			diff.MigrationHazardTypeIndexBuild,
 		},
@@ -475,9 +475,6 @@ var schemaAcceptanceTests = []acceptanceTestCase{
             CREATE UNIQUE INDEX bar_unique_idx on bar(fizz, buzz);
             
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 }

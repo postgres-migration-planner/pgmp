@@ -233,6 +233,7 @@ func TestPlan_InsertStatement(t *testing.T) {
 			{Type: diff.MigrationHazardTypeIsUserGenerated, Message: "user-generated"},
 			{Type: diff.MigrationHazardTypeAcquiresShareLock, Message: "acquires share lock"},
 		},
+		StoredData: diff.KeepsStoredData{},
 	}
 
 	for _, tc := range []struct {

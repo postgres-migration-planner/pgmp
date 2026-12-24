@@ -257,6 +257,112 @@ func (suite *onInstanceTempDbFactorySuite) TestClose_DropsDatabaseWithCanceledCo
 	suite.ErrorContains(pool.QueryRowContext(context.Background(), "SELECT 1").Scan(new(int)), "SQLSTATE 3D000")
 }
 
+// holdLock runs the statement, which locks a database for others until the returned function is called.
+func (suite *onInstanceTempDbFactorySuite) holdLock(statement string) (release func()) {
+	pool, err := suite.getConnPoolForDb("postgres")
+	suite.Require().NoError(err)
+	tx, err := pool.Begin()
+	suite.Require().NoError(err)
+	_, err = tx.Exec(statement)
+	suite.Require().NoError(err)
+	return func() {
+		suite.NoError(tx.Rollback())
+		suite.NoError(pool.Close())
+	}
+}
+
+// slowness is longer than a database takes to be created or dropped on any server that is not busy.
+const slowness = 4 * time.Second
+
+func (suite *onInstanceTempDbFactorySuite) TestCreateAndDrop_OnASlowServer() {
+	factory := suite.mustBuildFactory()
+	defer func() { suite.Require().NoError(factory.Close()) }()
+
+	time.AfterFunc(slowness, suite.holdLock("COMMENT ON DATABASE template0 IS 'locked'"))
+	started := time.Now()
+	tempDb, err := factory.Create(context.Background())
+	suite.Require().NoError(err)
+	suite.GreaterOrEqual(time.Since(started), slowness-time.Second, "nothing made the create slow")
+
+	time.AfterFunc(slowness, suite.holdLock(fmt.Sprintf("COMMENT ON DATABASE %s IS 'locked'", suite.databaseName(tempDb.ConnPool))))
+	started = time.Now()
+	suite.Require().NoError(tempDb.Close(context.Background()))
+	suite.GreaterOrEqual(time.Since(started), slowness-time.Second, "nothing made the drop slow")
+	suite.Empty(suite.tempDatabases())
+}
+
+func (suite *onInstanceTempDbFactorySuite) TestCreateAndDrop_LimitsAreTheCallers() {
+	factory := suite.mustBuildFactory(WithCreateTimeout(time.Millisecond*300), WithDropTimeout(time.Millisecond*300))
+	defer func() { suite.Require().NoError(factory.Close()) }()
+
+	release := suite.holdLock("COMMENT ON DATABASE template0 IS 'locked'")
+	_, err := factory.Create(context.Background())
+	release()
+	suite.ErrorContains(err, "statement timeout")
+	suite.Empty(suite.tempDatabases())
+
+	patient := suite.mustBuildFactory(WithDropTimeout(time.Millisecond * 300))
+	defer func() { suite.Require().NoError(patient.Close()) }()
+	tempDb, err := patient.Create(context.Background())
+	suite.Require().NoError(err)
+	name := suite.databaseName(tempDb.ConnPool)
+	release = suite.holdLock(fmt.Sprintf("COMMENT ON DATABASE %s IS 'locked'", name))
+	err = tempDb.Close(context.Background())
+	release()
+	suite.ErrorContains(err, "statement timeout")
+	suite.ErrorContains(err, name, "the database that stays is named")
+	suite.Equal([]string{name}, suite.tempDatabases())
+
+	suite.NoError(tempDb.Close(context.Background()), "a drop that failed can be repeated")
+	suite.Empty(suite.tempDatabases())
+}
+
+// The next user of a pooled connection would run its first statement, the one that sets its own timeout, under
+// the timeout of the user before.
+func (suite *onInstanceTempDbFactorySuite) TestCreateAndDrop_LeaveNoTimeoutOnAConnection() {
+	factory := suite.mustBuildFactory()
+	defer func() { suite.Require().NoError(factory.Close()) }()
+	rootDb := factory.(*onInstanceFactory).rootDb
+	rootDb.SetMaxOpenConns(1)
+
+	assertNoTimeout := func(pool *sql.DB) {
+		var timeout string
+		suite.Require().NoError(pool.QueryRow("SHOW statement_timeout").Scan(&timeout))
+		suite.Equal("0", timeout)
+	}
+	assertNoTimeout(rootDb)
+	tempDb, err := factory.Create(context.Background())
+	suite.Require().NoError(err)
+	tempDb.ConnPool.SetMaxOpenConns(1)
+	assertNoTimeout(rootDb)
+	assertNoTimeout(tempDb.ConnPool)
+	suite.Require().NoError(tempDb.Close(context.Background()))
+	assertNoTimeout(rootDb)
+}
+
+func (suite *onInstanceTempDbFactorySuite) databaseName(pool *sql.DB) string {
+	var name string
+	suite.Require().NoError(pool.QueryRow("SELECT current_database()").Scan(&name))
+	return name
+}
+
+func (suite *onInstanceTempDbFactorySuite) tempDatabases() []string {
+	pool, err := suite.getConnPoolForDb("postgres")
+	suite.Require().NoError(err)
+	defer pool.Close()
+	rows, err := pool.Query("SELECT datname FROM pg_catalog.pg_database WHERE starts_with(datname, $1)", DefaultOnInstanceDbPrefix)
+	suite.Require().NoError(err)
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		suite.Require().NoError(rows.Scan(&name))
+		names = append(names, name)
+	}
+	suite.Require().NoError(rows.Err())
+	return names
+}
+
 func TestOnInstanceFactorySuite(t *testing.T) {
 	suite.Run(t, new(onInstanceTempDbFactorySuite))
 }

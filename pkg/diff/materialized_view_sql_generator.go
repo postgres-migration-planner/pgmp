@@ -145,22 +145,22 @@ func (mvsg *materializedViewSQLGenerator) Add(mv schema.MaterializedView) (parti
 		deps = append(deps, mustRun(addVertexId).after(buildFunctionVertexId(f, diffTypeAddAlter)))
 	}
 
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         materializedViewSb.String(),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}
+	})}
 	if mv.IsPopulated {
 		// The view holds data in the target schema, and the CREATE above deliberately left it
 		// empty. Populate it in the same plan so it comes back in the state it had. REFRESH runs
 		// before ownership moves to mv.Owner: the plan's applying role owns the new view at this
 		// point, so it can read the relations the query reads. Not CONCURRENTLY: PostgreSQL refuses
 		// that for a materialized view that is not already populated.
-		stmts = append(stmts, Statement{
+		stmts = append(stmts, keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("REFRESH MATERIALIZED VIEW %s", mv.GetFQEscapedName()),
 			Timeout:     statementTimeoutMaterializedViewRefresh,
 			LockTimeout: lockTimeoutDefault,
-		})
+		}))
 	}
 	privilegeStmts, err := mvsg.startingPrivileges.statementsToReach(mv.Privileges, newPrivilegeSQLVertexGenerator(mv.SchemaQualifiedName),
 		createdObject{objectType: "TABLES", schemaName: mv.SchemaName, owner: mv.Owner})
@@ -201,11 +201,11 @@ func (mvsg *materializedViewSQLGenerator) Delete(mv schema.MaterializedView) (pa
 		vertices: []sqlVertex{{
 			id:       deleteVertexId,
 			priority: sqlPriorityLater,
-			statements: []Statement{{
+			statements: []Statement{keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("DROP MATERIALIZED VIEW %s", mv.GetFQEscapedName()),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			}},
+			})},
 		}},
 		dependencies: deps,
 	}, nil

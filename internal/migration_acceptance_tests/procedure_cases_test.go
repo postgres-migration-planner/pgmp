@@ -100,7 +100,8 @@ var procedureAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop procedure and its dependencies",
+		name:        "Drop procedure and its dependencies",
+		keptOptions: []string{"drop", "drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE user_id_seq;
@@ -124,13 +125,13 @@ var procedureAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeHasUntrackableDependencies,
 		},
 	},
 	{
 		// This reveals Postgres does not actually track dependencies of procedures outside of creation time.
-		name: "Drop a procedure's dependencies but not the procedure",
+		name:        "Drop a procedure's dependencies but not the procedure",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE users ();
@@ -151,9 +152,6 @@ var procedureAcceptanceTestCases = []acceptanceTestCase{
             -- Drop the table the procedure depends on. This allows us to actually create a database with this schema.
             DROP TABLE users;
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 		planOpts: []diff.PlanOpt{
 			// Skip plan validation because the acceptance test attempts to regenerate the plan after migrating and

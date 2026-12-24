@@ -370,7 +370,8 @@ var foreignKeyConstraintCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Add and drop FK (conflicting schemas)",
+		name:        "Add and drop FK (conflicting schemas)",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -403,10 +404,6 @@ var foreignKeyConstraintCases = []acceptanceTestCase{
                     NOT DEFERRABLE
             );
       `,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -470,9 +467,6 @@ var foreignKeyConstraintCases = []acceptanceTestCase{
             ALTER TABLE "foobar fk" ADD CONSTRAINT some_fk
                 FOREIGN KEY (fk_foo, fk_id) REFERENCES "foobar partitioned"(foo, id);
       `,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{

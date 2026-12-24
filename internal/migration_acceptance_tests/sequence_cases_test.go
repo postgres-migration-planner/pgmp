@@ -58,7 +58,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop sequence",
+		name:        "Drop sequence",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -71,12 +72,12 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeHasUntrackableDependencies,
 		},
 	},
 	{
-		name: "Drop sequence via deleting column",
+		name:        "Drop sequence via deleting column",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -89,9 +90,6 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
             CREATE TABLE foobar(
             );
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -117,12 +115,10 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
             CREATE TABLE foobar_2 PARTITION OF foobar FOR VALUES IN (2);
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "Drop sequence via changing column type",
+		name:        "Drop sequence via changing column type",
+		keptOptions: []string{`change-type: "some id"::text`, "drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -139,7 +135,6 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
 		},
 	},
@@ -169,21 +164,18 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
 		},
 	},
 	{
-		name: "Drop sequence via table drop",
+		name:        "Drop sequence via table drop",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
                 id SERIAL
             )
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -199,12 +191,10 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
             CREATE TABLE foobar_2 PARTITION OF foobar FOR VALUES IN (2);
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "And and Drop sequences (conflicting schemas)",
+		name:        "And and Drop sequences (conflicting schemas)",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -228,12 +218,12 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeHasUntrackableDependencies,
 		},
 	},
 	{
-		name: "Alter data type",
+		name:        "Alter data type",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -256,7 +246,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter increment",
+		name:        "Alter increment",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -279,7 +270,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter min value",
+		name:        "Alter min value",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -302,7 +294,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter from no min value and change type",
+		name:        "Alter from no min value and change type",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -325,7 +318,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter to no min value and change type",
+		name:        "Alter to no min value and change type",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -348,7 +342,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter max value",
+		name:        "Alter max value",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -371,7 +366,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter from no max value and change type",
+		name:        "Alter from no max value and change type",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -394,7 +390,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter to no max value and change type",
+		name:        "Alter to no max value and change type",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -417,7 +414,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter start with",
+		name:        "Alter start with",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -463,7 +461,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter cycle",
+		name:        "Alter cycle",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -515,7 +514,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter ownership (from table to none)",
+		name:        "Alter ownership (from table to none)",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -539,9 +539,6 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
                         START WITH 10 CACHE 5 CYCLE
                         OWNED BY NONE;
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -579,7 +576,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter ownership (from table to table; original column dropped)",
+		name:        "Alter ownership (from table to table; original column dropped)",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -609,13 +607,11 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
             );
             ALTER SEQUENCE "foobar sequence" OWNED BY "some other foobar"."some id";
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
-		name: "Alter ownership (from table to table; original table dropped)",
+		name:        "Alter ownership (from table to table; original table dropped)",
+		keptOptions: []string{"drop-and-create"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -643,9 +639,6 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
             );
             ALTER SEQUENCE "foobar sequence" OWNED BY "some other foobar"."some id";
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -690,12 +683,10 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
             ALTER SEQUENCE "foobar sequence" OWNED BY some_other_foobar."some id";
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
-		name: "Alter ownership (from table to table) and sequence properties (new type is not compatible with old table)",
+		name:        "Alter ownership (from table to table) and sequence properties (new type is not compatible with old table)",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"
@@ -729,7 +720,8 @@ var sequenceAcceptanceTests = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter ownership (from table to table) and sequence properties (old type is not compatible with new table)",
+		name:        "Alter ownership (from table to table) and sequence properties (old type is not compatible with new table)",
+		keptOptions: []string{"keep-next-value"},
 		oldSchemaDDL: []string{
 			`
             CREATE SEQUENCE "foobar sequence"

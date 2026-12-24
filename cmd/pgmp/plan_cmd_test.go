@@ -13,11 +13,17 @@ import (
 // the printed plan, one past the last appends, and 0 or anything further is refused with the allowed range.
 func TestInsertStatementPositionCountsFromOne(t *testing.T) {
 	existing := func() diff.Plan {
-		return diff.Plan{Statements: []diff.Statement{{DDL: "A"}, {DDL: "B"}}}
+		return diff.Plan{Statements: []diff.Statement{
+			{DDL: "A", StoredData: diff.KeepsStoredData{}},
+			{DDL: "B", StoredData: diff.KeepsStoredData{}},
+		}}
 	}
 	ddls := func(plan diff.Plan) []string {
 		var out []string
 		for _, stmt := range plan.Statements {
+			if stop := stmt.Stop(); stop != nil {
+				stmt = stop.Options[0].Statements[0]
+			}
 			out = append(out, stmt.DDL)
 		}
 		return out
@@ -42,7 +48,7 @@ func TestInsertStatementPositionCountsFromOne(t *testing.T) {
 		}
 		require.NoError(t, err, "position %d", tc.position)
 		require.Equal(t, tc.expectedDDL, ddls(plan), "position %d", tc.position)
-		require.Equal(t, "X", plan.Statements[tc.position-1].DDL)
+		require.NotNil(t, plan.Statements[tc.position-1].Stop(), "position %d", tc.position)
 	}
 }
 

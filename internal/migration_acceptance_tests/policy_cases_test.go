@@ -215,7 +215,8 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop policy and table",
+		name:        "Drop policy and table",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
                 CREATE TABLE foobar();
@@ -225,9 +226,6 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
                     TO PUBLIC
                     USING (true);
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -259,7 +257,8 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop policy and columns",
+		name:        "Drop policy and columns",
+		keptOptions: []string{"drop", "drop"},
 		oldSchemaDDL: []string{
 			`
                 CREATE TABLE foobar(
@@ -279,7 +278,6 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 			`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeAuthzUpdate,
 		},
 	},
@@ -503,7 +501,8 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Alter policy that references deleted columns and new columns (non-public schema)",
+		name:        "Alter policy that references deleted columns and new columns (non-public schema)",
+		keptOptions: []string{"drop-and-create"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -536,18 +535,17 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAuthzUpdate,
-			diff.MigrationHazardTypeDeletesData,
 		},
 		// The policy is altered in place, after the column it starts reading is added and before the
 		// column it stops reading is dropped.
 		expectedPlanDDL: []string{
+			"ALTER TABLE \"schema_1\".\"foobar\" ADD COLUMN \"new_val\" text COLLATE \"pg_catalog\".\"default\"",
+			"ALTER POLICY \"foobar_policy\" ON \"schema_1\".\"foobar\"\n\tUSING (((new_val = 'value'::text) AND (category = 'category'::text)))\n\tWITH CHECK ((new_val = 'value'::text))",
+			"ALTER TABLE \"schema_1\".\"foobar\" DROP COLUMN \"val\"",
 			"ALTER TABLE \"schema_1\".\"foobar\" ADD CONSTRAINT \"pgmp_tmpnn_EBESExQVRheYGRobHB0eHw\" CHECK(\"category\" IS NOT NULL) NOT VALID",
 			"ALTER TABLE \"schema_1\".\"foobar\" VALIDATE CONSTRAINT \"pgmp_tmpnn_EBESExQVRheYGRobHB0eHw\"",
 			"ALTER TABLE \"schema_1\".\"foobar\" ALTER COLUMN \"category\" SET NOT NULL",
-			"ALTER TABLE \"schema_1\".\"foobar\" ADD COLUMN \"new_val\" text COLLATE \"pg_catalog\".\"default\"",
 			"ALTER TABLE \"schema_1\".\"foobar\" DROP CONSTRAINT \"pgmp_tmpnn_EBESExQVRheYGRobHB0eHw\"",
-			"ALTER POLICY \"foobar_policy\" ON \"schema_1\".\"foobar\"\n\tUSING (((new_val = 'value'::text) AND (category = 'category'::text)))\n\tWITH CHECK ((new_val = 'value'::text))",
-			"ALTER TABLE \"schema_1\".\"foobar\" DROP COLUMN \"val\"",
 		},
 	},
 	{
@@ -589,7 +587,8 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Re-create policy that references deleted columns and new columns (non-public schema)",
+		name:        "Re-create policy that references deleted columns and new columns (non-public schema)",
+		keptOptions: []string{"drop-and-create"},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;
@@ -622,7 +621,6 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAuthzUpdate,
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -651,9 +649,6 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
                     TO PUBLIC
                     WITH CHECK (category = 'category' AND some_new_column = 'value');
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{
@@ -1010,7 +1005,8 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
 	},
 	{
-		name: "Alter policy to stop reading a table the plan drops",
+		name:        "Alter policy to stop reading a table the plan drops",
+		keptOptions: []string{"drop-and-create", "rename"},
 		oldSchemaDDL: []string{
 			`
                 CREATE TABLE foobar(id INT, grant_id INT);
@@ -1044,11 +1040,13 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 		// explicit dependency keeps the ALTER POLICY ahead of the drop of foobar_grant.
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAuthzUpdate,
-			diff.MigrationHazardTypeDeletesData,
+			// The rename of the column.
+			diff.MigrationHazardTypeHasUntrackableDependencies,
 		},
 	},
 	{
-		name: "Alter policy to stop reading a dropped table whose own policy reads the altered table",
+		name:        "Alter policy to stop reading a dropped table whose own policy reads the altered table",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
                 CREATE TABLE foobar(id INT, grant_id INT);
@@ -1085,7 +1083,6 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 		// put it before foobar's alter too, a cycle with the first requirement.
 		expectedHazardTypes: []diff.MigrationHazardType{
 			diff.MigrationHazardTypeAuthzUpdate,
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{

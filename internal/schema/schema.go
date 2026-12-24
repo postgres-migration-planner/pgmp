@@ -127,6 +127,7 @@ func (s Schema) Normalize() Schema {
 		d.Constraints = sortSchemaObjectsByName(d.Constraints)
 		d.DependsOnFunctions = sortSchemaObjectsByName(d.DependsOnFunctions)
 		d.DependsOnDomains = sortSchemaObjectsByName(d.DependsOnDomains)
+		d.DependsOnSequences = sortSchemaObjectsByName(d.DependsOnSequences)
 		d.Privileges = sortSchemaObjectsByName(d.Privileges)
 		normDomains = append(normDomains, d)
 	}
@@ -494,6 +495,8 @@ type Domain struct {
 	IsNotNull bool
 	// Default is the SQL string of the domain's default value. Empty means no default.
 	Default string
+	// DefaultDrawsNothing is what it is for a Column.
+	DefaultDrawsNothing bool
 	// Collation is only set if the domain's collation differs from its base type's collation.
 	Collation   SchemaQualifiedName
 	Constraints []DomainConstraint
@@ -506,6 +509,9 @@ type Domain struct {
 	// (as a `::regtype` constant). The domain must be created after them and dropped before
 	// them.
 	DependsOnDomains []SchemaQualifiedName
+	// DependsOnSequences is the list of sequences the domain's default and its CHECK expressions name.
+	// The domain must be created after them and dropped before them.
+	DependsOnSequences []SchemaQualifiedName
 	// Description is the comment attached to the domain (pg_description). Empty means no comment.
 	Description string
 	// Privileges are the type's ACL rows (pg_type.typacl), including PUBLIC's class-default
@@ -611,9 +617,18 @@ func (p ColumnPrivilege) GetName() string {
 type ColumnIdentityType string
 
 const (
-	ColumnIdentityTypeAlways    = "a"
-	ColumnIdentityTypeByDefault = "d"
+	ColumnIdentityTypeAlways    ColumnIdentityType = "a"
+	ColumnIdentityTypeByDefault ColumnIdentityType = "d"
 )
+
+func parseColumnIdentityType(attidentity string) (ColumnIdentityType, error) {
+	switch identityType := ColumnIdentityType(attidentity); identityType {
+	case ColumnIdentityTypeAlways, ColumnIdentityTypeByDefault:
+		return identityType, nil
+	default:
+		return "", fmt.Errorf("unknown identity type %q", attidentity)
+	}
+}
 
 type (
 	ColumnIdentity struct {
@@ -666,6 +681,9 @@ type (
 		// column's generation expression, calls. PostgreSQL refuses to drop such a function while
 		// the default or the generated column exists.
 		DefaultDependsOnFunctions []SchemaQualifiedName
+		// DefaultDrawsNothing is whether the column has a default and every function that it calls is known to
+		// draw from no sequence. False beside a default means that nothing says so.
+		DefaultDrawsNothing bool
 	}
 )
 
@@ -704,6 +722,16 @@ func (i GetIndexDefStatement) ToCreateIndexConcurrently() (string, error) {
 		return "", fmt.Errorf("%s follows an unexpected structure", i)
 	}
 	return idxToConcurrentlyRegex.ReplaceAllString(string(i), "${0}CONCURRENTLY "), nil
+}
+
+// deferralRegex matches the deferral at the end of the output of pg_get_constraintdef for a primary key or a
+// unique constraint. PostgreSQL prints nothing after it, and a column name with these words is inside parentheses.
+var deferralRegex = regexp.MustCompile("(?: DEFERRABLE(?: INITIALLY DEFERRED)?)?$")
+
+// Deferral is what the constraint says about being checked later than its statement, with a space before it.
+// It is empty for a constraint that cannot be deferred.
+func (c IndexConstraint) Deferral() string {
+	return deferralRegex.FindString(c.ConstraintDef)
 }
 
 type (
@@ -1841,6 +1869,10 @@ func (s *schemaFetcher) fetchDomains(ctx context.Context, privilegesByName map[s
 	if err != nil {
 		return nil, fmt.Errorf("GetDomains: %w", err)
 	}
+	defaultsThatDrawNothing, err := s.fetchDefaultsThatDrawNothing(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fetchDefaultsThatDrawNothing(): %w", err)
+	}
 
 	var domains []Domain
 	for _, rawDomain := range rawDomains {
@@ -1861,6 +1893,10 @@ func (s *schemaFetcher) fetchDomains(ctx context.Context, privilegesByName map[s
 		if err != nil {
 			return nil, fmt.Errorf("fetchDependsOnDomains(%s): %w", rawDomain.Oid, err)
 		}
+		dependsOnSequences, err := s.fetchDependsOnSequences(ctx, "pg_type", rawDomain.Oid)
+		if err != nil {
+			return nil, fmt.Errorf("fetchDependsOnSequences(%s): %w", rawDomain.Oid, err)
+		}
 
 		var constraints []DomainConstraint
 		for _, rawConstraint := range rawConstraints {
@@ -1878,6 +1914,11 @@ func (s *schemaFetcher) fetchDomains(ctx context.Context, privilegesByName map[s
 				return nil, fmt.Errorf("fetchDependsOnDomains(%s): %w", rawConstraint.Oid, err)
 			}
 			dependsOnDomains = append(dependsOnDomains, constraintDomainDeps...)
+			constraintSequenceDeps, err := s.fetchDependsOnSequences(ctx, "pg_constraint", rawConstraint.Oid)
+			if err != nil {
+				return nil, fmt.Errorf("fetchDependsOnSequences(%s): %w", rawConstraint.Oid, err)
+			}
+			dependsOnSequences = append(dependsOnSequences, constraintSequenceDeps...)
 		}
 
 		collation := SchemaQualifiedName{}
@@ -1893,15 +1934,17 @@ func (s *schemaFetcher) fetchDomains(ctx context.Context, privilegesByName map[s
 				SchemaName:  rawDomain.DomainSchemaName,
 				EscapedName: EscapeIdentifier(rawDomain.DomainName),
 			},
-			Owner:              rawDomain.OwnerName,
-			BaseType:           rawDomain.BaseType,
-			IsNotNull:          rawDomain.IsNotNull,
-			Default:            keepNestedChains(rawDomain.DefaultValue),
-			Collation:          collation,
-			Constraints:        constraints,
-			DependsOnFunctions: dedupeSchemaQualifiedNames(dependsOnFunctions),
-			DependsOnDomains:   dedupeSchemaQualifiedNames(dependsOnDomains),
-			Description:        rawDomain.Description,
+			Owner:               rawDomain.OwnerName,
+			BaseType:            rawDomain.BaseType,
+			IsNotNull:           rawDomain.IsNotNull,
+			Default:             keepNestedChains(rawDomain.DefaultValue),
+			DefaultDrawsNothing: defaultsThatDrawNothing[defaultHolder{oid: fmt.Sprint(rawDomain.Oid)}],
+			Collation:           collation,
+			Constraints:         constraints,
+			DependsOnFunctions:  dedupeSchemaQualifiedNames(dependsOnFunctions),
+			DependsOnDomains:    dedupeSchemaQualifiedNames(dependsOnDomains),
+			DependsOnSequences:  dedupeSchemaQualifiedNames(dependsOnSequences),
+			Description:         rawDomain.Description,
 			Privileges: privilegesByName[buildNameFromUnescaped(
 				rawDomain.DomainName, rawDomain.DomainSchemaName).GetFQEscapedName()],
 		})
@@ -1933,6 +1976,22 @@ func (s *schemaFetcher) fetchDependsOnDomains(ctx context.Context, systemCatalog
 			SchemaName:  row.DomainSchemaName,
 			EscapedName: EscapeIdentifier(row.DomainName),
 		})
+	}
+	return names, nil
+}
+
+func (s *schemaFetcher) fetchDependsOnSequences(ctx context.Context, systemCatalog string, oid any) ([]SchemaQualifiedName, error) {
+	rows, err := s.q.GetDependsOnSequences(ctx, queries.GetDependsOnSequencesParams{
+		SystemCatalog: systemCatalog,
+		ObjectID:      oid,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var names []SchemaQualifiedName
+	for _, row := range rows {
+		names = append(names, buildNameFromUnescaped(row.SequenceName, row.SequenceSchemaName))
 	}
 	return names, nil
 }
@@ -2014,12 +2073,17 @@ func (s *schemaFetcher) fetchTables(ctx context.Context) ([]Table, error) {
 		columnPrivilegesByTable[p.table.GetFQEscapedName()] = append(columnPrivilegesByTable[p.table.GetFQEscapedName()], p.privilege)
 	}
 
+	defaultsThatDrawNothing, err := s.fetchDefaultsThatDrawNothing(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fetchDefaultsThatDrawNothing(): %w", err)
+	}
+
 	goroutineRunner := s.goroutineRunnerFactory()
 	var tableFutures []concurrent.Future[Table]
 	for _, _rawTable := range rawTables {
 		rawTable := _rawTable // Capture loop variables for go routine
 		tableFuture, err := concurrent.SubmitFuture(ctx, goroutineRunner, func() (Table, error) {
-			return s.buildTable(ctx, rawTable, checkConsByTable, policiesByTable, privilegesByTable, columnPrivilegesByTable)
+			return s.buildTable(ctx, rawTable, checkConsByTable, policiesByTable, privilegesByTable, columnPrivilegesByTable, defaultsThatDrawNothing)
 		})
 		if err != nil {
 			return nil, fmt.Errorf("starting table future: %w", err)
@@ -2042,6 +2106,21 @@ func (s *schemaFetcher) fetchTables(ctx context.Context) ([]Table, error) {
 	return tables, nil
 }
 
+// defaultHolder is a column of a table, or a domain, which has an empty column name.
+type defaultHolder struct{ oid, columnName string }
+
+func (s *schemaFetcher) fetchDefaultsThatDrawNothing(ctx context.Context) (map[defaultHolder]bool, error) {
+	rows, err := s.q.GetDefaultsThatDrawNothing(ctx)
+	if err != nil {
+		return nil, err
+	}
+	holders := make(map[defaultHolder]bool)
+	for _, row := range rows {
+		holders[defaultHolder{fmt.Sprint(row.ObjectOid), row.ColumnName}] = true
+	}
+	return holders, nil
+}
+
 func (s *schemaFetcher) buildTable(
 	ctx context.Context,
 	table queries.GetTablesRow,
@@ -2049,6 +2128,7 @@ func (s *schemaFetcher) buildTable(
 	policiesByTable map[string][]Policy,
 	privilegesByTable map[string][]TablePrivilege,
 	columnPrivilegesByTable map[string][]ColumnPrivilege,
+	defaultsThatDrawNothing map[defaultHolder]bool,
 ) (Table, error) {
 	rawColumns, err := s.q.GetColumnsForTable(ctx, table.Oid)
 	if err != nil {
@@ -2084,8 +2164,12 @@ func (s *schemaFetcher) buildTable(
 		var identity *ColumnIdentity
 		if len(column.IdentityType) > 0 && table.ParentTableName == "" {
 			// Exclude identity columns from table partitions because they are owned by the parent.
+			identityType, err := parseColumnIdentityType(column.IdentityType)
+			if err != nil {
+				return Table{}, fmt.Errorf("reading the identity of column %q: %w", column.ColumnName, err)
+			}
 			identity = &ColumnIdentity{
-				Type:       ColumnIdentityType(column.IdentityType),
+				Type:       identityType,
 				StartValue: column.StartValue.Int64,
 				Increment:  column.IncrementValue.Int64,
 				MaxValue:   column.MaxValue.Int64,
@@ -2116,6 +2200,7 @@ func (s *schemaFetcher) buildTable(
 
 			GenerationDependsOnColumns: generationDependsOnColumns,
 			DefaultDependsOnFunctions:  defaultDependsOnFunctions,
+			DefaultDrawsNothing:        defaultsThatDrawNothing[defaultHolder{fmt.Sprint(table.Oid), column.ColumnName}],
 		})
 	}
 

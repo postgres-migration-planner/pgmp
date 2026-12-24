@@ -390,11 +390,11 @@ func (r functionDependentsRebind) partialGraph() (partialSQLGraph, error) {
 	}
 
 	for _, c := range r.columns {
-		releaseStmts = append(releaseStmts, Statement{
+		releaseStmts = append(releaseStmts, keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("%s ALTER COLUMN %s DROP DEFAULT", alterTablePrefix(tableName), schema.EscapeIdentifier(c.Name)),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		})
+		}))
 		for _, f := range c.DefaultDependsOnFunctions {
 			deps = append(deps, mustRun(releaseId).before(buildFunctionVertexId(f, diffTypeDelete)))
 		}
@@ -403,11 +403,11 @@ func (r functionDependentsRebind) partialGraph() (partialSQLGraph, error) {
 		if !ok || newColumn.Default == "" {
 			continue
 		}
-		restoreStmts = append(restoreStmts, Statement{
+		restoreStmts = append(restoreStmts, keepsStoredData(Statement{
 			DDL:         fmt.Sprintf("%s ALTER COLUMN %s SET DEFAULT %s", alterTablePrefix(tableName), schema.EscapeIdentifier(newColumn.Name), newColumn.Default),
 			Timeout:     statementTimeoutDefault,
 			LockTimeout: lockTimeoutDefault,
-		})
+		}))
 		for _, f := range newColumn.DefaultDependsOnFunctions {
 			deps = append(deps, mustRun(restoreId).after(buildFunctionVertexId(f, diffTypeAddAlter)))
 		}

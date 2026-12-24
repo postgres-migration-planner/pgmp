@@ -42,19 +42,21 @@ PostgreSQL allows.
 
 ### Data and results
 
-#### `DELETES_DATA`
+#### `NEEDS_DECISION`
 
-Data is lost: dropping a table, a column or a sequence, including a table
-dropped because it becomes a view.
+The step can lose or distort data, or has more than one meaning. The plan holds a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)
+with the options, and `apply` does not run it. This type cannot be allowed.
 
 #### `CORRECTNESS`
 
 What the statement does depends on your rows or on what else uses the database,
 and the plan cannot check that:
 
-- the drop of a unique index or constraint before the values of its columns
-  change: until the new one is built, duplicate rows are accepted and
-  `ON CONFLICT` on those columns fails;
+- the drop of a unique index or constraint that has to go before its replacement
+  is built, such as a primary key or an index that new values can break: until
+  the new one is built, duplicate rows are accepted and `ON CONFLICT` on those
+  columns fails;
 - a type change under a unique index that the new values might not satisfy: the
   statement then fails and changes nothing (for both, see
   [Online migration techniques](online-migration-techniques-and-statement-timeouts.md#techniques));
@@ -104,16 +106,18 @@ Access changes:
 
 #### `UPGRADING_EXTENSION_VERSION`
 
-An extension is upgraded to a newer version.
+An extension is upgraded to a newer version. The statement is an option of a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md).
 
 #### `IS_USER_GENERATED`
 
-The statement was inserted with `--insert-statement`.
+The statement was inserted with `--insert-statement`. It is the option of a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md).
 
 ## Allowing hazards
 
 ```
-pgmp apply … --allow-hazards INDEX_BUILD,DELETES_DATA
+pgmp apply … --allow-hazards INDEX_BUILD,AUTHZ_UPDATE
 ```
 
 The list is case-insensitive and its order does not matter. Without a hazard

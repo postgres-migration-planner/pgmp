@@ -72,7 +72,10 @@ func (csg *columnSQLVertexGenerator) setExpressionStatements(column schema.Colum
 			Message: "This will completely lock the table while every row is re-written with the new value " +
 				"and the column's indexes are rebuilt. The duration scales with the size of your data.",
 		}}
-		return []Statement{stmt, csg.analyzeStatement(column)}, nil
+		return []Statement{
+			stopFor(changedExpression{table: csg.tableName, column: column, set: stmt}),
+			csg.analyzeStatement(column),
+		}, nil
 	}
 	if !column.IsNullable {
 		stmt.Hazards = []MigrationHazard{{
@@ -81,5 +84,5 @@ func (csg *columnSQLVertexGenerator) setExpressionStatements(column schema.Colum
 				"expression is not null. The duration scales with the size of your data.",
 		}}
 	}
-	return []Statement{stmt}, nil
+	return []Statement{keepsStoredData(stmt)}, nil
 }

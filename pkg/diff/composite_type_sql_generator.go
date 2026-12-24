@@ -41,11 +41,11 @@ func newCompositeTypeSQLVertexGenerator(oldSchema, newSchema schema.Schema, recr
 func (c *compositeTypeSQLVertexGenerator) Add(ct schema.CompositeType) (partialSQLGraph, error) {
 	addVertexId := buildCompositeTypeVertexId(ct.SchemaQualifiedName, diffTypeAddAlter)
 
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         buildCreateCompositeTypeDDL(ct),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}
+	})}
 	stmts = append(stmts, commentDDLForAdd(commentTargetType(ct.SchemaQualifiedName), ct.Description)...)
 	for _, attr := range ct.Attributes {
 		stmts = append(stmts, commentDDLForAdd(commentTargetColumn(ct.SchemaQualifiedName, attr.Name), attr.Description)...)
@@ -91,11 +91,11 @@ func (c *compositeTypeSQLVertexGenerator) Delete(ct schema.CompositeType) (parti
 		vertices: []sqlVertex{{
 			id:       deleteVertexId,
 			priority: sqlPriorityDropsLast,
-			statements: []Statement{{
+			statements: []Statement{keepsStoredData(Statement{
 				DDL:         fmt.Sprintf("DROP TYPE %s", ct.GetFQEscapedName()),
 				Timeout:     statementTimeoutDefault,
 				LockTimeout: lockTimeoutDefault,
-			}},
+			})},
 		}},
 		dependencies: deps,
 	}, nil
@@ -109,6 +109,8 @@ func (c *compositeTypeSQLVertexGenerator) Alter(d compositeTypeDiff) (partialSQL
 	oldCopy.Description = d.new.Description
 	oldCopy.Privileges = d.new.Privileges
 	oldCopy.Attributes = withAttributeDescriptionsOf(d.old.Attributes, d.new.Attributes)
+	// Which tables use the type is a fact about the tables, and they have statements of their own.
+	oldCopy.IsUsedByTable = d.new.IsUsedByTable
 	if cmp.Equal(oldCopy, d.new) {
 		stmts := commentDDLForAlter(commentTargetType(d.new.SchemaQualifiedName), d.old.Description, d.new.Description)
 		// The attribute lists are equal apart from their comments here, so the

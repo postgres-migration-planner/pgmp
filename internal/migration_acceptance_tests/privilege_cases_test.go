@@ -124,16 +124,14 @@ var privilegeAcceptanceTestCases = []acceptanceTestCase{
 		// No hazards expected since table is brand new
 	},
 	{
-		name:  "Drop table with privileges (only DeletesData hazard)",
-		roles: []string{"app_user"},
+		name:        "Drop table with privileges (only DeletesData hazard)",
+		keptOptions: []string{"drop"},
+		roles:       []string{"app_user"},
 		oldSchemaDDL: []string{
 			`
 				CREATE TABLE foobar(id INT);
 				GRANT SELECT ON foobar TO app_user;
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 	},
 	{

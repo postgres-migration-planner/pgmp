@@ -23,7 +23,10 @@ const (
 	DefaultOnInstanceMetadataSchema = "pgmp_tmp_metadata"
 	DefaultOnInstanceMetadataTable  = "metadata"
 
-	DefaultStatementTimeout = 3 * time.Second
+	// DefaultCreateTimeout and DefaultDropTimeout bound a statement that takes well under a second on a server
+	// that is not busy, and many times that on one that is.
+	DefaultCreateTimeout = time.Minute
+	DefaultDropTimeout   = time.Minute
 )
 
 type ContextualCloser interface {
@@ -63,6 +66,7 @@ type (
 		metadataTable  string
 		logger         log.Logger
 		rootDatabase   string
+		createTimeout  time.Duration
 		dropTimeout    time.Duration
 		randReader     io.Reader
 	}
@@ -105,7 +109,15 @@ func WithRootDatabase(db string) OnInstanceFactoryOpt {
 	}
 }
 
-// WithDropTimeout sets the timeout used when dropping database
+// WithCreateTimeout sets how long creating a temporary database may take
+func WithCreateTimeout(d time.Duration) OnInstanceFactoryOpt {
+	return func(opts *onInstanceFactoryOptions) {
+		opts.createTimeout = d
+	}
+}
+
+// WithDropTimeout sets how long dropping a temporary database may take. The database stays on the server when it
+// takes longer; the error names it.
 func WithDropTimeout(d time.Duration) OnInstanceFactoryOpt {
 	return func(opts *onInstanceFactoryOptions) {
 		opts.dropTimeout = d
@@ -146,7 +158,8 @@ func NewOnInstanceFactory(ctx context.Context, createConnPoolForDb CreateConnPoo
 		dbPrefix:       DefaultOnInstanceDbPrefix,
 		metadataSchema: DefaultOnInstanceMetadataSchema,
 		metadataTable:  DefaultOnInstanceMetadataTable,
-		dropTimeout:    DefaultStatementTimeout,
+		createTimeout:  DefaultCreateTimeout,
+		dropTimeout:    DefaultDropTimeout,
 		rootDatabase:   "postgres",
 		logger:         log.SimpleLogger(),
 		randReader:     rand.Reader,
@@ -187,16 +200,13 @@ func (o *onInstanceFactory) Create(ctx context.Context) (_ *Database, _retErr er
 		return nil, fmt.Errorf("creating uuid: %w", err)
 	}
 
-	rootConn, err := openConnectionWithDefaults(ctx, o.rootDb)
-	if err != nil {
-		return nil, fmt.Errorf("openConnectionWithDefaults: %w", err)
-	}
-	defer rootConn.Close()
-
 	tempDbName := o.options.dbPrefix + strings.ReplaceAll(dbUUID.String(), "-", "_")
 	// Create the temporary database using template0, the default Postgres template with no user-defined objects.
-	if _, err = rootConn.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE template0;", tempDbName)); err != nil {
-		return nil, fmt.Errorf("creating temporary database: %w", err)
+	if err := util.WithStatementTimeout(ctx, o.rootDb, o.options.createTimeout, func(conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE template0;", tempDbName))
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("creating temporary database %s: %w", tempDbName, err)
 	}
 	defer util.DoOnErrOrPanic(&_retErr, func() {
 		// Only drop the temp database if an error occurred during creation
@@ -249,13 +259,7 @@ func (o *onInstanceFactory) Create(ctx context.Context) (_ *Database, _retErr er
 }
 
 // assertConnPoolIsOnExpectedDatabase provides validation that a user properly passed in a proper CreateConnPoolForDbFn
-func assertConnPoolIsOnExpectedDatabase(ctx context.Context, connPool *sql.DB, expectedDatabase string) (retErr error) {
-	conn, err := openConnectionWithDefaults(ctx, connPool)
-	if err != nil {
-		return fmt.Errorf("openConnectionWithDefaults: %w", err)
-	}
-	defer conn.Close()
-
+func assertConnPoolIsOnExpectedDatabase(ctx context.Context, connPool *sql.DB, expectedDatabase string) error {
 	var dbName string
 	if err := connPool.QueryRowContext(ctx, "SELECT current_database();").Scan(&dbName); err != nil {
 		return fmt.Errorf("query current database name: %w", err)
@@ -267,46 +271,21 @@ func assertConnPoolIsOnExpectedDatabase(ctx context.Context, connPool *sql.DB, e
 	return nil
 }
 
-func (o *onInstanceFactory) dropTempDatabase(ctx context.Context, dbName string) (retErr error) {
+func (o *onInstanceFactory) dropTempDatabase(ctx context.Context, dbName string) error {
 	// A temporary database exists because its creation succeeded, and it must not outlive its use
-	// for any reason, including a caller whose context was canceled. The drop is bounded by the
-	// statement timeout set below, not by the caller's cancellation.
+	// for any reason, including a caller whose context was canceled. The drop is bounded by its
+	// own timeout, not by the caller's cancellation.
 	ctx = context.WithoutCancel(ctx)
 	if !strings.HasPrefix(dbName, o.options.dbPrefix) {
 		return fmt.Errorf("drop non-temporary database: %s", dbName)
 	}
 
-	rootConn, err := openConnectionWithDefaults(ctx, o.rootDb)
-	if err != nil {
-		return fmt.Errorf("openConnectionWithDefaults: %w", err)
-	}
-	defer rootConn.Close()
-
-	if _, err := rootConn.ExecContext(ctx, fmt.Sprintf("SET SESSION statement_timeout = %d;", o.options.dropTimeout.Milliseconds())); err != nil {
-		return fmt.Errorf("setting statement timeout: %w", err)
-	}
-
-	_, err = rootConn.ExecContext(ctx, fmt.Sprintf("DROP DATABASE %s;", dbName))
-	if err != nil {
-		return fmt.Errorf("dropping temporary database: %w", err)
+	if err := util.WithStatementTimeout(ctx, o.rootDb, o.options.dropTimeout, func(conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, fmt.Sprintf("DROP DATABASE %s;", dbName))
+		return err
+	}); err != nil {
+		return fmt.Errorf("temporary database %s stays on the server, drop it by hand: %w", dbName, err)
 	}
 
 	return nil
-}
-
-// openConnectionWithDefaults uses the provided connection pool to open a connection to the database and sets safe
-// defaults, such as statement_timeout
-func openConnectionWithDefaults(ctx context.Context, connPool *sql.DB) (_ *sql.Conn, retErr error) {
-	conn, err := connPool.Conn(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("getting connection: %w", err)
-	}
-	defer util.DoOnErrOrPanic(&retErr, func() {
-		_ = conn.Close()
-	})
-
-	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET SESSION statement_timeout = %d;", DefaultStatementTimeout.Milliseconds())); err != nil {
-		return nil, fmt.Errorf("setting statement timeout: %w", err)
-	}
-	return conn, nil
 }
