@@ -1536,6 +1536,40 @@ func TestSchemaTestCases(t *testing.T) {
 	}
 }
 
+func TestNotNullConstraintNames(t *testing.T) {
+	engine, err := pgengine.StartEngine()
+	require.NoError(t, err)
+	defer engine.Close()
+	db, err := engine.CreateDatabase()
+	require.NoError(t, err)
+	pool, err := sql.Open("pgx", db.GetDSN())
+	require.NoError(t, err)
+	defer pool.Close()
+	_, err = pool.Exec(`
+		CREATE SCHEMA other;
+		CREATE DOMAIN filled AS TEXT NOT NULL;
+		CREATE TABLE t_o (c TEXT PRIMARY KEY, nullable TEXT);
+		CREATE TABLE t (id INT CONSTRAINT "The id" NOT NULL, o_c TEXT NOT NULL);
+		CREATE TABLE other.t (id INT NOT NULL);
+	`)
+	require.NoError(t, err)
+
+	fetched, err := GetSchema(context.Background(), pool, WithIncludeSchemas("public"))
+	require.NoError(t, err)
+	var expected []NotNullConstraint
+	if fetched.ServerVersionNum >= 180000 {
+		inPublic := func(name string) SchemaQualifiedName {
+			return SchemaQualifiedName{SchemaName: "public", EscapedName: EscapeIdentifier(name)}
+		}
+		expected = []NotNullConstraint{
+			{Table: inPublic("t"), Column: "id", ConstraintName: "The id"},
+			{Table: inPublic("t"), Column: "o_c", ConstraintName: "t_o_c_not_null1"},
+			{Table: inPublic("t_o"), Column: "c", ConstraintName: "t_o_c_not_null"},
+		}
+	}
+	assert.ElementsMatch(t, expected, fetched.NotNullConstraints)
+}
+
 func runTestCase(t *testing.T, engine *pgengine.Engine, testCase *testCase, getDBTX func(db *sql.DB) (queries.DBTX, io.Closer)) {
 	defer func() {
 		db, err := sql.Open("pgx", engine.GetPostgresDatabaseDSN())
@@ -1581,6 +1615,8 @@ func runTestCase(t *testing.T, engine *pgengine.Engine, testCase *testCase, getD
 		require.NoError(t, err)
 	}
 
+	// They are there from PostgreSQL 18 on only; see TestNotNullConstraintNames.
+	fetchedSchema.NotNullConstraints = nil
 	expectedSchema := fillDefaultObjectOwners(testCase.expectedSchema)
 	var serverVersionNum int
 	require.NoError(t, connPool.QueryRow("SELECT current_setting('server_version_num')::int").Scan(&serverVersionNum))

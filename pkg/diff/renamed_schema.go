@@ -40,11 +40,11 @@ func (t *renamedObjects) renamedSchema(ctx context.Context, tempDb *tempdb.Datab
 		return schema.Schema{}, err
 	}
 	indexRenames := t.indexRenames(renamed)
-	if len(indexRenames) > 0 {
-		var statements []Statement
-		for _, r := range indexRenames {
-			statements = append(statements, renameStatement("ALTER INDEX "+r.old.GetName()+" RENAME", r.new.Name))
-		}
+	statements := t.notNullConstraintRenames(renamed)
+	for _, r := range indexRenames {
+		statements = append(statements, renameStatement("ALTER INDEX "+r.old.GetName()+" RENAME", r.new.Name))
+	}
+	if len(statements) > 0 {
 		t.statements = append(t.statements, statements...)
 		if renamed, err = run(statements); err != nil {
 			return schema.Schema{}, err
@@ -100,15 +100,34 @@ type indexRename struct {
 	old, new schema.Index
 }
 
-// indexRenames returns the indexes of renamed tables and columns that the target has under another name and
-// that are otherwise the same. Building them again would leave the table without them for a while.
-func (t *renamedObjects) indexRenames(renamed schema.Schema) []indexRename {
+// renamedColumns returns the names that columns have now, with whether they or their tables were renamed.
+func (t *renamedObjects) renamedColumns() map[string]bool {
 	renamedColumns := make(map[string]bool)
 	for _, r := range t.relations {
 		for _, c := range r.columns {
 			renamedColumns[c.currentName()] = r.isRenamed() || c.original != c.current
 		}
 	}
+	return renamedColumns
+}
+
+// notNullConstraintRenames gives the NOT NULL constraints of renamed tables and columns the names of the target:
+// PostgreSQL keeps the ones that it made from the old names.
+func (t *renamedObjects) notNullConstraintRenames(renamed schema.Schema) []Statement {
+	names, renamedColumns := newNotNullConstraintNames(renamed, t.target), t.renamedColumns()
+	var statements []Statement
+	for _, c := range renamed.NotNullConstraints {
+		if renamedColumns[c.GetName()] {
+			statements = append(statements, names.renameStatements(c.Table, c.Column)...)
+		}
+	}
+	return statements
+}
+
+// indexRenames returns the indexes of renamed tables and columns that the target has under another name and
+// that are otherwise the same. Building them again would leave the table without them for a while.
+func (t *renamedObjects) indexRenames(renamed schema.Schema) []indexRename {
+	renamedColumns := t.renamedColumns()
 	oldNames, targetNames := buildSchemaObjByNameMap(renamed.Indexes), buildSchemaObjByNameMap(t.target.Indexes)
 	taken := make(map[string]bool)
 	var renames []indexRename

@@ -89,6 +89,13 @@ temporary constraint has a generated name that starts with the tool's temporary
 prefix. If a valid constraint that says the same already exists, no temporary
 one is added.
 
+From PostgreSQL 18 on a `NOT NULL` is a constraint with a name. PostgreSQL makes
+the name from the table and the column, and adds a number when the schema has
+that name already, so it can depend on the order of the statements. The plan
+gives each one the name of the target: a statement says the name where PostgreSQL
+might give another one, and a `NOT NULL` that exists under another name is
+renamed.
+
 **Enum values.** A value is added with `ALTER TYPE … ADD VALUE`, at the position
 the target declares.
 

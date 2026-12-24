@@ -2004,6 +2004,72 @@ func (q *Queries) GetMaterializedViews(ctx context.Context) ([]GetMaterializedVi
 	return items, nil
 }
 
+const getNotNullConstraints = `-- name: GetNotNullConstraints :many
+SELECT
+    con.conname::TEXT AS constraint_name,
+    table_c.relname::TEXT AS table_name,
+    table_namespace.nspname::TEXT AS table_schema_name,
+    att.attname::TEXT AS column_name
+FROM pg_catalog.pg_constraint AS con
+INNER JOIN pg_catalog.pg_class AS table_c
+    ON con.conrelid = table_c.oid AND table_c.relkind IN ('r', 'p')
+INNER JOIN pg_catalog.pg_namespace AS table_namespace
+    ON table_c.relnamespace = table_namespace.oid
+INNER JOIN pg_catalog.pg_attribute AS att
+    ON con.conrelid = att.attrelid AND con.conkey[1] = att.attnum
+WHERE
+    con.contype = 'n'
+    AND table_namespace.nspname NOT IN ('pg_catalog', 'information_schema')
+    AND table_namespace.nspname !~ '^pg_toast'
+    AND table_namespace.nspname !~ '^pg_temp'
+    -- Exclude tables owned by extensions
+    AND NOT EXISTS (
+        SELECT depend.objid
+        FROM pg_catalog.pg_depend AS depend
+        WHERE
+            depend.classid = 'pg_class'::REGCLASS
+            AND depend.objid = table_c.oid
+            AND depend.deptype = 'e'
+    )
+`
+
+type GetNotNullConstraintsRow struct {
+	ConstraintName  string
+	TableName       string
+	TableSchemaName string
+	ColumnName      string
+}
+
+// Returns the names of the NOT NULL constraints of tables. PostgreSQL has them
+// from version 18 on; before that a NOT NULL has no name and there is no row.
+func (q *Queries) GetNotNullConstraints(ctx context.Context) ([]GetNotNullConstraintsRow, error) {
+	rows, err := q.db.QueryContext(ctx, getNotNullConstraints)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetNotNullConstraintsRow
+	for rows.Next() {
+		var i GetNotNullConstraintsRow
+		if err := rows.Scan(
+			&i.ConstraintName,
+			&i.TableName,
+			&i.TableSchemaName,
+			&i.ColumnName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getPolicies = `-- name: GetPolicies :many
 WITH roles AS (
     SELECT
