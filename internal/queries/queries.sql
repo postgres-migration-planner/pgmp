@@ -704,8 +704,9 @@ WHERE
 -- so the relation waits for every type they name.
 -- Used to drive cascading drop+recreate of functions and procedures when the
 -- attribute list of a composite type changes, and to order a composite type
--- before the tables, views and routines that use it. An expression that reads an
--- attribute, `(some_value).some_attribute`, depends on the relation of the type.
+-- before the tables, views and routines that use it. An expression that reads
+-- an attribute, `(some_value).some_attribute`, depends on the relation of the
+-- type.
 WITH dependent_object AS (
     SELECT
         sqlc.arg(system_catalog)::REGCLASS AS classid,
