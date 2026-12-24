@@ -24,7 +24,7 @@ its tests check this refusal rather than any partition behaviour.
 
 **Renaming anything but a table or a column.** The tool identifies the old and
 new version of an object by name. A table or a column that could have been
-renamed is a [stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md).
+renamed, or a table that could have moved to another schema, is a [stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md).
 Any other renamed object is a drop and an add. The indexes and sequences of a
 renamed table or column that the target has under another name are renamed with
 it.

@@ -70,6 +70,11 @@ Option — one way to go on, with every statement that depends on the choice.
 
 - A table that disappears while one of the same schema with a column of the same
   name appears MUST be a stop with the options `rename` and `drop-and-create`.
+- A table that disappears while one of the same name with a column of the same name
+  appears in another schema MUST be such a stop, with the option `set-schema` in
+  place of `rename`.
+  - The rules about a rename below hold for it.
+  - `set-schema` also creates the schema where the plan is to create it.
 - A column that disappears while one appears in its table MUST be such a stop too.
   - Where the new type does not hold every value, `rename` also changes the type
     with an expression that a person writes.

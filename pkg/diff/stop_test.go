@@ -731,6 +731,111 @@ func TestATimeoutModifierReachesTheOptions(t *testing.T) {
 
 // TestARenameThatCannotBePlannedLeavesTheOthers: a view still has the name of the new table, so the table has no
 // option to be renamed and says why. The column of another table keeps both of its options.
+// A table that goes to another schema keeps its rows, and everything that belongs to it.
+func TestATableThatMovesToAnotherSchema(t *testing.T) {
+	const belongings = `
+		CREATE TABLE %[1]s.t (id SERIAL PRIMARY KEY, code INT GENERATED ALWAYS AS IDENTITY, amount NUMERIC, note TEXT);
+		CREATE INDEX t_amount ON %[1]s.t (amount);
+		COMMENT ON TABLE %[1]s.t IS 'moves';
+		CREATE TABLE child (t_id INT REFERENCES %[1]s.t (id));
+		CREATE VIEW amounts AS SELECT amount FROM %[1]s.t;
+		CREATE FUNCTION amount_of(t %[1]s.t) RETURNS NUMERIC LANGUAGE sql RETURN t.amount;
+		ALTER TABLE %[1]s.t ENABLE ROW LEVEL SECURITY;
+		CREATE POLICY positive ON %[1]s.t USING (amount > 0);
+	`
+	const rows = `INSERT INTO a.t (amount, note) VALUES (10, 'x'), (20, 'y'); INSERT INTO child VALUES (2);`
+	in := func(schemaName string) string { return fmt.Sprintf(belongings, schemaName) }
+	// The newest minor versions of PostgreSQL refuse to add a column with a default under such a function.
+	withoutRowFunction := func(ddl string) string {
+		return regexp.MustCompile(`(?m)^\s*CREATE FUNCTION amount_of.*$`).ReplaceAllString(ddl, "")
+	}
+	server := newRowsServer(t)
+
+	for _, tc := range []struct {
+		name, old, new string
+		choices        []string
+		want           string
+	}{
+		{
+			name:    "to a schema that exists",
+			old:     `CREATE SCHEMA a; CREATE SCHEMA b;` + in("a") + rows,
+			new:     `CREATE SCHEMA a; CREATE SCHEMA b;` + in("b"),
+			choices: []string{"set-schema"},
+			want:    "30",
+		},
+		{
+			name:    "to a schema that the plan creates, out of one that it drops",
+			old:     `CREATE SCHEMA a;` + in("a") + rows,
+			new:     `CREATE SCHEMA b; COMMENT ON SCHEMA b IS 'new';` + in("b"),
+			choices: []string{"set-schema"},
+			want:    "30",
+		},
+		{
+			name: "with a column that is dropped, one that is added and an index with another name",
+			old:  `CREATE SCHEMA a; CREATE SCHEMA b;` + withoutRowFunction(in("a")) + rows,
+			new: `CREATE SCHEMA a; CREATE SCHEMA b;` + strings.NewReplacer("note TEXT", "label INT, more INT DEFAULT 5", "t_amount", "t_by_amount").
+				Replace(withoutRowFunction(in("b"))),
+			choices: []string{"set-schema", "drop-and-create"},
+			want:    "30",
+		},
+		{
+			name:    "that is created again after all",
+			old:     `CREATE SCHEMA a; CREATE TABLE a.t (id INT, amount NUMERIC); INSERT INTO a.t VALUES (1, 10);`,
+			new:     `CREATE SCHEMA b; CREATE TABLE b.t (id INT, amount NUMERIC);`,
+			choices: []string{"drop-and-create"},
+			want:    "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tc.old)
+			require.NoError(t, server.migrate(t, pool, tc.new, tc.choices...))
+			assert.Equal(t, tc.want, queryText(t, pool, "SELECT coalesce(sum(amount)::text, '') FROM b.t"))
+		})
+	}
+}
+
+func TestAMoveThatIsNotOfferedSaysWhy(t *testing.T) {
+	server := newRowsServer(t)
+	for _, tc := range []struct {
+		name, old, new string
+		options        []string
+		comment        string
+	}{
+		{
+			"a view has the name", `CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE a.t (id INT); CREATE VIEW b.t AS SELECT 1 AS id;`,
+			`CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE b.t (id INT);`,
+			[]string{"drop"}, `It could have become table "b"."t"`,
+		},
+		{
+			"no column is the same", `CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE a.t (id INT);`,
+			`CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE b.t (other INT);`,
+			[]string{"drop"}, "",
+		},
+		{
+			"the name is another one too", `CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE a.t (id INT);`,
+			`CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE b.u (id INT);`,
+			[]string{"drop"}, "",
+		},
+		{
+			"a table of the same schema fits too", `CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE a.t (id INT);`,
+			`CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE b.t (id INT); CREATE TABLE a.u (id INT);`,
+			[]string{"rename", "drop-and-create"}, `table "a"."t" to table "b"."t"`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tc.old)
+			for _, stmt := range server.generate(t, pool, tc.new).Statements {
+				if stmt.Stop() != nil && stmt.Stop().Object == `table "a"."t"` {
+					assert.Equal(t, tc.options, stopstest.Options([]diff.Statement{stmt})[`table "a"."t"`])
+					assert.Contains(t, stmt.Stop().Options[0].Comment, tc.comment)
+					return
+				}
+			}
+			t.Fatal("the plan has no stop for the table")
+		})
+	}
+}
+
 func TestARenameThatCannotBePlannedLeavesTheOthers(t *testing.T) {
 	server := newRowsServer(t)
 	const target = `CREATE TABLE b (id INT); CREATE TABLE t (id INT, d INT);`

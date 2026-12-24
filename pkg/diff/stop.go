@@ -73,6 +73,7 @@ const (
 
 const (
 	optionRename          = "rename"
+	optionSetSchema       = "set-schema"
 	optionDropAndCreate   = "drop-and-create"
 	optionDrop            = "drop"
 	optionChangeType      = "change-type"
@@ -181,7 +182,9 @@ type ambiguousRename struct {
 	others []string
 	// canBeSwapped is whether another rename of the plan fits crosswise with this one.
 	canBeSwapped bool
-	rename       []Statement
+	// isMove is whether the table keeps its name and goes to another schema.
+	isMove bool
+	rename []Statement
 	// changesValues is whether the renamed column also gets a type that does not hold every value.
 	changesValues bool
 	// keepsDefault is whether the created column does not get the default of the target.
@@ -194,11 +197,18 @@ type ambiguousRename struct {
 func (a ambiguousRename) object() string { return a.from }
 
 func (a ambiguousRename) reason() string {
-	return fmt.Sprintf("it is gone from the target and %s is new there. A rename keeps the data; a drop and a create lose it", a.to)
+	keeps := "A rename"
+	if a.isMove {
+		keeps = "A move to the other schema"
+	}
+	return fmt.Sprintf("it is gone from the target and %s is new there. %s keeps the data; a drop and a create lose it", a.to, keeps)
 }
 
 func (a ambiguousRename) options() []StopOption {
 	rename := StopOption{Name: optionRename, Statements: a.rename}
+	if a.isMove {
+		rename.Name = optionSetSchema
+	}
 	var comments []string
 	if a.changesValues {
 		comments = append(comments, "The type changes as well: write the expression that gives each row its new value. The values can change.")
