@@ -19,9 +19,9 @@ type extendedStatisticsSQLVertexGenerator struct {
 	droppedRelationsByName map[string]bool
 }
 
-func newExtendedStatisticsSQLVertexGenerator(diff schemaDiff) sqlVertexGenerator[schema.ExtendedStatistics, extendedStatisticsDiff] {
+func newExtendedStatisticsSQLVertexGenerator(droppedRelationsByName map[string]bool) sqlVertexGenerator[schema.ExtendedStatistics, extendedStatisticsDiff] {
 	return legacyToNewSqlVertexGenerator[schema.ExtendedStatistics, extendedStatisticsDiff](&extendedStatisticsSQLVertexGenerator{
-		droppedRelationsByName: buildDroppedRelationsByName(diff),
+		droppedRelationsByName: droppedRelationsByName,
 	})
 }
 
