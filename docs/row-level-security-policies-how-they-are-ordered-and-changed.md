@@ -30,10 +30,15 @@ added and before the columns only the old expression reads are dropped. A
 policy that stops reading a dropped column is therefore altered, not
 re-created.
 
-## Around a function that is re-created
+## Around a function or a relation that is re-created
 
 A policy re-created around a function the plan drops and creates again is
 dropped before that function and created by the same step.
+
+A policy that reads a view, a materialized view or a table the plan drops and
+creates again, before the plan and after it, is treated the same way, whether
+or not its own definition changes: it is dropped before the relation is
+dropped and created by the same step, after the relation exists again.
 
 ## Enabling and forcing row-level security
 
@@ -46,13 +51,6 @@ A re-created policy whose old expression reads a column whose type the plan
 changes is dropped among the table's statements, before the type change
 (PostgreSQL refuses the change while the policy exists). It is created by the
 policy step afterwards.
-
-## Limits
-
-A policy that keeps reading a relation the plan drops and re-creates is not
-ordered against that relation, so such a plan fails validation at the
-relation's `DROP`. See
-[Migrations the tool refuses](migrations-the-tool-refuses-and-the-limits-of-ordering-and-re-creation.md).
 
 ## Hazards
 

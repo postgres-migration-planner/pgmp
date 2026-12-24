@@ -516,7 +516,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 	if err := refuseUnrebindableFunctionDependents(tableDiffs, domainDiffs, old.Indexes, droppedFunctions); err != nil {
 		return schemaDiff{}, false, err
 	}
-	tableDiffs, functionDependentsRebinds := detachFunctionDependents(tableDiffs, droppedFunctions)
+	tableDiffs, functionDependentsRebinds := detachFunctionDependents(tableDiffs, droppedFunctions, droppedRelationNames(tableDiffs, viewDiffs, materializedViewDiffs))
 
 	triggerDiffs, err := diffLists(old.Triggers, new.Triggers, func(old, new schema.Trigger, _, _ int) (triggerDiff, bool, error) {
 		if _, isOnNewTable := addedTablesByName[new.OwningTable.GetName()]; isOnNewTable {
@@ -848,6 +848,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 
 	var partialGraph partialSQLGraph
 
+	droppedRelations := droppedRelationNames(diff.tableDiffs, diff.viewDiff, diff.materializedViewDiffs)
 	addedFunctionNames := make(map[string]bool)
 	for _, f := range diff.functionDiffs.adds {
 		addedFunctionNames[f.GetName()] = true
@@ -859,7 +860,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		deletedTablesByName:     deletedTablesByName,
 		tablesInNewSchemaByName: tablesInNewSchemaByName,
 		tableDiffsByName:        buildDiffByNameMap[schema.Table, tableDiff](diff.tableDiffs.alters),
-		droppedRelationsByName:  buildDroppedRelationsByName(diff),
+		droppedRelationsByName:  droppedRelations,
 		startingPrivileges:      startingPrivileges,
 		serverVersionNum:        diff.old.ServerVersionNum,
 		addedFunctionNames:      addedFunctionNames,
@@ -875,7 +876,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 	}
 	partialGraph = concatPartialGraphs(partialGraph, tablePartialGraph)
 
-	tablePoliciesGenerator := newTablePoliciesSQLVertexGenerator(buildDroppedRelationsByName(diff))
+	tablePoliciesGenerator := newTablePoliciesSQLVertexGenerator(droppedRelations)
 	newTablePoliciesPartialGraph, err := tablePoliciesGenerator.AddAll(diff.tableDiffs.adds)
 	if err != nil {
 		return nil, fmt.Errorf("resolving new table policies: %w", err)
@@ -958,7 +959,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 
 	partialGraph = concatPartialGraphs(partialGraph, replicaIdentityIndexPartialGraph(diff))
 
-	extendedStatisticsPartialGraph, err := generatePartialGraph(newExtendedStatisticsSQLVertexGenerator(diff), diff.extendedStatisticsDiffs)
+	extendedStatisticsPartialGraph, err := generatePartialGraph(newExtendedStatisticsSQLVertexGenerator(droppedRelations), diff.extendedStatisticsDiffs)
 	if err != nil {
 		return nil, fmt.Errorf("resolving extended statistics diff: %w", err)
 	}
@@ -1956,17 +1957,21 @@ func policyFunctionDeleteDependencies(table schema.Table, droppedRelationsByName
 	return deps
 }
 
-// buildDroppedRelationsByName returns the names of the tables, views and materialized views the
-// plan drops, including the ones it drops to re-create.
-func buildDroppedRelationsByName(diff schemaDiff) map[string]bool {
+// droppedRelationNames returns the names of the tables, views and materialized views the plan drops,
+// including the ones it drops to re-create.
+func droppedRelationNames(
+	tableDiffs listDiff[schema.Table, tableDiff],
+	viewDiffs listDiff[schema.View, viewDiff],
+	materializedViewDiffs listDiff[schema.MaterializedView, materializedViewDiff],
+) map[string]bool {
 	dropped := make(map[string]bool)
-	for _, t := range diff.tableDiffs.deletes {
+	for _, t := range tableDiffs.deletes {
 		dropped[t.GetName()] = true
 	}
-	for _, v := range diff.viewDiff.deletes {
+	for _, v := range viewDiffs.deletes {
 		dropped[v.GetName()] = true
 	}
-	for _, mv := range diff.materializedViewDiffs.deletes {
+	for _, mv := range materializedViewDiffs.deletes {
 		dropped[mv.GetName()] = true
 	}
 	return dropped

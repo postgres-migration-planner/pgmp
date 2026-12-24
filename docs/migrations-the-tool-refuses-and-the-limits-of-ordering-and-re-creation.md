@@ -96,9 +96,6 @@ fails and no plan is returned:
 - **Changing the type of the default of a polymorphic function parameter**, for
   instance `x anyelement DEFAULT 1` to `DEFAULT 'a'::text`. The function is
   planned as `CREATE OR REPLACE`, which PostgreSQL refuses.
-- **A policy that keeps reading a relation the plan drops and re-creates.** It
-  is not ordered against that relation, so the plan fails at the relation's
-  `DROP`.
 - **A procedure whose signature or `BEGIN ATOMIC` body names such a relation**
   is not re-created around it; the plan fails at the same `DROP`.
 - **A plan that drops a procedure whose signature names a view that becomes a
