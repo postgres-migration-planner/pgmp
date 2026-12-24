@@ -635,6 +635,37 @@ RETURN 1
 		},
 	},
 	{
+		// The plan leaves the rule as it is, and the extension would get what the target's does not have.
+		name:                      `Refuse a new extension in a plan limited to its schema, under a database-wide rule that the target lacks`,
+		oldSchemaDDL:              []string{`CREATE SCHEMA app; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		newSchemaDDL:              []string{`CREATE SCHEMA app; CREATE EXTENSION btree_gist SCHEMA app;`},
+		planOpts:                  []diff.PlanOpt{diff.WithIncludeSchemas("app")},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `extension "btree_gist"`,
+	},
+	{
+		name:                      `Refuse a new extension in a plan limited to its schema, when only the target has a database-wide rule`,
+		oldSchemaDDL:              []string{`CREATE SCHEMA app;`},
+		newSchemaDDL:              []string{`CREATE SCHEMA app; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE EXTENSION btree_gist SCHEMA app;`},
+		planOpts:                  []diff.PlanOpt{diff.WithIncludeSchemas("app")},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `extension "btree_gist"`,
+	},
+	{
+		name:         `Create an extension in a plan limited to its schema, under the same database-wide rule on both sides`,
+		oldSchemaDDL: []string{`CREATE SCHEMA app; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		newSchemaDDL: []string{`CREATE SCHEMA app; ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE EXTENSION btree_gist SCHEMA app;`},
+		planOpts:     []diff.PlanOpt{diff.WithIncludeSchemas("app")},
+	},
+	{
+		name:                `Create an extension in a plan limited to its schema, beside a rule of another role`,
+		roles:               []string{"other_role"},
+		oldSchemaDDL:        []string{`CREATE SCHEMA app; ALTER DEFAULT PRIVILEGES FOR ROLE other_role REVOKE EXECUTE ON ROUTINES FROM PUBLIC;`},
+		newSchemaDDL:        []string{`CREATE SCHEMA app; CREATE EXTENSION btree_gist SCHEMA app;`},
+		planOpts:            []diff.PlanOpt{diff.WithIncludeSchemas("app")},
+		expectedDBSchemaDDL: []string{`CREATE SCHEMA app; ALTER DEFAULT PRIVILEGES FOR ROLE other_role REVOKE EXECUTE ON ROUTINES FROM PUBLIC; CREATE EXTENSION btree_gist SCHEMA app;`},
+	},
+	{
 		// ALTER DEFAULT PRIVILEGES FOR ROLE other_role only changes what other_role's CREATE
 		// leaves behind. The plan runs as postgres, so the new table does not receive the default
 		// grant and the target's explicit grant has to be planned.
