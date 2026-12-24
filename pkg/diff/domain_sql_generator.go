@@ -2,6 +2,7 @@ package diff
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/go-cmp/cmp"
@@ -10,8 +11,8 @@ import (
 
 // domainSQLVertexGenerator handles `CREATE DOMAIN`, `DROP DOMAIN` and `ALTER DOMAIN` for
 // user-defined domains. It is a sqlVertexGenerator (rather than a plain sqlGenerator) because a
-// domain sits in the middle of the dependency graph: it must be created after the functions its
-// CHECK expressions and default value call, and before every object typed with it — table columns,
+// domain sits in the middle of the dependency graph: it must be created after the functions and the
+// sequences its CHECK expressions and default value name, and before every object typed with it — table columns,
 // function/procedure signatures, and other domains.
 type domainSQLVertexGenerator struct {
 	oldSchema schema.Schema
@@ -123,6 +124,11 @@ func (d *domainSQLVertexGenerator) Alter(diff domainDiff) (partialSQLGraph, erro
 	alterVertexId := buildDomainVertexId(diff.new.SchemaQualifiedName, diffTypeAddAlter)
 	deps := d.dependsOnDepsForAddAlter(diff.new)
 	deps = append(deps, d.consumerDepsForAddAlter(diff.new)...)
+	for _, sequence := range diff.old.DependsOnSequences {
+		if !slices.Contains(diff.new.DependsOnSequences, sequence) {
+			deps = append(deps, d.runsBeforeSequenceIsDropped(alterVertexId, sequence)...)
+		}
+	}
 
 	return partialSQLGraph{
 		vertices: []sqlVertex{{
@@ -224,6 +230,7 @@ func buildAlterDomainStatements(old, new schema.Domain) ([]Statement, error) {
 	oldCopy.IsNotNull = new.IsNotNull
 	oldCopy.DependsOnFunctions = new.DependsOnFunctions
 	oldCopy.DependsOnDomains = new.DependsOnDomains
+	oldCopy.DependsOnSequences = new.DependsOnSequences
 	// The comment is resolved by an explicit COMMENT statement in Alter.
 	oldCopy.Description = new.Description
 	// The owner is resolved by an explicit OWNER TO statement in Alter.
@@ -272,11 +279,15 @@ func (d *domainSQLVertexGenerator) dependsOnDepsForAddAlter(domain schema.Domain
 	for _, base := range domain.DependsOnDomains {
 		deps = append(deps, mustRun(addVertexId).after(buildDomainVertexId(base, diffTypeAddAlter)))
 	}
+	for _, sequence := range domain.DependsOnSequences {
+		deps = append(deps, mustRun(addVertexId).after(buildSequenceVertexId(sequence, diffTypeAddAlter)))
+	}
 	return deps
 }
 
 // dependsOnDepsForDelete orders the domain's DROP before the DROP of everything it depends on:
-// the functions called by its CHECK expressions and default value, and the domain it is built on.
+// the functions and the sequences named by its CHECK expressions and default value, and the domain it
+// is built on.
 func (d *domainSQLVertexGenerator) dependsOnDepsForDelete(domain schema.Domain) []dependency {
 	deleteVertexId := buildDomainVertexId(domain.SchemaQualifiedName, diffTypeDelete)
 
@@ -286,6 +297,27 @@ func (d *domainSQLVertexGenerator) dependsOnDepsForDelete(domain schema.Domain) 
 	}
 	for _, base := range domain.DependsOnDomains {
 		deps = append(deps, mustRun(deleteVertexId).before(buildDomainVertexId(base, diffTypeDelete)))
+	}
+	for _, sequence := range domain.DependsOnSequences {
+		deps = append(deps, d.runsBeforeSequenceIsDropped(deleteVertexId, sequence)...)
+	}
+	return deps
+}
+
+// runsBeforeSequenceIsDropped orders the vertex, after which the domain no longer names the sequence,
+// before the sequence goes: with a DROP of its own, or along with the table or the column that owns it.
+func (d *domainSQLVertexGenerator) runsBeforeSequenceIsDropped(vertexId sqlVertexId, name schema.SchemaQualifiedName) []dependency {
+	deps := []dependency{mustRun(vertexId).before(buildSequenceVertexId(name, diffTypeDelete))}
+	owner := buildSchemaObjByNameMap(d.oldSchema.Sequences)[name.GetName()].Owner
+	if owner == nil {
+		return deps
+	}
+	table, isTableKept := buildSchemaObjByNameMap(d.newSchema.Tables)[owner.TableName.GetName()]
+	if !isTableKept {
+		return append(deps, mustRun(vertexId).before(buildTableVertexId(owner.TableName, diffTypeDelete)))
+	}
+	if _, isColumnKept := buildSchemaObjByNameMap(table.Columns)[owner.ColumnName]; !isColumnKept {
+		return append(deps, mustRun(vertexId).before(buildTableContractVertexId(owner.TableName)))
 	}
 	return deps
 }

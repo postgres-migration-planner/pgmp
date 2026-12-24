@@ -52,7 +52,9 @@ instead; see
   column.
 - A domain is created after the domains its base type and its check
   constraints name, and dropped before them. A check names a domain when
-  PostgreSQL records it for that constraint, as a `::regtype` constant does. A
+  PostgreSQL records it for that constraint, as a `::regtype` constant does. It is
+  created after the sequences its default and its check constraints name
+  (`nextval('s')`), and dropped before them. A
   domain whose base type or collation changes is dropped and created again,
   and carries a `HAS_UNTRACKABLE_DEPENDENCIES` hazard.
 - A table is created after the functions its column defaults call.

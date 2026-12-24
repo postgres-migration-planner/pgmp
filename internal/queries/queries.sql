@@ -990,6 +990,26 @@ WHERE
     AND depend.objid = sqlc.arg(object_id)
     AND depend.deptype = 'n';
 
+-- name: GetDependsOnSequences :many
+-- Returns the sequences that the given object names, e.g. in the `nextval` of
+-- a domain's default. Used to order the object after them.
+SELECT DISTINCT
+    sequence_class.relname::TEXT AS sequence_name,
+    sequence_namespace.nspname::TEXT AS sequence_schema_name
+FROM pg_catalog.pg_depend AS depend
+INNER JOIN pg_catalog.pg_class AS sequence_class
+    ON
+        depend.refclassid = 'pg_class'::REGCLASS
+        AND depend.refobjid = sequence_class.oid
+        AND sequence_class.relkind = 'S'
+INNER JOIN
+    pg_catalog.pg_namespace AS sequence_namespace
+    ON sequence_class.relnamespace = sequence_namespace.oid
+WHERE
+    depend.classid = sqlc.arg(system_catalog)::REGCLASS
+    AND depend.objid = sqlc.arg(object_id)
+    AND depend.deptype = 'n';
+
 -- name: GetDependsOnRelations :many
 -- Returns the relations (tables, views,
 -- materialized views) the given object depends on, either directly (`refclassid
