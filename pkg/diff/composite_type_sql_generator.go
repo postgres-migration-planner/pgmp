@@ -109,6 +109,8 @@ func (c *compositeTypeSQLVertexGenerator) Alter(d compositeTypeDiff) (partialSQL
 	oldCopy.Description = d.new.Description
 	oldCopy.Privileges = d.new.Privileges
 	oldCopy.Attributes = withAttributeDescriptionsOf(d.old.Attributes, d.new.Attributes)
+	// Which tables use the type is a fact about the tables, and they have statements of their own.
+	oldCopy.IsUsedByTable = d.new.IsUsedByTable
 	if cmp.Equal(oldCopy, d.new) {
 		stmts := commentDDLForAlter(commentTargetType(d.new.SchemaQualifiedName), d.old.Description, d.new.Description)
 		// The attribute lists are equal apart from their comments here, so the
