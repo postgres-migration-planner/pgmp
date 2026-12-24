@@ -15,6 +15,7 @@ import (
 	"github.com/kr/pretty"
 	"github.com/postgres-migration-planner/pgmp/internal/pgdump"
 	"github.com/postgres-migration-planner/pgmp/internal/pgengine"
+	"github.com/postgres-migration-planner/pgmp/internal/stopstest"
 	"github.com/postgres-migration-planner/pgmp/pkg/diff"
 	"github.com/postgres-migration-planner/pgmp/pkg/log"
 	"github.com/postgres-migration-planner/pgmp/pkg/sqldb"
@@ -41,6 +42,10 @@ type (
 		roles        []string
 		oldSchemaDDL []string
 		newSchemaDDL []string
+
+		// keptOptions are the options that a person keeps, one for each stop in the order of the plan. The assertions
+		// about the plan are about the plan with these in place of the stops.
+		keptOptions []string
 
 		// planFactory is used to generate the actual plan. This is useful for testing different plan generation paths
 		// outside of the normal path. If not specified, a plan will be generated using a default.
@@ -194,6 +199,7 @@ func runTest(t *testing.T, tc acceptanceTestCase) {
 		return
 	}
 	require.NoError(t, err)
+	plan = keepOptions(t, plan, tc.keptOptions)
 
 	assertValidPlan(t, plan)
 	if tc.expectEmptyPlan {
@@ -244,7 +250,7 @@ func runTest(t *testing.T, tc acceptanceTestCase) {
 // migrateRows plans the change from a database that the statements of old built and filled to the
 // target schema and applies the plan to those rows. Validation runs a plan on empty tables, so only
 // rows show a statement that the values of a table refuse. It returns the migrated database.
-func migrateRows(t *testing.T, old, target []string) *sql.DB {
+func migrateRows(t *testing.T, old, target []string, keptOptions ...string) *sql.DB {
 	ctx := context.Background()
 	db, err := pgEngine.CreateDatabase()
 	require.NoError(t, err)
@@ -265,10 +271,18 @@ func migrateRows(t *testing.T, old, target []string) *sql.DB {
 		require.NoError(t, err)
 		return plan
 	}
-	plan := generate()
+	plan := keepOptions(t, generate(), keptOptions)
 	require.NoError(t, applyPlan(db, plan), prettySprintPlan(plan))
 	assert.Empty(t, generate().Statements)
 	return pool
+}
+
+func keepOptions(t *testing.T, plan diff.Plan, keptOptions []string) diff.Plan {
+	t.Helper()
+	statements, err := stopstest.Keep(plan.Statements, keptOptions)
+	require.NoError(t, err)
+	plan.Statements = statements
+	return plan
 }
 
 func assertValidPlan(t *testing.T, plan diff.Plan) {

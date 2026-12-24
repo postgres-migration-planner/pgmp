@@ -153,7 +153,8 @@ var checkConstraintCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Add check constraint and change data type",
+		name:        "Add check constraint and change data type",
+		keptOptions: []string{"change-type: foo::int"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -285,7 +286,8 @@ var checkConstraintCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop check constraint and change data type",
+		name:        "Drop check constraint and change data type",
+		keptOptions: []string{`change-type: "Bar"::text`},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -310,7 +312,8 @@ var checkConstraintCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop column with check constraints",
+		name:        "Drop column with check constraints",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -329,7 +332,6 @@ var checkConstraintCases = []acceptanceTestCase{
             );
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
 	},
 	{
 		name: "Drop a check constraint together with the function it calls",
@@ -691,7 +693,8 @@ var checkConstraintCases = []acceptanceTestCase{
 	{
 		// PostgreSQL refuses to drop the table while the function takes its row, and the function while the
 		// constraint calls it.
-		name: "Drop a table and the function that takes its row and is called by its check constraint",
+		name:        "Drop a table and the function that takes its row and is called by its check constraint",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE other();
@@ -707,10 +710,10 @@ var checkConstraintCases = []acceptanceTestCase{
             CREATE TABLE other();
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
 	},
 	{
-		name: "Drop a table together with the function its check constraint calls",
+		name:        "Drop a table together with the function its check constraint calls",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE other();
@@ -725,10 +728,11 @@ var checkConstraintCases = []acceptanceTestCase{
             CREATE TABLE other();
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData, diff.MigrationHazardTypeHasUntrackableDependencies},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
 	},
 	{
-		name: "Drop a table whose check constraint calls a function that stays",
+		name:        "Drop a table whose check constraint calls a function that stays",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE other();
@@ -746,7 +750,6 @@ var checkConstraintCases = []acceptanceTestCase{
                 AS $$ BEGIN RETURN p > 0; END $$;
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
 		expectedPlanDDL: []string{
 			"DROP TABLE \"public\".\"foobar\"",
 		},
@@ -774,7 +777,8 @@ var checkConstraintCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop a column together with its check constraint and the function the constraint calls",
+		name:        "Drop a column together with its check constraint and the function the constraint calls",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE FUNCTION is_positive(p BIGINT) RETURNS BOOLEAN
@@ -788,7 +792,7 @@ var checkConstraintCases = []acceptanceTestCase{
             CREATE TABLE foobar(id BIGINT);
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData, diff.MigrationHazardTypeHasUntrackableDependencies},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
 	},
 	{
 		name: "Add a column with a check constraint that calls a new function",
@@ -1127,7 +1131,8 @@ var checkConstraintCases = []acceptanceTestCase{
 	},
 	{
 		// Dropping the column first would take the constraint with it.
-		name: "Change a check constraint that calls a function to stop reading a dropped column",
+		name:        "Change a check constraint that calls a function to stop reading a dropped column",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE FUNCTION is_positive(p BIGINT) RETURNS BOOLEAN
@@ -1144,7 +1149,6 @@ var checkConstraintCases = []acceptanceTestCase{
             CREATE TABLE foobar(id BIGINT, CONSTRAINT some_check CHECK (is_positive(id)));
 			`,
 		},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
 		expectedPlanDDL: []string{
 			"ALTER TABLE \"public\".\"foobar\" DROP CONSTRAINT \"some_check\"",
 			"ALTER TABLE \"public\".\"foobar\" ADD CONSTRAINT \"some_check\" CHECK(is_positive(id)) NOT VALID",
@@ -1154,7 +1158,8 @@ var checkConstraintCases = []acceptanceTestCase{
 	},
 	{
 		// The old expression may not hold for the column's new type, so the constraint is dropped before the change.
-		name: "Change a check constraint that calls a function and the type of the column it reads",
+		name:        "Change a check constraint that calls a function and the type of the column it reads",
+		keptOptions: []string{`change-type: "id"::text`},
 		oldSchemaDDL: []string{
 			`
             CREATE FUNCTION is_filled(p TEXT) RETURNS BOOLEAN

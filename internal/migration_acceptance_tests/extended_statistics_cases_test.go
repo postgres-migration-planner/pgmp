@@ -96,7 +96,8 @@ var extendedStatisticsCases = []acceptanceTestCase{
 		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
 	},
 	{
-		name: "Drop a column the statistics read",
+		name:        "Drop a column the statistics read",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
 			CREATE TABLE foobar(a INT, b INT);
 			CREATE STATISTICS ab_stats ON a, b FROM foobar;
@@ -107,18 +108,17 @@ var extendedStatisticsCases = []acceptanceTestCase{
 			`ALTER TABLE "public"."foobar" DROP COLUMN "b"`,
 		},
 		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 			diff.MigrationHazardTypeImpactsDatabasePerformance,
 		},
 	},
 	{
-		name: "Drop a table with its statistics",
+		name:        "Drop a table with its statistics",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
             CREATE TABLE foobar(a INT, b INT);
             CREATE STATISTICS ab_stats ON a, b FROM foobar;
 		`},
-		expectedPlanDDL:     []string{`DROP TABLE "public"."foobar"`},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
+		expectedPlanDDL: []string{`DROP TABLE "public"."foobar"`},
 	},
 	{
 		name: "Change the type of a column the statistics read",

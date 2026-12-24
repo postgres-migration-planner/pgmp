@@ -80,24 +80,24 @@ func grantDefaultPrivilege(p schema.DefaultPrivilege) []Statement {
 		ddl += " WITH GRANT OPTION"
 	}
 
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:            ddl,
 		Timeout:        statementTimeoutDefault,
 		LockTimeout:    lockTimeoutDefault,
 		Hazards:        []MigrationHazard{migrationHazardPrivilegeGranted},
 		SkipValidation: true,
-	}}
+	})}
 }
 
 func revokeDefaultPrivilege(p schema.DefaultPrivilege) []Statement {
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL: fmt.Sprintf("%s REVOKE %s ON %s FROM %s",
 			alterDefaultPrivilegesPrefix(p), p.Privilege, p.ObjectType, escapedGrantee(p.Grantee)),
 		Timeout:        statementTimeoutDefault,
 		LockTimeout:    lockTimeoutDefault,
 		Hazards:        []MigrationHazard{migrationHazardPrivilegeRevoked},
 		SkipValidation: true,
-	}}
+	})}
 }
 
 func (d *defaultPrivilegeSQLGenerator) Alter(_ defaultPrivilegeDiff) ([]Statement, error) {

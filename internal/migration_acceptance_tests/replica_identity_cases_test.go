@@ -96,7 +96,8 @@ var replicaIdentityCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Replace the marked index together with a column it has",
+		name:        "Replace the marked index together with a column it has",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
 			CREATE TABLE foobar(id INT NOT NULL, bar INT NOT NULL);
 			CREATE UNIQUE INDEX foobar_idx ON foobar (id, bar);
@@ -108,7 +109,7 @@ var replicaIdentityCases = []acceptanceTestCase{
 			ALTER TABLE foobar REPLICA IDENTITY USING INDEX foobar_idx;
 		`},
 		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
+			diff.MigrationHazardTypeCorrectness,
 			diff.MigrationHazardTypeIndexBuild,
 			diff.MigrationHazardTypeIndexDropped,
 		},

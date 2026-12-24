@@ -517,7 +517,8 @@ var functionAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "Drop a column a SQL-standard body function reads re-creates the function",
+		name:        "Drop a column a SQL-standard body function reads re-creates the function",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(id INT, foo INT);
@@ -538,7 +539,6 @@ var functionAcceptanceTestCases = []acceptanceTestCase{
                 SELECT count(*) FROM foobar WHERE id > 0;
             END;
 		`},
-		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeDeletesData},
 	},
 	{
 		name: "Alter non-sql function",
@@ -906,7 +906,8 @@ var functionAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "drop a function before the table row type it references",
+		name:        "drop a function before the table row type it references",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foo(id INTEGER);
@@ -918,9 +919,6 @@ var functionAcceptanceTestCases = []acceptanceTestCase{
 		},
 		newSchemaDDL: []string{
 			``,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
 		},
 		expectedPlanDDL: []string{
 			"DROP FUNCTION \"public\".\"takes_foo\"(f foo)",

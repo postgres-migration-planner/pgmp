@@ -232,25 +232,25 @@ func (psg *privilegeSQLVertexGenerator) Add(p schema.Privilege) ([]Statement, er
 		ddl += " WITH GRANT OPTION"
 	}
 
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:            ddl,
 		Timeout:        statementTimeoutDefault,
 		LockTimeout:    lockTimeoutDefault,
 		Hazards:        []MigrationHazard{migrationHazardPrivilegeGranted},
 		SkipValidation: true,
-	}}, nil
+	})}, nil
 }
 
 func (psg *privilegeSQLVertexGenerator) Delete(p schema.Privilege) ([]Statement, error) {
 	ddl := fmt.Sprintf("REVOKE %s ON %s FROM %s", p.Privilege, psg.sqlTarget, privilegeGranteeSQL(p.Grantee))
 
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:            ddl,
 		Timeout:        statementTimeoutDefault,
 		LockTimeout:    lockTimeoutDefault,
 		Hazards:        []MigrationHazard{migrationHazardPrivilegeRevoked},
 		SkipValidation: true,
-	}}, nil
+	})}, nil
 }
 
 func (psg *privilegeSQLVertexGenerator) Alter(diff privilegeDiff) ([]Statement, error) {

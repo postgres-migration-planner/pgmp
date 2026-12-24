@@ -33,11 +33,11 @@ func commentOnStatement(kindAndTarget, description string) Statement {
 	} else {
 		literal = fmt.Sprintf("'%s'", escapeCommentLiteral(description))
 	}
-	return Statement{
+	return keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("COMMENT ON %s IS %s", kindAndTarget, literal),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}
+	})
 }
 
 // commentDDLForAdd returns a slice that contains a single COMMENT statement when

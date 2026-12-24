@@ -56,7 +56,7 @@ func TestUniqueIndexOfAColumnWhoseTypeChangesOnRows(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := migrateRows(t, []string{tc.old, "INSERT INTO foobar VALUES (1, 1, 1.1), (2, 1, 1.2);"}, []string{tc.new})
+			pool := migrateRows(t, []string{tc.old, "INSERT INTO foobar VALUES (1, 1, 1.1), (2, 1, 1.2);"}, []string{tc.new}, "change-type: amount::int")
 			var rowsRoundedToOne int
 			assert.NoError(t, pool.QueryRow("SELECT count(*) FROM foobar WHERE amount = 1").Scan(&rowsRoundedToOne))
 			assert.Equal(t, 2, rowsRoundedToOne)
@@ -86,6 +86,7 @@ func TestIndexThatFailsOnNewValuesOnRows(t *testing.T) {
 			migrateRows(t,
 				[]string{`CREATE TABLE foobar(id INT, amount NUMERIC);` + tc.old, `INSERT INTO foobar VALUES (1, 0.4);`},
 				[]string{`CREATE TABLE foobar(id INT, amount INT);` + tc.new},
+				"change-type: amount::int",
 			)
 		})
 	}
@@ -101,5 +102,6 @@ func TestExcludeConstraintOfAColumnWhoseTypeChangesOnRows(t *testing.T) {
 			`INSERT INTO foobar VALUES (1, 1.1), (2, 1.2);`,
 		},
 		[]string{extension + `CREATE TABLE foobar(id INT, amount INT, CONSTRAINT foobar_key EXCLUDE USING gist (id WITH =, amount WITH =));`},
+		"change-type: amount::int",
 	)
 }

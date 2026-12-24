@@ -60,6 +60,13 @@ column the plan drops: it is dropped before the column.
 concurrently first. The constraint is then attached to it
 (`ADD CONSTRAINT … USING INDEX`), which is quick.
 
+A constraint keeps its deferral (`DEFERRABLE`, `INITIALLY DEFERRED`). PostgreSQL
+can alter the deferral in place only for a foreign key, so when it changes, the
+index is built again. A unique constraint is replaced online, like an index. A
+table cannot have two primary keys, so an old primary key is dropped before the
+index of the new one is built: nothing enforces it in between, and the drop
+carries a `CORRECTNESS` hazard, as for any other change of a primary key.
+
 **`EXCLUDE` constraints, and keys `WITHOUT OVERLAPS`, have no online way.**
 PostgreSQL can neither attach one to an index built before nor add it `NOT
 VALID`. `ADD CONSTRAINT` locks the table while the index is built and every row
@@ -135,5 +142,6 @@ If more than one pattern matches, the last one wins.
 
 `--insert-statement 'index=1 statement="SELECT pg_sleep(5)" timeout=5s lock_timeout=1s'`
 makes a statement of your own the first statement of the plan (the position
-counts from 1). It carries the
-`IS_USER_GENERATED` hazard.
+counts from 1). It is a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md):
+keep its option `run` in the printed plan.

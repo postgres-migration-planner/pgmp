@@ -46,7 +46,8 @@ var enumAcceptanceTestCases = []acceptanceTestCase{
 		},
 	},
 	{
-		name: "drop enum",
+		name:        "drop enum",
+		keptOptions: []string{`change-type: "color"::character varying(255)`},
 		oldSchemaDDL: []string{
 			`
             CREATE SCHEMA schema_1;

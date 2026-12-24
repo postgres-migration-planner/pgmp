@@ -85,23 +85,23 @@ var (
 				},
 			},
 			expectedStatements: []Statement{
-				{
+				keepsStoredData(Statement{
 					DDL:         "ALTER INDEX \"public\".\"some_idx\" RENAME TO \"pgmp_tmpidx_some_idx_AAECAwQFRgeICQoLDA0ODw\"",
 					Timeout:     statementTimeoutDefault,
 					LockTimeout: lockTimeoutDefault,
-				},
-				{
+				}),
+				keepsStoredData(Statement{
 					DDL:         "CREATE INDEX CONCURRENTLY some_idx ON public.foobar USING btree (foo, bar)",
 					Timeout:     statementTimeoutConcurrentIndexBuild,
 					LockTimeout: lockTimeoutDefault,
 					Hazards:     []MigrationHazard{buildIndexBuildHazard()},
-				},
-				{
+				}),
+				keepsStoredData(Statement{
 					DDL:         "DROP INDEX CONCURRENTLY \"public\".\"pgmp_tmpidx_some_idx_AAECAwQFRgeICQoLDA0ODw\"",
 					Timeout:     statementTimeoutConcurrentIndexDrop,
 					LockTimeout: lockTimeoutDefault,
 					Hazards:     []MigrationHazard{buildIndexDroppedQueryPerfHazard()},
-				},
+				}),
 			},
 		},
 		{
@@ -242,11 +242,11 @@ var (
 				},
 			},
 			expectedStatements: []Statement{
-				{
+				keepsStoredData(Statement{
 					DDL:         "CREATE MATERIALIZED VIEW \"public\".\"test_mv\" AS\n SELECT 1 AS x\nWITH NO DATA",
 					Timeout:     statementTimeoutDefault,
 					LockTimeout: lockTimeoutDefault,
-				},
+				}),
 			},
 		},
 		{
@@ -274,16 +274,16 @@ var (
 				},
 			},
 			expectedStatements: []Statement{
-				{
+				keepsStoredData(Statement{
 					DDL:         "DROP MATERIALIZED VIEW \"public\".\"test_mv\"",
 					Timeout:     statementTimeoutDefault,
 					LockTimeout: lockTimeoutDefault,
-				},
-				{
+				}),
+				keepsStoredData(Statement{
 					DDL:         "CREATE MATERIALIZED VIEW \"public\".\"test_mv\" AS\n SELECT 2 AS x\nWITH NO DATA",
 					Timeout:     statementTimeoutDefault,
 					LockTimeout: lockTimeoutDefault,
-				},
+				}),
 			},
 		},
 		{
@@ -302,11 +302,11 @@ var (
 				},
 			},
 			expectedStatements: []Statement{
-				{
+				keepsStoredData(Statement{
 					DDL:         "CREATE MATERIALIZED VIEW \"public\".\"test_mv\" WITH (fillfactor=70) AS\n SELECT 1 AS x\nWITH NO DATA",
 					Timeout:     statementTimeoutDefault,
 					LockTimeout: lockTimeoutDefault,
-				},
+				}),
 			},
 		},
 		{
@@ -341,16 +341,16 @@ var (
 				},
 			},
 			expectedStatements: []Statement{
-				{
+				keepsStoredData(Statement{
 					DDL:         "CREATE MATERIALIZED VIEW \"public\".\"test_mv\" AS\n SELECT 1 AS x\nWITH NO DATA",
 					Timeout:     statementTimeoutDefault,
 					LockTimeout: lockTimeoutDefault,
-				},
-				{
+				}),
+				keepsStoredData(Statement{
 					DDL:         "REFRESH MATERIALIZED VIEW \"public\".\"test_mv\"",
 					Timeout:     statementTimeoutMaterializedViewRefresh,
 					LockTimeout: lockTimeoutDefault,
-				},
+				}),
 			},
 		},
 		{
@@ -380,21 +380,21 @@ var (
 				},
 			},
 			expectedStatements: []Statement{
-				{
+				keepsStoredData(Statement{
 					DDL:         "DROP MATERIALIZED VIEW \"public\".\"test_mv\"",
 					Timeout:     statementTimeoutDefault,
 					LockTimeout: lockTimeoutDefault,
-				},
-				{
+				}),
+				keepsStoredData(Statement{
 					DDL:         "CREATE MATERIALIZED VIEW \"public\".\"test_mv\" AS\n SELECT 2 AS x\nWITH NO DATA",
 					Timeout:     statementTimeoutDefault,
 					LockTimeout: lockTimeoutDefault,
-				},
-				{
+				}),
+				keepsStoredData(Statement{
 					DDL:         "REFRESH MATERIALIZED VIEW \"public\".\"test_mv\"",
 					Timeout:     statementTimeoutMaterializedViewRefresh,
 					LockTimeout: lockTimeoutDefault,
-				},
+				}),
 			},
 		},
 		{
@@ -423,21 +423,21 @@ var (
 				},
 			},
 			expectedStatements: []Statement{
-				{
+				keepsStoredData(Statement{
 					DDL:         "DROP MATERIALIZED VIEW \"public\".\"test_mv\"",
 					Timeout:     statementTimeoutDefault,
 					LockTimeout: lockTimeoutDefault,
-				},
-				{
+				}),
+				keepsStoredData(Statement{
 					DDL:         "CREATE MATERIALIZED VIEW \"public\".\"test_mv\" AS\n SELECT 1 AS x\nWITH NO DATA",
 					Timeout:     statementTimeoutDefault,
 					LockTimeout: lockTimeoutDefault,
-				},
-				{
+				}),
+				keepsStoredData(Statement{
 					DDL:         "REFRESH MATERIALIZED VIEW \"public\".\"test_mv\"",
 					Timeout:     statementTimeoutMaterializedViewRefresh,
 					LockTimeout: lockTimeoutDefault,
-				},
+				}),
 			},
 		},
 	}

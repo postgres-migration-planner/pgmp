@@ -22,6 +22,10 @@ order:
 4. For a stored column, its statistics are collected again (`ANALYZE`, hazard
    `IMPACTS_DATABASE_PERFORMANCE`), because the change removes them.
 
+For a stored column the change is a
+[stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md),
+because every row gets another value.
+
 `SET EXPRESSION` needs PostgreSQL 17 or later. The change of a stored column
 carries `ACQUIRES_ACCESS_EXCLUSIVE_LOCK`: the table is rewritten while it is
 locked. The change of a virtual `NOT NULL` column carries it too, because

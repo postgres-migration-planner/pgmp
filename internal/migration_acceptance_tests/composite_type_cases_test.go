@@ -467,15 +467,13 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 		`},
 	},
 	{
-		name: "drop composite type before dropping the table whose row type it uses",
+		name:        "drop composite type before dropping the table whose row type it uses",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
 			CREATE TABLE artwork (id bigint, title text);
 			CREATE TYPE artwork_write_outcome AS (artwork artwork, reason text);
 		`},
 		newSchemaDDL: []string{},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
 		name: "add attribute typed by the row type of a newly created table to an existing composite type",
@@ -499,7 +497,8 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 		`},
 	},
 	{
-		name: "remove attribute typed by a table's row type while dropping the table",
+		name:        "remove attribute typed by a table's row type while dropping the table",
+		keptOptions: []string{"drop"},
 		oldSchemaDDL: []string{`
 			CREATE TABLE artwork (id bigint, title text);
 			CREATE TYPE artwork_write_outcome AS (reason text, artwork artwork);
@@ -507,9 +506,6 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 		newSchemaDDL: []string{`
 			CREATE TYPE artwork_write_outcome AS (reason text);
 		`},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeDeletesData,
-		},
 	},
 	{
 		name:         "create table whose column uses a composite type created in the same plan",
@@ -558,6 +554,75 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			CREATE FUNCTION unrelated() RETURNS integer
 				LANGUAGE sql AS 'SELECT 1';
 		`},
+	},
+	{
+		name: "create a table that uses an existing composite type",
+		oldSchemaDDL: []string{`
+			CREATE TYPE point_input AS (x integer, y integer);
+		`},
+		newSchemaDDL: []string{`
+			CREATE TYPE point_input AS (x integer, y integer);
+			CREATE TABLE shape (id integer, center point_input NOT NULL);
+		`},
+		expectedPlanDDL: []string{
+			"CREATE TABLE \"public\".\"shape\" (\n\t\"id\" integer,\n\t\"center\" point_input NOT NULL\n)",
+			"ALTER TABLE \"public\".\"shape\" OWNER TO \"postgres\"",
+		},
+	},
+	{
+		name: "add a column that uses an array of an existing composite type",
+		oldSchemaDDL: []string{`
+			CREATE TYPE point_input AS (x integer, y integer);
+			CREATE TABLE shape (id integer);
+		`},
+		newSchemaDDL: []string{`
+			CREATE TYPE point_input AS (x integer, y integer);
+			CREATE TABLE shape (id integer, points point_input[]);
+		`},
+		expectedPlanDDL: []string{
+			"ALTER TABLE \"public\".\"shape\" ADD COLUMN \"points\" point_input[]",
+		},
+	},
+	{
+		name: "drop a table that uses a composite type that stays",
+		oldSchemaDDL: []string{`
+			CREATE TYPE point_input AS (x integer, y integer);
+			CREATE TABLE shape (id integer, center point_input);
+		`},
+		newSchemaDDL: []string{`
+			CREATE TYPE point_input AS (x integer, y integer);
+		`},
+		keptOptions: []string{"drop"},
+		expectedPlanDDL: []string{
+			"DROP TABLE \"public\".\"shape\"",
+		},
+	},
+	{
+		name: "drop a column that uses an array of a composite type that stays",
+		oldSchemaDDL: []string{`
+			CREATE TYPE point_input AS (x integer, y integer);
+			CREATE TABLE shape (id integer, points point_input[]);
+		`},
+		newSchemaDDL: []string{`
+			CREATE TYPE point_input AS (x integer, y integer);
+			CREATE TABLE shape (id integer);
+		`},
+		keptOptions: []string{"drop"},
+		expectedPlanDDL: []string{
+			"ALTER TABLE \"public\".\"shape\" DROP COLUMN \"points\"",
+		},
+	},
+	{
+		name: "alter composite type attrs is unsupported when the only table that uses the type is dropped",
+		oldSchemaDDL: []string{`
+			CREATE TYPE point_input AS (x integer, y integer);
+			CREATE TABLE shape (id integer, center point_input);
+		`},
+		newSchemaDDL: []string{`
+			CREATE TYPE point_input AS (x integer, y bigint);
+		`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: "changing attributes of composite type",
 	},
 }
 

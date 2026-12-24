@@ -29,6 +29,7 @@ var rewriteHazards = []diff.MigrationHazardType{
 var changedStoredExpressionCases = []acceptanceTestCase{
 	{
 		name:         "Change the expression of a stored column",
+		keptOptions:  []string{"set-expression"},
 		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id * 2) STORED);`},
 		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id + id) STORED);`},
 		expectedPlanDDL: []string{
@@ -39,6 +40,7 @@ var changedStoredExpressionCases = []acceptanceTestCase{
 	},
 	{
 		name:         "Change the expression of a stored column on a table with a check constraint",
+		keptOptions:  []string{"set-expression"},
 		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT CHECK (id > 0), doubled INT GENERATED ALWAYS AS (id * 2) STORED);`},
 		newSchemaDDL: []string{`CREATE TABLE foobar(id INT CHECK (id > 0), doubled INT GENERATED ALWAYS AS (id + id) STORED);`},
 		expectedPlanDDL: []string{
@@ -48,8 +50,9 @@ var changedStoredExpressionCases = []acceptanceTestCase{
 		expectedHazardTypes: rewriteHazards,
 	},
 	{
-		name:  "Change the expression of a stored column with everything that can depend on it",
-		roles: []string{"reader"},
+		name:        "Change the expression of a stored column with everything that can depend on it",
+		keptOptions: []string{"set-expression"},
+		roles:       []string{"reader"},
 		oldSchemaDDL: []string{
 			`
             CREATE TABLE foobar(
@@ -93,23 +96,8 @@ var changedStoredExpressionCases = []acceptanceTestCase{
 		expectedHazardTypes: rewriteHazards,
 	},
 	{
-		name:         "Change the expression of a stored column to read an added column instead of a dropped one",
-		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, before_col INT, total INT GENERATED ALWAYS AS (id + before_col) STORED);`},
-		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, total INT GENERATED ALWAYS AS (id + after_col) STORED, after_col INT);`},
-		expectedPlanDDL: []string{
-			"ALTER TABLE \"public\".\"foobar\" ADD COLUMN \"after_col\" integer",
-			"ALTER TABLE \"public\".\"foobar\" ALTER COLUMN \"total\" SET EXPRESSION AS ((id + after_col))",
-			"ANALYZE \"public\".\"foobar\" (\"total\")",
-			"ALTER TABLE \"public\".\"foobar\" DROP COLUMN \"before_col\"",
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
-			diff.MigrationHazardTypeImpactsDatabasePerformance,
-			diff.MigrationHazardTypeDeletesData,
-		},
-	},
-	{
 		name:         "Change the expression of a stored column to call an added function",
+		keptOptions:  []string{"set-expression"},
 		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id * 2) STORED);`},
 		newSchemaDDL: []string{
 			`
@@ -121,6 +109,7 @@ var changedStoredExpressionCases = []acceptanceTestCase{
 	},
 	{
 		name:         "Change the expression and the comment of a stored column",
+		keptOptions:  []string{"set-expression"},
 		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id * 2) STORED); COMMENT ON COLUMN foobar.doubled IS 'old';`},
 		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, doubled INT GENERATED ALWAYS AS (id + id) STORED); COMMENT ON COLUMN foobar.doubled IS 'new';`},
 		expectedPlanDDL: []string{
@@ -129,6 +118,41 @@ var changedStoredExpressionCases = []acceptanceTestCase{
 			"COMMENT ON COLUMN \"public\".\"foobar\".\"doubled\" IS 'new'",
 		},
 		expectedHazardTypes: rewriteHazards,
+	},
+}
+
+// renamedReadColumnCases have a stop for the column that a generated one reads. The rename changes the expression
+// by itself, so every server can do it.
+var renamedReadColumnCases = []acceptanceTestCase{
+	{
+		name:         "Rename the column that the expression of a stored column reads",
+		keptOptions:  []string{"rename"},
+		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, before_col INT, total INT GENERATED ALWAYS AS (id + before_col) STORED);`},
+		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, after_col INT, total INT GENERATED ALWAYS AS (id + after_col) STORED);`},
+		expectedPlanDDL: []string{
+			"ALTER TABLE \"public\".\"foobar\" RENAME COLUMN \"before_col\" TO \"after_col\"",
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
+	},
+}
+
+// recreatedReadColumnCases need SET EXPRESSION for the option they keep.
+var recreatedReadColumnCases = []acceptanceTestCase{
+	{
+		name:         "Change the expression of a stored column to read an added column instead of a dropped one",
+		keptOptions:  []string{"drop-and-create"},
+		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, before_col INT, total INT GENERATED ALWAYS AS (id + before_col) STORED);`},
+		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, total INT GENERATED ALWAYS AS (id + after_col) STORED, after_col INT);`},
+		expectedPlanDDL: []string{
+			"ALTER TABLE \"public\".\"foobar\" ADD COLUMN \"after_col\" integer",
+			"ALTER TABLE \"public\".\"foobar\" ALTER COLUMN \"total\" SET EXPRESSION AS ((id + after_col))",
+			"ANALYZE \"public\".\"foobar\" (\"total\")",
+			"ALTER TABLE \"public\".\"foobar\" DROP COLUMN \"before_col\"",
+		},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeAcquiresAccessExclusiveLock,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+		},
 	},
 }
 
@@ -295,6 +319,10 @@ func TestGeneratedColumnTestCases(t *testing.T) {
 	version := serverVersion(t)
 
 	cases := append([]acceptanceTestCase(nil), refusedStoredColumnCases...)
+	cases = append(cases, renamedReadColumnCases...)
+	if version >= setExpressionMinServerVersion {
+		cases = append(cases, recreatedReadColumnCases...)
+	}
 	for _, tc := range changedStoredExpressionCases {
 		if version < setExpressionMinServerVersion {
 			tc.expectedPlanDDL, tc.expectedHazardTypes = nil, nil
@@ -403,7 +431,11 @@ func TestChangedGenerationExpressionOnRows(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := migrateRows(t, []string{tc.old, fmt.Sprintf("INSERT INTO foobar(a) VALUES %s;", tc.rows)}, []string{tc.new})
+			var keptOptions []string
+			if strings.Contains(tc.new, "STORED") {
+				keptOptions = []string{"set-expression"}
+			}
+			pool := migrateRows(t, []string{tc.old, fmt.Sprintf("INSERT INTO foobar(a) VALUES %s;", tc.rows)}, []string{tc.new}, keptOptions...)
 
 			var got sql.NullInt64
 			require.NoError(t, pool.QueryRow("SELECT b FROM foobar ORDER BY a LIMIT 1").Scan(&got))

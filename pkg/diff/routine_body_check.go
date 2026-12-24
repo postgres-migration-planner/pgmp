@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/postgres-migration-planner/pgmp/internal/schema"
+	"github.com/postgres-migration-planner/pgmp/internal/util"
 )
 
 // PostgreSQL checks a routine's body when the routine is created (the check_function_bodies
@@ -44,17 +45,17 @@ func deferRoutineBodyChecks(statements []Statement) []Statement {
 	}
 	out := make([]Statement, 0, len(statements)+2)
 	out = append(out, statements[:first]...)
-	out = append(out, Statement{
+	out = append(out, keepsStoredData(Statement{
 		DDL:         disableRoutineBodyCheckDDL,
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	})
+	}))
 	out = append(out, statements[first:last+1]...)
-	out = append(out, Statement{
+	out = append(out, keepsStoredData(Statement{
 		DDL:         restoreRoutineBodyCheckDDL,
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	})
+	}))
 	out = append(out, statements[last+1:]...)
 	return out
 }
@@ -81,11 +82,12 @@ func assertRoutineBodiesCompile(ctx context.Context, connPool *sql.DB, routines 
 	if len(routines) == 0 {
 		return nil
 	}
-	conn, err := connPool.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("getting connection from pool: %w", err)
-	}
-	defer conn.Close()
+	return util.WithOwnSession(ctx, connPool, func(conn *sql.Conn) error {
+		return assertRoutineBodiesCompileInSession(ctx, conn, routines)
+	})
+}
+
+func assertRoutineBodiesCompileInSession(ctx context.Context, conn *sql.Conn, routines []schema.SchemaQualifiedName) error {
 	if _, err := conn.ExecContext(ctx, "SET SESSION check_function_bodies = on"); err != nil {
 		return fmt.Errorf("setting check_function_bodies: %w", err)
 	}

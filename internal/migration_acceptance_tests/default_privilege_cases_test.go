@@ -606,6 +606,7 @@ RETURN 1
 	},
 	{
 		name:                `Update an extension whose new version sets privileges on new objects`,
+		keptOptions:         []string{"update"},
 		oldSchemaDDL:        []string{`CREATE EXTENSION pg_stat_statements VERSION '1.8';`},
 		newSchemaDDL:        []string{`CREATE EXTENSION pg_stat_statements VERSION '1.9';`},
 		expectedPlanDDL:     []string{`ALTER EXTENSION "pg_stat_statements" UPDATE TO "1.9"`},

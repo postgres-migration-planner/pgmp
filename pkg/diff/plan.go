@@ -16,7 +16,6 @@ const (
 	MigrationHazardTypeAcquiresShareLock             MigrationHazardType = "ACQUIRES_SHARE_LOCK"
 	MigrationHazardTypeAcquiresShareRowExclusiveLock MigrationHazardType = "ACQUIRES_SHARE_ROW_EXCLUSIVE_LOCK"
 	MigrationHazardTypeCorrectness                   MigrationHazardType = "CORRECTNESS"
-	MigrationHazardTypeDeletesData                   MigrationHazardType = "DELETES_DATA"
 	MigrationHazardTypeHasUntrackableDependencies    MigrationHazardType = "HAS_UNTRACKABLE_DEPENDENCIES"
 	MigrationHazardTypeIndexBuild                    MigrationHazardType = "INDEX_BUILD"
 	MigrationHazardTypeIndexDropped                  MigrationHazardType = "INDEX_DROPPED"
@@ -24,6 +23,9 @@ const (
 	MigrationHazardTypeIsUserGenerated               MigrationHazardType = "IS_USER_GENERATED"
 	MigrationHazardTypeExtensionVersionUpgrade       MigrationHazardType = "UPGRADING_EXTENSION_VERSION"
 	MigrationHazardTypeAuthzUpdate                   MigrationHazardType = "AUTHZ_UPDATE"
+	// MigrationHazardTypeNeedsDecision is the hazard of a stop. It cannot be allowed: a person keeps one option
+	// of Statement.Stop().
+	MigrationHazardTypeNeedsDecision MigrationHazardType = "NEEDS_DECISION"
 )
 
 // MigrationHazard represents a hazard that a statement poses to a database
@@ -52,7 +54,12 @@ type Statement struct {
 	// database instance. This is useful for statements that depend on entities (like roles) that won't exist
 	// in the temp DB.
 	SkipValidation bool
+	// StoredData is what whoever wrote the statement says about the rows: KeepsStoredData, or a *Stop. Without it
+	// the statement reads as a stop.
+	StoredData StoredDataEffect
 
+	// withFilledHole is the statement of an option without the part that a person writes. Validation runs it.
+	withFilledHole string
 	// routine is the function or procedure this statement creates, replaces or re-creates; nil for any
 	// other statement. The routine generators set it, and the body check reads it (see
 	// routine_body_check.go).
@@ -60,16 +67,19 @@ type Statement struct {
 }
 
 func (s Statement) MarshalJSON() ([]byte, error) {
+	stop, _ := s.StoredData.(*Stop)
 	return json.Marshal(&struct {
 		DDL         string            `json:"ddl"`
 		Timeout     int64             `json:"timeout_ms"`
 		LockTimeout int64             `json:"lock_timeout_ms"`
 		Hazards     []MigrationHazard `json:"hazards"`
+		Stop        *Stop             `json:"stop,omitempty"`
 	}{
 		DDL:         s.DDL,
 		Timeout:     s.Timeout.Milliseconds(),
 		LockTimeout: s.LockTimeout.Milliseconds(),
 		Hazards:     s.Hazards,
+		Stop:        stop,
 	})
 }
 
@@ -104,23 +114,38 @@ func (p Plan) ApplyLockTimeoutModifier(regex *regexp.Regexp, timeout time.Durati
 }
 
 func (p Plan) applyStatementModifier(regex *regexp.Regexp, modifier func(Statement) Statement) Plan {
+	p.Statements = modifyStatements(p.Statements, regex, modifier)
+	return p
+}
+
+func modifyStatements(statements []Statement, regex *regexp.Regexp, modifier func(Statement) Statement) []Statement {
 	var modifiedStmts []Statement
-	for _, stmt := range p.Statements {
-		if regex.MatchString(stmt.DDL) {
+	for _, stmt := range statements {
+		if old, ok := stmt.StoredData.(*Stop); ok {
+			stop := Stop{Object: old.Object}
+			for _, option := range old.Options {
+				option.Statements = modifyStatements(option.Statements, regex, modifier)
+				stop.Options = append(stop.Options, option)
+			}
+			stmt.StoredData = &stop
+		} else if regex.MatchString(stmt.DDL) {
 			stmt = modifier(stmt)
 		}
 		modifiedStmts = append(modifiedStmts, stmt)
 	}
-	p.Statements = modifiedStmts
-	return p
+	return modifiedStmts
 }
 
 // InsertStatement inserts the given statement at the given index. If index is equal to the length of the statements,
-// it will append the statement to the end of the statement in the plan
+// it will append the statement to the end of the statement in the plan.
+//
+// A statement without StoredData becomes a stop with the option "run". KeepsStoredData is the caller's own
+// claim: nothing checks it.
 func (p Plan) InsertStatement(index int, statement Statement) (Plan, error) {
 	if index < 0 || index > len(p.Statements) {
 		return Plan{}, fmt.Errorf("index must be >= 0 and <= %d", len(p.Statements))
 	}
+	statement = judged(statement)
 	if index == len(p.Statements) {
 		p.Statements = append(p.Statements, statement)
 		return p, nil

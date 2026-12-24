@@ -28,11 +28,11 @@ func (t *triggerSQLVertexGenerator) Add(trigger schema.Trigger) ([]Statement, er
 }
 
 func (t *triggerSQLVertexGenerator) addStatements(trigger schema.Trigger) []Statement {
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         string(trigger.GetTriggerDefStmt),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}
+	})}
 	stmts = append(stmts, triggerEnabledStatements(trigger, triggerEnabledOnCreate)...)
 	stmts = append(stmts, commentDDLForAdd(commentTargetTrigger(trigger.EscapedName, trigger.OwningTable), trigger.Description)...)
 	return stmts
@@ -61,11 +61,11 @@ func triggerEnabledStatements(trigger schema.Trigger, current string) []Statemen
 	default:
 		return nil
 	}
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("%s %s %s", alterTablePrefix(trigger.OwningTable), action, trigger.EscapedName),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}
+	})}
 }
 
 func (t *triggerSQLVertexGenerator) Delete(trigger schema.Trigger) ([]Statement, error) {
@@ -73,11 +73,11 @@ func (t *triggerSQLVertexGenerator) Delete(trigger schema.Trigger) ([]Statement,
 }
 
 func (t *triggerSQLVertexGenerator) deleteStatements(trigger schema.Trigger) []Statement {
-	return []Statement{{
+	return []Statement{keepsStoredData(Statement{
 		DDL:         fmt.Sprintf("DROP TRIGGER %s ON %s", trigger.EscapedName, trigger.OwningTable.GetFQEscapedName()),
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}
+	})}
 }
 
 func (t *triggerSQLVertexGenerator) Alter(diff triggerDiff) ([]Statement, error) {
@@ -107,11 +107,11 @@ func (t *triggerSQLVertexGenerator) Alter(diff triggerDiff) ([]Statement, error)
 	if err != nil {
 		return nil, fmt.Errorf("modifying get trigger def statement to create or replace: %w", err)
 	}
-	stmts := []Statement{{
+	stmts := []Statement{keepsStoredData(Statement{
 		DDL:         createOrReplaceStmt,
 		Timeout:     statementTimeoutDefault,
 		LockTimeout: lockTimeoutDefault,
-	}}
+	})}
 	stmts = append(stmts, triggerEnabledStatements(diff.new, diff.old.Enabled)...)
 	stmts = append(stmts, commentDDLForAlter(commentTargetTrigger(diff.new.EscapedName, diff.new.OwningTable), diff.old.Description, diff.new.Description)...)
 	return stmts, nil
