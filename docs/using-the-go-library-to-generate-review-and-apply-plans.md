@@ -124,9 +124,6 @@ the stop. A statement with one fails when it is run: run the statements of one o
   Without it the plan gets a stop.
 
 A feature the tool refuses returns an error that wraps `diff.ErrNotImplemented`.
-A plan whose stops of vanished tables would have too many paths returns a
-`*diff.TooManyTableRenamePathsError` with the tables and their candidates (see
-[Stops](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)).
 
 ## 3. Apply the plan
 

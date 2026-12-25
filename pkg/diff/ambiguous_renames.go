@@ -78,8 +78,12 @@ func (r *refusedRename) Unwrap() error { return r.reason }
 
 // comment says, after a sentence, what the object could have become and why the plan has no option for that.
 func (r *refusedRename) comment() string {
+	return aboutMissingRename(r.pair.to(), r.reason.Error())
+}
+
+func aboutMissingRename(to, reason string) string {
 	return fmt.Sprintf(" It could have become %s, but the plan has no option for that: %s. "+
-		"To keep the data, make the rename a change of its own, and the rest of this one the next.", r.pair.to(), r.reason)
+		"To keep the data, make the rename a change of its own, and the rest of this one the next.", to, reason)
 }
 
 type refusedRenames []*refusedRename
@@ -117,15 +121,16 @@ func generateStatementsWithRenames(ctx context.Context, current, target schema.S
 	if err != nil {
 		return nil, err
 	}
-	if group.isOfTables() && countPaths(group.pairs, maxTableRenamePaths+1) > maxTableRenamePaths {
-		return nil, newTooManyTableRenamePathsError(group.pairs)
+	planner := renamePlanner{
+		current: current, target: target, options: options,
+		hasTooManyTablePaths: group.isOfTables() && countPaths(group.pairs, maxTableRenamePaths+1) > maxTableRenamePaths,
 	}
-	planner := renamePlanner{current: current, target: target, options: options}
 	return planner.plan(ctx, nil, current, nil, nil)
 }
 
-// maxTableRenamePaths is the most paths through the stops of vanished tables that a plan validates. Each path is
-// validated in a temporary database of its own, and their number grows faster than exponentially with the tables.
+// maxTableRenamePaths is the most paths through the stops of vanished tables that a plan holds. Each path is the rest
+// of the plan once more, validated in a temporary database of its own, and their number grows faster than
+// exponentially with the tables. Past it the only option of these stops is drop-and-create.
 const maxTableRenamePaths = 64
 
 // countPaths counts the paths through the stops of the vanished tables of the pairs: each table is renamed to a
@@ -160,41 +165,13 @@ func countPaths(pairs []possibleRename, atMost int) int {
 	return count(0)
 }
 
-// TooManyTableRenamePathsError refuses a plan whose stops of vanished tables would have more paths than the
-// planner validates. Landing some of the renames in a change of their own leaves fewer.
-type TooManyTableRenamePathsError struct {
-	// VanishedTables are the tables that disappear, as the objects of their stops name them, e.g.
-	// `table "public"."orders"`, in the order of the stops.
-	VanishedTables []string
-	// Candidates are the new tables that each vanished table could have become, by the name in VanishedTables.
-	Candidates map[string][]string
-}
-
-func newTooManyTableRenamePathsError(pairs []possibleRename) *TooManyTableRenamePathsError {
-	e := &TooManyTableRenamePathsError{Candidates: make(map[string][]string)}
-	for _, pair := range pairs {
-		if _, ok := e.Candidates[pair.from()]; !ok {
-			e.VanishedTables = append(e.VanishedTables, pair.from())
-		}
-		e.Candidates[pair.from()] = append(e.Candidates[pair.from()], pair.to())
-	}
-	return e
-}
-
-func (e *TooManyTableRenamePathsError) Error() string {
-	var each []string
-	for _, from := range e.VanishedTables {
-		each = append(each, fmt.Sprintf("%s could have become %s", from, strings.Join(e.Candidates[from], " or ")))
-	}
-	return fmt.Sprintf("the stops of the tables that disappear would have more than %d paths, and each path is validated "+
-		"in a temporary database of its own: %s. Land some of these renames in a change of their own, so that fewer "+
-		"tables disappear in one change", maxTableRenamePaths, strings.Join(each, "; "))
-}
-
 // renamePlanner plans from the current schema to the target with a stop for each rename that could be.
 type renamePlanner struct {
 	current, target schema.Schema
 	options         *planOptions
+	// hasTooManyTablePaths is whether the tables that disappear have no options to be renamed, because the plan would
+	// have more than maxTableRenamePaths paths.
+	hasTooManyTablePaths bool
 }
 
 // plan returns the statements that lead to the target from the schema that the statements before leave. declined
@@ -215,6 +192,10 @@ func (p renamePlanner) plan(ctx context.Context, before []Statement, from schema
 		if pair.table != stop.table {
 			continue
 		}
+		if p.hasTooManyTablePaths {
+			stop.withoutOption = append(stop.withoutOption, pair)
+			continue
+		}
 		statements, err := p.renameTable(ctx, before, from, pair, declined, refused)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -227,13 +208,16 @@ func (p renamePlanner) plan(ctx context.Context, before []Statement, from schema
 		}
 		stop.renames = append(stop.renames, tableRename{pair: pair, statements: statements})
 	}
-	if len(stop.renames) == 0 {
+	if len(stop.renames) == 0 && len(stop.withoutOption) == 0 {
 		// It is dropped as any other table, and the comment of the drop says why it has no rename.
 		return p.plan(ctx, before, from, declined, refused)
 	}
 	stop.dropAndCreate, err = p.plan(ctx, before, from, append(slices.Clip(declined), stop.table), refused)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if err != nil && len(stop.renames) == 0 {
+		return nil, err
 	}
 	if err != nil {
 		stop.notPlanned = shortReason(err)
