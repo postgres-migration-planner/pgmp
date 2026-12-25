@@ -301,7 +301,7 @@ func findPossibleRenames(current, target schema.Schema, refused refusedRenames) 
 	tables := func(from, to schema.Table) possibleRename {
 		return possibleRename{table: from.SchemaQualifiedName, newTable: to.SchemaQualifiedName, keepsType: true}
 	}
-	if pairs := possiblePairs(diff.tableDiffs.deletes, diff.tableDiffs.adds, tables, tableSimilarity, refused); len(pairs) > 0 {
+	if pairs := possiblePairs(diff.tableDiffs.deletes, diff.tableDiffs.adds, tables, tableSimilarity(current, target), refused); len(pairs) > 0 {
 		return renameGroup{pairs: pairs}, nil
 	}
 	for _, d := range diff.tableDiffs.alters {
@@ -341,23 +341,50 @@ func possiblePairs[S schema.Object](
 }
 
 // tableSimilarity counts the columns with the same name, and those with the same type once more. A table that has
-// both another name and another schema is another table.
-func tableSimilarity(dropped, added schema.Table) int {
-	if dropped.SchemaName != added.SchemaName && dropped.EscapedName != added.EscapedName {
-		return 0
-	}
-	similarity := 0
-	for _, c := range dropped.Columns {
-		i := slices.IndexFunc(added.Columns, func(a schema.Column) bool { return a.Name == c.Name })
-		if i < 0 {
-			continue
+// both another name and another schema is another table. Of a table that shares a column, it counts the foreign keys
+// that the added table keeps as well: one of its own with the same definition, and one of another table that
+// referenced the dropped table and references the added one under the same name.
+func tableSimilarity(current, target schema.Schema) func(dropped, added schema.Table) int {
+	return func(dropped, added schema.Table) int {
+		if dropped.SchemaName != added.SchemaName && dropped.EscapedName != added.EscapedName {
+			return 0
 		}
-		similarity++
-		if !changesColumnType(c, added.Columns[i]) {
+		similarity := 0
+		for _, c := range dropped.Columns {
+			i := slices.IndexFunc(added.Columns, func(a schema.Column) bool { return a.Name == c.Name })
+			if i < 0 {
+				continue
+			}
 			similarity++
+			if !changesColumnType(c, added.Columns[i]) {
+				similarity++
+			}
 		}
+		if similarity == 0 {
+			return 0
+		}
+		for _, old := range current.ForeignKeyConstraints {
+			if slices.ContainsFunc(target.ForeignKeyConstraints, func(kept schema.ForeignKeyConstraint) bool {
+				return keepsForeignKey(dropped.SchemaQualifiedName, added.SchemaQualifiedName, old, kept)
+			}) {
+				similarity++
+			}
+		}
+		return similarity
 	}
-	return similarity
+}
+
+// keepsForeignKey reports whether the foreign key of the target is the one of the current schema, when the dropped
+// table became the added one.
+func keepsForeignKey(dropped, added schema.SchemaQualifiedName, old, kept schema.ForeignKeyConstraint) bool {
+	switch {
+	case old.OwningTable == dropped:
+		return kept.OwningTable == added && kept.ConstraintDef == old.ConstraintDef
+	case old.ForeignTable == dropped:
+		return kept.OwningTable == old.OwningTable && kept.EscapedName == old.EscapedName && kept.ForeignTable == added
+	default:
+		return false
+	}
 }
 
 // columnSimilarity is 0 when no statement turns the dropped column into the added one. The type counts most.

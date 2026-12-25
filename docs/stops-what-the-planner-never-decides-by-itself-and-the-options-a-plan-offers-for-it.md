@@ -86,6 +86,14 @@ Option — one way to go on, with every statement that depends on the choice.
 - Where several dropped objects fit several new ones, the plan has a stop for the
   most similar pairs, and the comments of both its options MUST name the other
   pairs.
+  - A pair of tables MUST count as more similar for each column that both have
+    under the same name, once more where its type is the same, and for each
+    foreign key that the added table keeps.
+  - A foreign key MUST count as kept where the added table has one of the same
+    definition, or where another table that referenced the dropped table
+    references the added one under the same constraint name.
+    Reason: a new table of the same columns whose key references another table
+    is not where the rows belong.
 - Where two renames could be the two crosswise ones, the comments MUST say that
   keeping both can swap the values.
 - A possible rename that does not reach the target MUST NOT be an option. The
