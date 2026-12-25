@@ -87,6 +87,17 @@ func (g *columnGroupPlanner) refuseAll(reason error) error {
 	return refused
 }
 
+// refusePath refuses the renames of a path that does not reach the end, so that the group is planned without them.
+func (g *columnGroupPlanner) refusePath(path *columnRenamePath) error {
+	var refused refusedRenames
+	for _, pair := range g.pairs {
+		if path.source[pair.newColumn] == pair.column {
+			refused = refused.with(&refusedRename{pair: pair, reason: shortReason(path.err)})
+		}
+	}
+	return refused
+}
+
 // choices runs the renames of every path. The first path runs in the temporary database of the group.
 func (g *columnGroupPlanner) choices(ctx context.Context, path columnRenamePath, left []possibleRename, isFirstPath bool) (*columnRenameChoice, error) {
 	if len(left) == 0 {
@@ -145,7 +156,9 @@ func (g *columnGroupPlanner) close(ctx context.Context) (schema.Schema, error) {
 	end := g.end()
 	for i, path := range g.paths {
 		path.closing, path.err = generateMigrationStatements(path.renamed, end, g.options)
+		unchecked := 0
 		if i == 0 {
+			unchecked = 1
 			// The temporary database is where this path left it, and the next group starts from the end of this one.
 			if path.err == nil && len(path.closing) > 0 {
 				path.err = executeStatementsIgnoreTimeouts(ctx, g.tempDb.ConnPool, withOption(path.closing, 0))
@@ -154,10 +167,11 @@ func (g *columnGroupPlanner) close(ctx context.Context) (schema.Schema, error) {
 				end, path.err = rereadSchema(ctx, g.tempDb, end, g.options)
 			}
 			if path.err != nil {
-				return schema.Schema{}, errors.Join(ctx.Err(), g.refuseAll(shortReason(path.err)))
+				return schema.Schema{}, errors.Join(ctx.Err(), g.refusePath(path))
 			}
-		} else if path.err == nil && g.options.validatePlan {
-			for option := range mostOptions(path.closing) {
+		}
+		if path.err == nil && g.options.validatePlan {
+			for option := unchecked; option < mostOptions(path.closing); option++ {
 				if path.err = validateStatements(ctx, g.start, end, slices.Concat(path.renames, withOption(path.closing, option)), g.options); path.err != nil {
 					break
 				}
@@ -166,11 +180,26 @@ func (g *columnGroupPlanner) close(ctx context.Context) (schema.Schema, error) {
 		if ctx.Err() != nil {
 			return schema.Schema{}, ctx.Err()
 		}
-		path.closing = keepDrops(path.closing, func(object string) bool {
-			return slices.ContainsFunc(path.declined, func(column string) bool { return columnObject(g.pairs[0].table, column) == object })
-		})
+		path.closing = keepOnlyOptions(path.closing, path.followsFromDrops(g.pairs[0].table))
 	}
 	return end, nil
+}
+
+// followsFromDrops reports whether the only option of a stop is a part of an option to drop a column that was kept:
+// the drop, and the new expression of a generated column that reads the dropped one.
+func (p *columnRenamePath) followsFromDrops(table schema.SchemaQualifiedName) func(object, option string) bool {
+	drops, recomputes := make(map[string]bool), make(map[string]bool)
+	for _, column := range p.declined {
+		drops[columnObject(table, column)] = true
+	}
+	for _, column := range buildSchemaObjByNameMap(p.renamed.Tables)[table.GetName()].Columns {
+		if slices.ContainsFunc(column.GenerationDependsOnColumns, func(read string) bool { return slices.Contains(p.declined, read) }) {
+			recomputes[columnObject(table, column.Name)] = true
+		}
+	}
+	return func(object, option string) bool {
+		return option == optionDrop && drops[object] || option == optionSetExpression && recomputes[object]
+	}
 }
 
 // statements returns the stop of a column with everything inside its options, or the end of a path.

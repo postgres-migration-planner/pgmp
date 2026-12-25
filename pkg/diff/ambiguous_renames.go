@@ -109,12 +109,20 @@ func (r refusedRenames) with(refused *refusedRename) refusedRenames {
 	return append(slices.Clip(r), refused)
 }
 
-// comment adds to the stop of a dropped object that it was not possible to offer a rename.
+// comment adds to the stop of a vanished object, also to one inside an option, the renames that it does not offer. The
+// option that loses the data says so, and the first one where there is none.
 func (r refusedRenames) comment(statements []Statement) {
 	for _, stmt := range statements {
 		stop, ok := stmt.StoredData.(*Stop)
 		if !ok {
 			continue
+		}
+		about := &stop.Options[0]
+		for i := range stop.Options {
+			if name := stop.Options[i].Name; name == optionDrop || name == optionDropAndCreate {
+				about = &stop.Options[i]
+			}
+			r.comment(stop.Options[i].Statements)
 		}
 		var withoutOption []string
 		for _, refused := range r {
@@ -123,12 +131,12 @@ func (r refusedRenames) comment(statements []Statement) {
 			case errors.Is(refused.reason, errTooManyColumnRenamePaths):
 				withoutOption = append(withoutOption, refused.pair.to())
 			default:
-				stop.Options[0].Comment += refused.comment()
+				about.Comment += refused.comment()
 			}
 		}
 		if len(withoutOption) > 0 {
-			stop.Options[0].Name = optionDropAndCreate // The plan creates the candidates.
-			stop.Options[0].Comment += aboutMissingRename(strings.Join(withoutOption, " or "), tooManyPathsReason("column"))
+			about.Name = optionDropAndCreate // The plan creates the candidates.
+			about.Comment += aboutMissingRename(strings.Join(withoutOption, " or "), tooManyPathsReason("column"))
 		}
 	}
 }
@@ -148,9 +156,9 @@ func generateStatementsWithRenames(ctx context.Context, current, target schema.S
 }
 
 // maxRenamePaths is the most paths through the stops of vanished tables, or of the vanished columns of a table that
-// share candidates, that a plan holds. Each path is the rest
-// of the plan once more, validated in a temporary database of its own, and their number grows faster than
-// exponentially with the tables. Past it the only option of these stops is drop-and-create.
+// share candidates. Each path is planned and validated in a temporary database of its own, one of tables holds the rest
+// of the plan once more, and their number grows faster than exponentially with the objects that vanish. Past it the
+// only option of these stops is drop-and-create.
 //
 // Measured with a change of a large schema whose plan alone has 1,275 lines and takes 1 minute: 13 paths gave 18,046
 // lines in 17.5 minutes, which is 1,400 lines and 1.3 minutes for each path. Two tables with three candidates have 13.
@@ -308,18 +316,18 @@ func (p renamePlanner) planColumns(ctx context.Context, before []Statement, from
 			return nil, err
 		}
 		refused.comment(statements)
-		return keepDrops(statements, func(object string) bool {
-			return slices.ContainsFunc(declined, func(table schema.SchemaQualifiedName) bool { return tableObject(table) == object })
+		return keepOnlyOptions(statements, func(object, option string) bool {
+			return option == optionDrop && slices.ContainsFunc(declined, func(table schema.SchemaQualifiedName) bool { return tableObject(table) == object })
 		}), nil
 	}
 }
 
-// keepDrops puts the drop of each declined object in place of its stop.
-func keepDrops(statements []Statement, isDeclined func(object string) bool) []Statement {
+// keepOnlyOptions puts the only option of a stop in place of it, where that option is a part of one that was kept.
+func keepOnlyOptions(statements []Statement, isPartOfKept func(object, option string) bool) []Statement {
 	var kept []Statement
 	for _, stmt := range statements {
 		stop, ok := stmt.StoredData.(*Stop)
-		if ok && len(stop.Options) == 1 && stop.Options[0].Name == optionDrop && isDeclined(stop.Object) {
+		if ok && len(stop.Options) == 1 && isPartOfKept(stop.Object, stop.Options[0].Name) {
 			kept = append(kept, stop.Options[0].Statements...)
 			continue
 		}

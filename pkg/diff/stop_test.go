@@ -784,6 +784,14 @@ func TestAVanishedColumnHasAnOptionForEachCandidate(t *testing.T) {
 			expect: "0",
 		},
 		{
+			name:   "a generated column goes with the candidate that it reads",
+			old:    `CREATE TABLE t (id INT, a INT, total INT GENERATED ALWAYS AS (id + a) STORED); INSERT INTO t VALUES (1, 100);`,
+			new:    `CREATE TABLE t (id INT, b INT, c INT, total INT GENERATED ALWAYS AS (id + c) STORED);`,
+			path:   []string{`rename-to "c"`},
+			query:  "SELECT total + c FROM t",
+			expect: "201",
+		},
+		{
 			name:   "a key that another table references goes with the rows",
 			old:    referenced,
 			new:    `CREATE TABLE t (b INT NOT NULL DEFAULT 0, c INT PRIMARY KEY); CREATE TABLE r (t_id INT REFERENCES t);`,
@@ -1164,6 +1172,41 @@ func TestAnOptionThatTheServerCannotDoIsNotOffered(t *testing.T) {
 		assert.Contains(t, statements[0].Stop().Options[0].Comment, "SET EXPRESSION needs PostgreSQL 17")
 	}
 	assert.Equal(t, map[string][]string{`column "public"."t"."a"`: expected}, stopstest.Options(statements))
+}
+
+// TestACandidateThatCannotBeRenamedToLeavesTheOthers: the option that loses the values says what is missing and why.
+func TestACandidateThatCannotBeRenamedToLeavesTheOthers(t *testing.T) {
+	server := newRowsServer(t)
+	pool, _ := server.database(t, `CREATE TABLE t (a INT);`)
+	statements := server.generate(t, pool, `CREATE TYPE mood AS ENUM ('ok'); CREATE TABLE t (b mood, c INT);`).Statements
+	assert.Equal(t, map[string][]string{`column "public"."t"."a"`: {`rename-to "c"`, "drop-and-create"}}, stopstest.Options(statements))
+	for _, stmt := range statements {
+		if stop := stmt.Stop(); stop != nil {
+			assert.Empty(t, stop.Options[0].Comment)
+			assert.Contains(t, stop.Options[1].Comment, `It could have become column "public"."t"."b"`)
+			assert.Contains(t, stop.Options[1].Comment, "make the rename a change of its own")
+		}
+	}
+}
+
+// TestARenameThatChangesWhatAnotherColumnIsComputedFromAsksAboutThatOne: the expression of the generated column reads
+// the other candidate, so the rename to the first one computes its values again. Before PostgreSQL 17 no statement does
+// that, and only the other candidate is left.
+func TestARenameThatChangesWhatAnotherColumnIsComputedFromAsksAboutThatOne(t *testing.T) {
+	server := newRowsServer(t)
+	pool, _ := server.database(t, `CREATE TABLE t (id INT, a INT, total INT GENERATED ALWAYS AS (id + a) STORED); INSERT INTO t VALUES (1, 100);`)
+	const target = `CREATE TABLE t (id INT, b INT, c INT DEFAULT 5, total INT GENERATED ALWAYS AS (id + c) STORED);`
+	options := stopstest.Options(server.generate(t, pool, target).Statements)
+	if queryText(t, pool, "SELECT current_setting('server_version_num')::int >= 170000") == "false" {
+		assert.Equal(t, map[string][]string{`column "public"."t"."a"`: {`rename-to "c"`}}, options)
+		return
+	}
+	assert.Equal(t, map[string][]string{
+		`column "public"."t"."a"`:     {`rename-to "b"`, `rename-to "c"`, "drop-and-create"},
+		`column "public"."t"."total"`: {"set-expression"},
+	}, options)
+	require.NoError(t, server.migrate(t, pool, target, `rename-to "b"`, "set-expression"))
+	assert.Equal(t, "100,6", queryText(t, pool, "SELECT b || ',' || total FROM t"))
 }
 
 // TestAPlanIsTheSameForTheSameSchemas: only the names of temporary objects are drawn at random.

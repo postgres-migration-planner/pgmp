@@ -70,9 +70,11 @@ Option — one way to go on, with every statement that depends on the choice.
 
 Candidate — a new table that a table which disappears could have become: one of the same schema with a column of the same name, or one of the same name with a column of the same name in another schema.
 
+Candidate of a column — a new column of the same table into which a statement can turn the one that disappears.
+
 - A table that disappears while a candidate appears MUST be a stop.
 - The stop of a table MUST have an option for each candidate.
-  - Where the stops of tables would have more paths than `maxTableRenamePaths`
+  - Where the stops of tables would have more paths than `maxRenamePaths`
     (`pkg/diff/ambiguous_renames.go`), `drop-and-create` is the only option of each of them.
     Reason: each path holds the rest of the plan once more and is validated in a temporary database of its own, and
     their number grows faster than exponentially with the tables that disappear.
@@ -103,17 +105,28 @@ Candidate — a new table that a table which disappears could have become: one o
 - `drop-and-create` MUST drop the table without a stop of its own for the drop.
 - A renamed table MUST be compared with the target again, so that a column that was renamed in it has a stop of its
   own.
-- A column that disappears while one appears in its table MUST be a stop with the options `rename` and
-  `drop-and-create`.
-  - Where the new type does not hold every value, `rename` also changes the type
-    with an expression that a person writes.
-  - A generated column fits only one with the same type and expression.
-- Both options of the stop of a column MUST lead to the same schema.
-  Reason: the rest of the plan is then right after each.
-- Where several dropped columns of a table fit several new ones, the plan has a stop for the most similar pairs, and
-  the comments of both its options MUST name the other pairs.
-- Where two renames of columns could be the two crosswise ones, the comments MUST say that keeping both can swap the
-  values.
+- A column that disappears while a candidate appears MUST be a stop.
+- The stop of a column MUST have an option for each candidate, named `rename-to` and the column, as in
+  `rename-to "amount"`.
+  - Where the stops of columns that share candidates would have more paths than `maxRenamePaths`,
+    `drop-and-create` is the only option of each of them.
+    Reason: each path is planned and validated in a temporary database of its own.
+- The stop of a column MUST have the option `drop-and-create`.
+- Where the new type does not hold every value, the option of the candidate MUST also change the type with an
+  expression that a person writes.
+- A generated column MUST be a candidate only of one with the same type and expression.
+- The candidates of a column MUST come in the order of similarity, where the kept values and the type count most.
+- The stop of another column that disappears MUST be inside each option of the first where the two share candidates,
+  directly or through other columns, with the candidates that the option leaves free.
+- The stops of columns that share no candidate MUST come after one another.
+- Every path through the stops of columns that share candidates MUST lead to one schema.
+  Reason: the rest of the plan is then there once, after them.
+  - That schema has no foreign key, check constraint or index that the target does not have where the paths
+    leave them different.
+    Reason: PostgreSQL checks them against the rows, and those of a new column can fail where the target does not ask.
+- `drop-and-create` MUST drop the column, and compute a stored generated column that read it again, without a stop of
+  their own.
+- Another step of a path that is a stop MUST be one inside the option.
 - A possible rename that does not reach the target MUST NOT be an option.
 - The comment of `drop` or `drop-and-create` MUST name every possible rename that is not an option, give the reason
   (a view that still has the new name, or too many paths, for example) and say that the rename can be a change of its
@@ -134,7 +147,7 @@ Path — the options that a person keeps, one for each stop on the way, in the o
 ```sql
 -- pgmp:stop 1 column "public"."orders"."total"
 DO $pgmp$ BEGIN RAISE EXCEPTION USING MESSAGE = 'decide about column "public"."orders"."total": …'; END $pgmp$;
--- pgmp:option rename
+-- pgmp:option rename-to "amount"
 ALTER TABLE "public"."orders" RENAME COLUMN "total" TO "amount";
 -- pgmp:option drop-and-create
 -- Loses the data of column "public"."orders"."total".
