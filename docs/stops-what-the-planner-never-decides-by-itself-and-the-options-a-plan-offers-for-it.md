@@ -35,6 +35,9 @@ Option — one way to go on, with every statement that depends on the choice.
 - What a materialized view holds MUST NOT count as stored data. Reason: its query
   gives it again.
 - A dropped table or column MUST be a stop.
+- An attribute that is dropped from a composite type of which a table column holds values MUST be a stop.
+  - A table column holds values of a type also inside an array, a domain, a range, another composite type or a row.
+- The comment of its option MUST name every table column that loses values.
 - A dropped sequence or identity MUST be a stop.
   - A sequence that goes with its column or table is part of the stop of that
     one.
@@ -126,6 +129,10 @@ Candidate — a new table that a table which disappears could have become: one o
   Reason: what a dropped object takes along can be something that no statement is planned for on a renamed one.
 - Where `drop-and-create` does not reach the target, the comment of each option that renames MUST give the reason.
   - Where no option renames, the plan fails with that reason.
+
+- The stop of a dropped attribute MUST have the single option `drop`.
+- The comment of that option MUST name every attribute that the same plan adds to the type, as what the dropped one
+  could have become, and say that the rename can be a change of its own.
 
 A column that is created fills the rows with the default of the target. It keeps
 the old default, or none, when the new one draws from a sequence or calls a

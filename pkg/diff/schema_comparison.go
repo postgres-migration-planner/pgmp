@@ -49,6 +49,9 @@ func schemaComparisonOptions(planOptions *planOptions) cmp.Options {
 		// It decides whether a plan is refused. Validation skips default privileges, so the migrated schema has
 		// none to precede.
 		cmpopts.IgnoreFields(schema.Extension{}, "PrecedesDefaultPrivileges"),
+		// They follow from the other objects, which are compared, or belong to objects that validation re-creates
+		// the current schema without.
+		cmpopts.IgnoreFields(schema.CompositeType{}, "TableColumns", "AttributeReaders"),
 		// How a column added to existing rows is stored, not what it is.
 		cmpopts.IgnoreFields(schema.Column{}, "HasMissingValOptimization"),
 		// What an object depends on is read from the catalog in no particular order.

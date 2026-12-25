@@ -93,7 +93,7 @@ const (
 )
 
 // stopKind is a step that the planner never takes by itself. The types of this package that implement it are
-// all there are: ambiguousRename, vanishedTable, droppedTable, droppedColumn, droppedSequence, droppedIdentity, droppedExtension,
+// all there are: ambiguousRename, vanishedTable, droppedTable, droppedColumn, droppedAttribute, droppedSequence, droppedIdentity, droppedExtension,
 // updatedExtension, changedType, changedExpression, recreatedColumn, changedNextValue, unprovenDefault,
 // unloggedRelation and unjudgedStatement.
 type stopKind interface {

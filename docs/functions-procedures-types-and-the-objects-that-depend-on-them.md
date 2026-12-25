@@ -55,9 +55,22 @@ instead; see
 - Attributes added at the end of a composite type are added in place
   (`ALTER TYPE … ADD ATTRIBUTE`), whatever uses the type. They are `NULL` in the
   values that a table holds.
+- Attributes dropped from a type of which a table column holds values are
+  dropped in place (`ALTER TYPE … DROP ATTRIBUTE`), without rewriting the table.
+  Each one is a
+  [stop](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md#what-is-a-stop).
+- An attribute is dropped in place after everything that reads it stops doing so.
+  SQL-standard function bodies, views, materialized views and triggers that read
+  it are dropped before and created again after, and so are indexes and extended
+  statistics that the plan changes. Everything that uses the type is created or
+  changed after it. What else reads the attribute makes the plan
+  [refuse](migrations-the-tool-refuses-and-the-limits-of-ordering-and-re-creation.md).
+- PostgreSQL does not record which PL/pgSQL and string bodies read an attribute.
+  Its drop carries a `HAS_UNTRACKABLE_DEPENDENCIES` hazard.
 - Any other change of the attributes re-creates the type and, with it, the
-  functions and procedures that use it. It is refused for a type used by a table
-  column.
+  functions and procedures that use it, and so does an attribute dropped from a
+  type that no table column holds. It is refused for a type that a table column
+  holds.
 - A domain is created after the domains its base type and its check
   constraints name, and dropped before them. A check names a domain when
   PostgreSQL records it for that constraint, as a `::regtype` constant does. It is

@@ -696,7 +696,7 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 		expectedPlanErrorIs: diff.ErrNotImplemented,
 	},
 	{
-		name: "remove the last attribute of a composite type used by a table is unsupported",
+		name: "drop the last attribute of a composite type used by a table",
 		oldSchemaDDL: []string{`
             CREATE TYPE pair AS (a int, b text);
             CREATE TABLE users (id int, attrs pair);
@@ -705,8 +705,311 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
             CREATE TYPE pair AS (a int);
             CREATE TABLE users (id int, attrs pair);
 		`},
-		expectedPlanErrorIs: diff.ErrNotImplemented,
+		keptOptions:         []string{"drop"},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
+		expectedPlanDDL:     []string{`ALTER TYPE "public"."pair" DROP ATTRIBUTE "b"`},
 	},
+	{
+		name: "drop attributes of a composite type and add others at its end, with a comment on one that moves",
+		oldSchemaDDL: []string{`
+            CREATE TYPE pair AS ("A" int, b text, c int, d int);
+            COMMENT ON COLUMN pair.b IS 'the second';
+            COMMENT ON COLUMN pair.c IS 'the third';
+            COMMENT ON COLUMN pair.d IS 'the fourth';
+            CREATE TABLE users (id int, attrs pair[]);
+		`},
+		newSchemaDDL: []string{`
+            CREATE TYPE pair AS (b text, d int, e int, f int);
+            COMMENT ON COLUMN pair.b IS 'the second';
+            COMMENT ON COLUMN pair.d IS 'the last that stays';
+            CREATE TABLE users (id int, attrs pair[]);
+		`},
+		keptOptions:         []string{"drop", "drop"},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
+		expectedPlanDDL: []string{
+			`ALTER TYPE "public"."pair" DROP ATTRIBUTE "A"`,
+			`ALTER TYPE "public"."pair" DROP ATTRIBUTE "c"`,
+			`ALTER TYPE "public"."pair" ADD ATTRIBUTE "e" integer, ADD ATTRIBUTE "f" integer`,
+			`COMMENT ON COLUMN "public"."pair"."d" IS 'the last that stays'`,
+		},
+	},
+	{
+		name: "drop an attribute that a SQL-standard function reads, while the plan changes the function to need the new shape",
+		oldSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int, b int);
+            CREATE TABLE users (id int, attrs pair);
+            CREATE FUNCTION sum_of(p pair) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT (p).a + (p).b; END;
+            CREATE FUNCTION swapped(p pair) RETURNS pair LANGUAGE sql BEGIN ATOMIC SELECT ROW((p).b, (p).a)::pair; END;
+            CREATE FUNCTION made(x int) RETURNS pair LANGUAGE sql BEGIN ATOMIC SELECT ROW(x, x)::pair; END;
+		`},
+		newSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int);
+            CREATE TABLE users (id int, attrs pair);
+            CREATE FUNCTION sum_of(p pair) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT (p).a; END;
+            CREATE FUNCTION swapped(p pair) RETURNS pair LANGUAGE sql BEGIN ATOMIC SELECT ROW((p).a)::pair; END;
+            CREATE FUNCTION made(x int) RETURNS pair LANGUAGE sql BEGIN ATOMIC SELECT ROW(x)::pair; END;
+		`},
+		keptOptions:         []string{"drop"},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
+	},
+	{
+		name: "drop an attribute that views, a trigger, an index and statistics read, and that goes with a dropped table and function",
+		oldSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int, b int);
+            CREATE TABLE users (id int, attrs pair);
+            CREATE TABLE gone (attrs pair, CHECK ((attrs).b > 0));
+            CREATE VIEW read AS SELECT id, (attrs).a, (attrs).b AS c FROM users;
+            CREATE VIEW read_again AS SELECT id, c FROM read;
+            CREATE MATERIALIZED VIEW stored AS SELECT id, (attrs).b AS c FROM users;
+            CREATE INDEX stored_id ON stored (id);
+            CREATE INDEX users_b ON users (((attrs).b));
+            CREATE UNIQUE INDEX users_id_b ON users (id, ((attrs).b));
+            CREATE STATISTICS users_stats ON id, ((attrs).b) FROM users;
+            CREATE FUNCTION noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+            CREATE TRIGGER users_changed BEFORE UPDATE ON users FOR EACH ROW WHEN ((NEW.attrs).b > 0) EXECUTE FUNCTION noop();
+            CREATE FUNCTION gone_too(p pair) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT (p).b; END;
+		`},
+		newSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int);
+            CREATE TABLE users (id int, attrs pair);
+            CREATE VIEW read AS SELECT id, (attrs).a, (attrs).a AS c FROM users;
+            CREATE VIEW read_again AS SELECT id, c FROM read;
+            CREATE MATERIALIZED VIEW stored AS SELECT id, (attrs).a AS c FROM users;
+            CREATE INDEX stored_id ON stored (id);
+            CREATE UNIQUE INDEX users_id_b ON users (id, ((attrs).a));
+            CREATE STATISTICS users_stats ON id, ((attrs).a) FROM users;
+            CREATE FUNCTION noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+            CREATE TRIGGER users_changed BEFORE UPDATE ON users FOR EACH ROW WHEN ((NEW.attrs).a > 0) EXECUTE FUNCTION noop();
+		`},
+		keptOptions: []string{"drop", "drop"},
+		expectedHazardTypes: []diff.MigrationHazardType{
+			diff.MigrationHazardTypeHasUntrackableDependencies,
+			diff.MigrationHazardTypeIndexDropped,
+			diff.MigrationHazardTypeIndexBuild,
+			diff.MigrationHazardTypeCorrectness,
+			diff.MigrationHazardTypeImpactsDatabasePerformance,
+		},
+	},
+	{
+		name: "drop attributes whose types are dropped with them",
+		oldSchemaDDL: []string{`
+            CREATE TYPE a_inner AS (n int);
+            CREATE DOMAIN positive AS int CHECK (VALUE > 0);
+            CREATE TYPE mood AS ENUM ('good', 'bad');
+            CREATE TABLE a_table (id int);
+            CREATE TYPE pair AS (a int, b a_inner, c positive, d a_table, e mood);
+            CREATE TABLE users (id int, attrs pair);
+		`},
+		newSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int);
+            CREATE TABLE users (id int, attrs pair);
+		`},
+		keptOptions:         []string{"drop", "drop", "drop", "drop", "drop"},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
+	},
+	{
+		name: "drop an attribute of a composite type that only a table of a schema that the plan leaves out holds, and rename a column",
+		oldSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int, b int);
+            CREATE TABLE users (id int, n int);
+            CREATE SCHEMA other;
+            CREATE TABLE other.holder (attrs pair);
+		`},
+		newSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int);
+            CREATE TABLE users (id int, m int);
+            CREATE SCHEMA other;
+            CREATE TABLE other.holder (attrs pair);
+		`},
+		planOpts:            []diff.PlanOpt{diff.WithIncludeSchemas("public")},
+		keptOptions:         []string{"rename", "drop"},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeHasUntrackableDependencies},
+		expectedPlanDDL: []string{
+			`ALTER TABLE "public"."users" RENAME COLUMN "n" TO "m"`,
+			`ALTER TYPE "public"."pair" DROP ATTRIBUTE "b"`,
+		},
+	},
+	{
+		name: "drop an attribute of a composite type that no table column holds re-creates the type",
+		oldSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int, b int);
+            CREATE FUNCTION first_of(p pair) RETURNS int LANGUAGE sql AS 'SELECT (p).a';
+		`},
+		newSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int);
+            CREATE FUNCTION first_of(p pair) RETURNS int LANGUAGE sql AS 'SELECT (p).a';
+		`},
+	},
+}
+
+// TestRefusedAttributeChange: a plan that cannot change a type in place says which types, columns and objects are in
+// the way.
+func TestRefusedAttributeChange(t *testing.T) {
+	runTestCases(t, refusedAttributeChangeCases)
+}
+
+func refusedAttributeDrop(name, readerDDL string, planOpts []diff.PlanOpt, errorContains string) acceptanceTestCase {
+	return acceptanceTestCase{
+		name: name,
+		oldSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int, b int);
+            CREATE TABLE users (id int, attrs pair, n int);
+		`, readerDDL},
+		newSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int);
+            CREATE TABLE users (id int, attrs pair, n int);
+		`},
+		planOpts:                  planOpts,
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: errorContains,
+	}
+}
+
+var refusedAttributeChangeCases = []acceptanceTestCase{
+	{
+		name: "every type with its columns and attributes",
+		oldSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int, b text, c int);
+            CREATE TYPE outer_pair AS (p pair, label text);
+            CREATE DOMAIN positive AS int;
+            CREATE TYPE counted AS (n positive);
+            CREATE TABLE users (id int, attrs pair, nested outer_pair[]);
+            CREATE TABLE others (label outer_pair, attrs pair);
+            CREATE TABLE counters (value counted);
+		`},
+		newSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int, d int, b varchar, c int);
+            CREATE TYPE outer_pair AS (label text, p pair);
+            CREATE DOMAIN positive AS bigint;
+            CREATE TYPE counted AS (n positive);
+            CREATE TABLE users (id int, attrs pair, nested outer_pair[]);
+            CREATE TABLE others (label outer_pair, attrs pair);
+            CREATE TABLE counters (value counted);
+		`},
+		expectedPlanErrorIs: diff.ErrNotImplemented,
+		expectedPlanErrorContains: `changing attributes of composite types used by table columns, other than dropping some and adding others at the end:
+- "public"."outer_pair", which column "public"."others"."label", column "public"."users"."nested" has: the order of the attributes "p", "label" becomes "label", "p"
+- "public"."pair", which column "public"."others"."attrs", column "public"."others"."label", column "public"."users"."attrs", column "public"."users"."nested" has: attribute "b" text COLLATE "pg_catalog"."default" becomes "b" character varying COLLATE "pg_catalog"."default"; attribute "d" is new before "b"
+- "public"."counted", which column "public"."counters"."value" has: an attribute has the type "public"."positive", which the plan would re-create`,
+	},
+	refusedAttributeDrop("a check constraint reads the attribute",
+		`ALTER TABLE users ADD CONSTRAINT b_is_set CHECK ((attrs).b > 0)`, nil,
+		`constraint b_is_set on table users, which reads attribute "public"."pair"."b"`),
+	refusedAttributeDrop("a policy reads the attribute",
+		`CREATE POLICY own ON users USING ((attrs).b > 0)`, nil,
+		`policy own on table users, which reads attribute "public"."pair"."b"`),
+	refusedAttributeDrop("a column default reads the attribute",
+		`ALTER TABLE users ALTER COLUMN n SET DEFAULT ('(1,2)'::pair).b`, nil,
+		`default value for column n of table users, which reads attribute "public"."pair"."b"`),
+	refusedAttributeDrop("a procedure reads the attribute",
+		`CREATE PROCEDURE store(p pair) LANGUAGE sql BEGIN ATOMIC INSERT INTO users (id) VALUES ((p).b); END`, nil,
+		`store(pair), which reads attribute "public"."pair"."b"`),
+	refusedAttributeDrop("a view of a schema that the plan leaves out reads the attribute",
+		`CREATE SCHEMA other; CREATE VIEW other.read AS SELECT (attrs).b FROM users`, []diff.PlanOpt{diff.WithIncludeSchemas("public")},
+		`view other.read, which reads attribute "public"."pair"."b"`),
+	{
+		name: "a view of a schema that the plan leaves out reads the attribute while a column could have been renamed",
+		oldSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int, b int);
+            CREATE TABLE users (id int, attrs pair, n int);
+            CREATE SCHEMA other;
+            CREATE VIEW other.read AS SELECT (attrs).b FROM users;
+		`},
+		newSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int);
+            CREATE TABLE users (id int, attrs pair, m int);
+		`},
+		planOpts:                  []diff.PlanOpt{diff.WithIncludeSchemas("public")},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `view other.read, which reads attribute "public"."pair"."b"`,
+	},
+	{
+		name: "an index that reads the attribute goes only after the table has another replica identity",
+		oldSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int, b int);
+            CREATE TABLE users (id int NOT NULL, attrs pair);
+            CREATE INDEX users_b ON users (((attrs).b));
+		`},
+		newSchemaDDL: []string{`
+            CREATE TYPE pair AS (a int);
+            CREATE TABLE users (id int NOT NULL, attrs pair);
+            CREATE UNIQUE INDEX users_id ON users (id);
+            ALTER TABLE users REPLICA IDENTITY USING INDEX users_id;
+		`},
+		expectedPlanErrorIs:       diff.ErrNotImplemented,
+		expectedPlanErrorContains: `no order of the statements drops the attribute after index users_b, which reads attribute "public"."pair"."b"`,
+	},
+}
+
+// TestDroppedAttributeOnRows drops attributes of types whose values the rows hold. The other values stay.
+func TestDroppedAttributeOnRows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, old, rows, new string
+		keptOptions          []string
+		expected             string
+	}{
+		{
+			name:        "the last one",
+			old:         `CREATE TYPE pair AS (a int, b text); CREATE TABLE users (id int, attrs pair);`,
+			rows:        `INSERT INTO users VALUES (1, (7, 'seven')), (2, NULL);`,
+			new:         `CREATE TYPE pair AS (a int); CREATE TABLE users (id int, attrs pair);`,
+			keptOptions: []string{"drop"},
+			expected:    `{"id": 1, "attrs": {"a": 7}} {"id": 2, "attrs": null}`,
+		},
+		{
+			name:        "a middle one",
+			old:         `CREATE TYPE triple AS (a int, b text, c int); CREATE TABLE users (id int, attrs triple);`,
+			rows:        `INSERT INTO users VALUES (1, (7, 'seven', 8));`,
+			new:         `CREATE TYPE triple AS (a int, c int); CREATE TABLE users (id int, attrs triple);`,
+			keptOptions: []string{"drop"},
+			expected:    `{"id": 1, "attrs": {"a": 7, "c": 8}}`,
+		},
+		{
+			name: "in an array, a nested type, a domain and a row",
+			old: `CREATE TYPE pair AS (a int, b text); CREATE TYPE outer_pair AS (p pair, label text); CREATE DOMAIN some_pair AS pair;
+				CREATE TABLE inner_row (p pair); CREATE TABLE users (many pair[], nested outer_pair, other some_pair, whole inner_row);`,
+			rows: `INSERT INTO users VALUES (ARRAY[(1, 'x'), (2, 'y')]::pair[], ((3, 'z'), 'kept'), (4, 'w'), ROW((5, 'v')::pair));`,
+			new: `CREATE TYPE pair AS (a int); CREATE TYPE outer_pair AS (p pair, label text); CREATE DOMAIN some_pair AS pair;
+				CREATE TABLE inner_row (p pair); CREATE TABLE users (many pair[], nested outer_pair, other some_pair, whole inner_row);`,
+			keptOptions: []string{"drop"},
+			expected:    `{"many": [{"a": 1}, {"a": 2}], "other": {"a": 4}, "whole": {"p": {"a": 5}}, "nested": {"p": {"a": 3}, "label": "kept"}}`,
+		},
+		{
+			name:        "only in a nested type",
+			old:         `CREATE TYPE pair AS (a int, b text); CREATE TYPE outer_pair AS (p pair, label text); CREATE TABLE users (nested outer_pair);`,
+			rows:        `INSERT INTO users VALUES (((3, 'z'), 'kept'));`,
+			new:         `CREATE TYPE pair AS (a int); CREATE TYPE outer_pair AS (p pair, label text); CREATE TABLE users (nested outer_pair);`,
+			keptOptions: []string{"drop"},
+			expected:    `{"nested": {"p": {"a": 3}, "label": "kept"}}`,
+		},
+		{
+			name:        "one while another is added",
+			old:         `CREATE TYPE pair AS (a int, b text); CREATE TABLE users (id int, attrs pair);`,
+			rows:        `INSERT INTO users VALUES (1, (7, 'seven'));`,
+			new:         `CREATE TYPE pair AS (b text, c int); CREATE TABLE users (id int, attrs pair);`,
+			keptOptions: []string{"drop"},
+			expected:    `{"id": 1, "attrs": {"b": "seven", "c": null}}`,
+		},
+		{
+			name: "one that a function which the plan changes reads",
+			old: `CREATE TYPE pair AS (a int, b int); CREATE TABLE users (id int, attrs pair);
+				CREATE FUNCTION best_of(p pair) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT (p).b; END;`,
+			rows: `INSERT INTO users VALUES (1, (7, 8));`,
+			new: `CREATE TYPE pair AS (a int); CREATE TABLE users (id int, attrs pair);
+				CREATE FUNCTION best_of(p pair) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT (p).a; END;`,
+			keptOptions: []string{"drop"},
+			expected:    `{"id": 1, "attrs": {"a": 7}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migrateRows(t, []string{tc.old, tc.rows}, []string{tc.new}, tc.keptOptions...)
+			var rows string
+			require.NoError(t, pool.QueryRow("SELECT string_agg(to_jsonb(users)::text, ' ' ORDER BY to_jsonb(users)::text) FROM users").Scan(&rows))
+			assert.Equal(t, tc.expected, rows)
+		})
+	}
 }
 
 // TestAppendedAttributeOnRows adds an attribute to the type of a column that holds values.

@@ -468,10 +468,45 @@ type CompositeType struct {
 	// DependsOnDomains is the list of domains used as the type of at least one of this
 	// composite type's attributes, including references through array types.
 	DependsOnDomains []SchemaQualifiedName
-	// IsUsedByTable is true iff at least one table column has this composite type as its
-	// declared type. When true, attribute-level changes to the type are unsupported by the
-	// diff generator (recreating the type would require rewriting every consumer table).
-	IsUsedByTable bool
+	// TableColumns are the table columns that hold values of the type, also inside an array, a domain,
+	// a range, another composite type or a row. A type with one is only changed in place: re-creating it
+	// would mean rewriting the tables.
+	TableColumns []TableColumn `hash:"ignore"`
+	// AttributeReaders are the objects that read an attribute of the type. PostgreSQL refuses to drop the
+	// attribute while they do.
+	AttributeReaders []AttributeReader `hash:"ignore"`
+}
+
+// TableColumn names a column of a table.
+type TableColumn struct {
+	Table  SchemaQualifiedName
+	Column string
+}
+
+// AttributeReaderKind is the kind of an object that reads an attribute of a composite type.
+type AttributeReaderKind string
+
+const (
+	AttributeReaderKindFunction         AttributeReaderKind = "function"
+	AttributeReaderKindView             AttributeReaderKind = "view"
+	AttributeReaderKindMaterializedView AttributeReaderKind = "materialized_view"
+	AttributeReaderKindIndex            AttributeReaderKind = "index"
+	AttributeReaderKindTrigger          AttributeReaderKind = "trigger"
+	AttributeReaderKindStatistics       AttributeReaderKind = "statistics"
+	// AttributeReaderKindOther is an object of any other kind, or one that the schema does not hold.
+	AttributeReaderKindOther AttributeReaderKind = ""
+)
+
+// AttributeReader is an object that reads an attribute of a composite type.
+type AttributeReader struct {
+	Attribute string
+	Kind      AttributeReaderKind
+	// Name is empty for AttributeReaderKindOther. A trigger has the schema of its table.
+	Name SchemaQualifiedName
+	// Table is the table that the object belongs to, if any.
+	Table SchemaQualifiedName
+	// Description names the object the way PostgreSQL does.
+	Description string
 }
 
 // DomainConstraint is a CHECK constraint attached to a domain.
@@ -1831,9 +1866,6 @@ func (s *schemaFetcher) fetchCompositeTypes(ctx context.Context, privilegesByNam
 		})
 	}
 
-	// Mark each composite type as IsUsedByTable iff at least one table column has it as
-	// its declared type. We probe pg_attribute per-type because pg_depend doesn't track
-	// the column→type relationship in a way we can rely on here.
 	var compositeTypes []CompositeType
 	for _, e := range ordered {
 		dependsOnTypes, err := s.fetchDependsOnCompositeTypes(ctx, "pg_class", e.relOid)
@@ -1856,11 +1888,12 @@ func (s *schemaFetcher) fetchCompositeTypes(ctx context.Context, privilegesByNam
 		}
 		e.ct.DependsOnRelations = dependsOnRelations
 
-		consumers, err := s.q.GetCompositeTypeTableConsumers(ctx, e.typeOid)
-		if err != nil {
-			return nil, fmt.Errorf("GetCompositeTypeTableConsumers: %w", err)
+		if e.ct.TableColumns, err = s.fetchCompositeTypeTableColumns(ctx, e.typeOid); err != nil {
+			return nil, err
 		}
-		e.ct.IsUsedByTable = len(consumers) > 0
+		if e.ct.AttributeReaders, err = s.fetchAttributeReaders(ctx, e.relOid); err != nil {
+			return nil, err
+		}
 		compositeTypes = append(compositeTypes, *e.ct)
 	}
 
@@ -1873,6 +1906,44 @@ func (s *schemaFetcher) fetchCompositeTypes(ctx context.Context, privilegesByNam
 	)
 
 	return compositeTypes, nil
+}
+
+func (s *schemaFetcher) fetchCompositeTypeTableColumns(ctx context.Context, typeOid any) ([]TableColumn, error) {
+	rows, err := s.q.GetCompositeTypeTableColumns(ctx, typeOid)
+	if err != nil {
+		return nil, fmt.Errorf("GetCompositeTypeTableColumns(%s): %w", typeOid, err)
+	}
+	var columns []TableColumn
+	for _, row := range rows {
+		columns = append(columns, TableColumn{
+			Table:  buildNameFromUnescaped(row.TableName, row.TableSchemaName),
+			Column: row.ColumnName,
+		})
+	}
+	return columns, nil
+}
+
+func (s *schemaFetcher) fetchAttributeReaders(ctx context.Context, typeRelationOid any) ([]AttributeReader, error) {
+	rows, err := s.q.GetCompositeTypeAttributeReaders(ctx, typeRelationOid)
+	if err != nil {
+		return nil, fmt.Errorf("GetCompositeTypeAttributeReaders(%s): %w", typeRelationOid, err)
+	}
+	var readers []AttributeReader
+	for _, row := range rows {
+		reader := AttributeReader{Attribute: row.AttributeName, Description: row.Description}
+		if row.TableName != "" {
+			reader.Table = buildNameFromUnescaped(row.TableName, row.TableSchemaName)
+		}
+		name := buildNameFromUnescaped(row.ReaderName, row.ReaderSchemaName)
+		if row.ReaderKind == string(AttributeReaderKindFunction) {
+			name = BuildProcName(row.ReaderName, row.ReaderIdentityArguments, row.ReaderSchemaName)
+		}
+		if row.ReaderKind != string(AttributeReaderKindOther) && s.nameFilter(name) {
+			reader.Kind, reader.Name = AttributeReaderKind(row.ReaderKind), name
+		}
+		readers = append(readers, reader)
+	}
+	return readers, nil
 }
 
 func (s *schemaFetcher) fetchDomains(ctx context.Context, privilegesByName map[string][]Privilege) ([]Domain, error) {

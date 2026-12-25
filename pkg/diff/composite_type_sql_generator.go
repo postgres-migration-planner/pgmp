@@ -16,9 +16,8 @@ import (
 // functions, procedures, and triggers, which may reference the type in column
 // types, parameter types, or return types.
 //
-// Attributes added at the end are added in place. Any other change of the attributes
-// re-creates the type and what uses it, or is refused when a table does (see
-// identifyCompositeTypesToRecreate).
+// What changes in place, what re-creates the type and what is refused:
+// composite_type_attribute_changes.go.
 type compositeTypeSQLVertexGenerator struct {
 	// newSchema and oldSchema are used to set up dependency edges between a
 	// composite type's add/delete vertices and the tables, functions and
@@ -102,7 +101,7 @@ func (c *compositeTypeSQLVertexGenerator) Delete(ct schema.CompositeType) (parti
 }
 
 func (c *compositeTypeSQLVertexGenerator) Alter(d compositeTypeDiff) (partialSQLGraph, error) {
-	appended, ok := appendedAttributes(d.old.Attributes, d.new.Attributes)
+	changes, ok := inPlaceAttributeChanges(d.old.Attributes, d.new.Attributes)
 	if !ok {
 		// Such a type is re-created, or refused (see identifyCompositeTypesToRecreate).
 		return partialSQLGraph{}, fmt.Errorf("altering composite type attributes: %w", ErrNotImplemented)
@@ -118,8 +117,9 @@ func (c *compositeTypeSQLVertexGenerator) Alter(d compositeTypeDiff) (partialSQL
 	oldCopy.DependsOnCompositeTypes = d.new.DependsOnCompositeTypes
 	oldCopy.DependsOnRelations = d.new.DependsOnRelations
 	oldCopy.DependsOnDomains = d.new.DependsOnDomains
-	// Which tables use the type is a fact about the tables, and they have statements of their own.
-	oldCopy.IsUsedByTable = d.new.IsUsedByTable
+	// These are facts about other objects, which have statements of their own.
+	oldCopy.TableColumns = d.new.TableColumns
+	oldCopy.AttributeReaders = d.new.AttributeReaders
 	if diff := cmp.Diff(oldCopy, d.new); diff != "" {
 		return partialSQLGraph{}, fmt.Errorf("altering composite type to resolve the following diff %s: %w", diff, ErrNotImplemented)
 	}
@@ -127,17 +127,19 @@ func (c *compositeTypeSQLVertexGenerator) Alter(d compositeTypeDiff) (partialSQL
 	id := buildCompositeTypeVertexId(d.new.SchemaQualifiedName, diffTypeAddAlter)
 	var stmts []Statement
 	var deps []dependency
-	if len(appended) > 0 {
-		stmts = append(stmts, addAttributesStatement(d.new.SchemaQualifiedName, appended))
-		deps = c.appendedAttributeDeps(d.new)
+	for _, attr := range changes.removed {
+		stmts = append(stmts, stopFor(droppedAttribute{compositeType: d.old, attribute: attr, appended: changes.appended}))
+	}
+	if len(changes.appended) > 0 {
+		stmts = append(stmts, addAttributesStatement(d.new.SchemaQualifiedName, changes.appended))
+	}
+	if len(stmts) > 0 {
+		deps = slices.Concat(c.removedAttributeDeps(d), c.appendedAttributeDeps(d.new), c.beforeConsumers(d.new))
 	}
 	stmts = append(stmts, commentDDLForAlter(commentTargetType(d.new.SchemaQualifiedName), d.old.Description, d.new.Description)...)
-	for i, attr := range d.new.Attributes {
-		oldDescription := ""
-		if i < len(d.old.Attributes) {
-			oldDescription = d.old.Attributes[i].Description
-		}
-		stmts = append(stmts, commentDDLForAlter(commentTargetColumn(d.new.SchemaQualifiedName, attr.Name), oldDescription, attr.Description)...)
+	oldAttributes := buildSchemaObjByNameMap(d.old.Attributes)
+	for _, attr := range d.new.Attributes {
+		stmts = append(stmts, commentDDLForAlter(commentTargetColumn(d.new.SchemaQualifiedName, attr.Name), oldAttributes[attr.Name].Description, attr.Description)...)
 	}
 	stmts = append(stmts, ownerDDLForAlter(ownershipTarget("TYPE", d.new.SchemaQualifiedName), d.old.Owner, d.new.Owner)...)
 	privilegeStmts, err := generateTypePrivilegeStatements(d.new.SchemaQualifiedName, "TYPE", d.privilegesDiff)
@@ -154,19 +156,6 @@ func (c *compositeTypeSQLVertexGenerator) Alter(d compositeTypeDiff) (partialSQL
 	}, nil
 }
 
-// appendedAttributes returns the attributes that new has after the ones of old, and false when that is not all
-// that changes. The comments of the others can differ.
-func appendedAttributes(old, new []schema.CompositeTypeAttribute) ([]schema.CompositeTypeAttribute, bool) {
-	if len(new) < len(old) {
-		return nil, false
-	}
-	kept := new[:len(old)]
-	if !slices.Equal(withAttributeDescriptionsOf(old, kept), kept) {
-		return nil, false
-	}
-	return new[len(old):], true
-}
-
 // addAttributesStatement adds the attributes in place. The type stays the same one, so nothing that uses it is
 // touched, and the attribute is NULL in the values that are stored.
 func addAttributesStatement(name schema.SchemaQualifiedName, attributes []schema.CompositeTypeAttribute) Statement {
@@ -181,8 +170,26 @@ func addAttributesStatement(name schema.SchemaQualifiedName, attributes []schema
 	})
 }
 
-// appendedAttributeDeps orders the added attributes after the types and relations that the plan creates for them,
-// and before what uses the type.
+// removedAttributeDeps orders the drops of attributes before the drops of the types and relations that only they used.
+// A domain orders its own drop, and attributeDropsAfterReaders what reads the attributes.
+func (c *compositeTypeSQLVertexGenerator) removedAttributeDeps(d compositeTypeDiff) []dependency {
+	id := buildCompositeTypeVertexId(d.new.SchemaQualifiedName, diffTypeAddAlter)
+
+	var deps []dependency
+	for _, used := range d.old.DependsOnCompositeTypes {
+		if !slices.Contains(d.new.DependsOnCompositeTypes, used) {
+			deps = append(deps, mustRun(id).before(buildCompositeTypeVertexId(used, diffTypeDelete)))
+		}
+	}
+	for _, used := range d.old.DependsOnRelations {
+		if !slices.Contains(d.new.DependsOnRelations, used) {
+			deps = append(deps, mustRun(id).before(buildRelationVertexId(used, diffTypeDelete)))
+		}
+	}
+	return deps
+}
+
+// appendedAttributeDeps orders the added attributes after the types and relations that the plan creates for them.
 func (c *compositeTypeSQLVertexGenerator) appendedAttributeDeps(ct schema.CompositeType) []dependency {
 	id := buildCompositeTypeVertexId(ct.SchemaQualifiedName, diffTypeAddAlter)
 
@@ -214,22 +221,7 @@ func (c *compositeTypeSQLVertexGenerator) appendedAttributeDeps(ct schema.Compos
 			deps = append(deps, mustRun(id).after(buildRelationVertexId(dep, diffTypeAddAlter)))
 		}
 	}
-	return append(deps, c.beforeConsumers(ct)...)
-}
-
-// withAttributeDescriptionsOf returns attrs with each attribute's comment
-// replaced by the comment of the attribute at the same position in from. Lists
-// of different length come back unchanged: such a diff is not comment-only.
-func withAttributeDescriptionsOf(attrs, from []schema.CompositeTypeAttribute) []schema.CompositeTypeAttribute {
-	if len(attrs) != len(from) {
-		return attrs
-	}
-	out := make([]schema.CompositeTypeAttribute, len(attrs))
-	for i, attr := range attrs {
-		attr.Description = from[i].Description
-		out[i] = attr
-	}
-	return out
+	return deps
 }
 
 func buildCompositeTypeVertexId(name schema.SchemaQualifiedName, d diffType) sqlVertexId {

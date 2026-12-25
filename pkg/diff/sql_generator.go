@@ -183,6 +183,7 @@ type schemaDiff struct {
 	extensionDiffs            listDiff[schema.Extension, extensionDiff]
 	enumDiffs                 listDiff[schema.Enum, enumDiff]
 	compositeTypeDiffs        listDiff[schema.CompositeType, compositeTypeDiff]
+	droppedAttributeReaders   droppedAttributeReaders
 	domainDiffs               listDiff[schema.Domain, domainDiff]
 	tableDiffs                listDiff[schema.Table, tableDiff]
 	indexDiffs                listDiff[schema.Index, indexDiff]
@@ -329,8 +330,8 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		return schemaDiff{}, false, fmt.Errorf("diffing domains: %w", err)
 	}
 
-	// compositeTypesBeingRecreated tracks types whose attribute layout is changing in
-	// another way than by attributes added at the end, including composite types that must be recreated because one of their
+	// compositeTypesBeingRecreated tracks types whose attribute layout is not changed in
+	// place, including composite types that must be recreated because one of their
 	// attribute types is being recreated. Functions and procedures that reference
 	// any of these must be force-recreated so they pick up the new layout —
 	// `CREATE OR REPLACE FUNCTION` cannot change a function's argument or return type.
@@ -338,6 +339,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 	if err != nil {
 		return schemaDiff{}, false, err
 	}
+	droppedAttributeReaders := readersOfDroppedAttributes(old.CompositeTypes, new.CompositeTypes, compositeTypesBeingRecreated)
 	compositeTypeDiffs, err := diffLists(old.CompositeTypes, new.CompositeTypes, func(old, new schema.CompositeType, _, _ int) (compositeTypeDiff, bool, error) {
 		privilegesDiff, err := buildPrivilegeDiffs(old.Privileges, new.Privileges)
 		if err != nil {
@@ -432,6 +434,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		// function around the change; the delete dependency orders its drop before the column change
 		// and the add dependency orders its create after.
 		if functionDependsOnAlteredColumn(old, tableDiffsByName, deletedTablesByName) ||
+			droppedAttributeReaders.include(schema.AttributeReaderKindFunction, old.GetName()) ||
 			storesChangedRowType(old, tableDiffsByName, serverVersionNum) {
 			return functionDiff{
 				oldAndNew[schema.Function]{old: old, new: new},
@@ -474,7 +477,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 	}
 
 	viewDiffs, err := diffLists(old.Views, new.Views, func(old, new schema.View, _, _ int) (diff viewDiff, requiresRecreation bool, error error) {
-		if recreatedViews[new.GetName()] {
+		if recreatedViews[new.GetName()] || droppedAttributeReaders.include(schema.AttributeReaderKindView, old.GetName()) {
 			return viewDiff{}, true, nil
 		}
 		return buildViewDiff(deletedTablesByName, tableDiffsByName, old, new)
@@ -484,6 +487,9 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 	}
 
 	materializedViewDiffs, err := diffLists(old.MaterializedViews, new.MaterializedViews, func(old, new schema.MaterializedView, _, _ int) (diff materializedViewDiff, requiresRecreation bool, error error) {
+		if droppedAttributeReaders.include(schema.AttributeReaderKindMaterializedView, old.GetName()) {
+			return materializedViewDiff{}, true, nil
+		}
 		return buildMaterializedViewDiff(deletedTablesByName, tableDiffsByName, old, new)
 	})
 	if err != nil {
@@ -527,6 +533,9 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 			return triggerDiff{}, true, nil
 		}
 		if namesAnyColumn(string(old.GetTriggerDefStmt), recreatedColumns(tableDiffsByName[new.OwningTable.GetName()].columnsDiff.alters)) {
+			return triggerDiff{}, true, nil
+		}
+		if droppedAttributeReaders.include(schema.AttributeReaderKindTrigger, old.GetName()) {
 			return triggerDiff{}, true, nil
 		}
 		if keepsCallingDroppedFunction(old.DependsOnFunctions, new.DependsOnFunctions, droppedFunctions) {
@@ -587,6 +596,7 @@ func buildSchemaDiff(old, new schema.Schema, recreatedViews map[string]bool) (sc
 		extensionDiffs:            extensionDiffs,
 		enumDiffs:                 enumDiffs,
 		compositeTypeDiffs:        compositeTypeDiffs,
+		droppedAttributeReaders:   droppedAttributeReaders,
 		domainDiffs:               domainDiffs,
 		tableDiffs:                tableDiffs,
 		indexDiffs:                indexesDiff,
@@ -906,6 +916,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		tablesInNewSchemaByName: tablesInNewSchemaByName,
 		tableDiffsByName:        buildDiffByNameMap[schema.Table, tableDiff](diff.tableDiffs.alters),
 		addedIndexesByTableName: indexesByTableName(diff.indexDiffs.adds),
+		droppedAttributeReaders: diff.droppedAttributeReaders,
 
 		deletedMaterializedViewsByName:     deletedMaterializedViewsByName,
 		addedMaterializedViewsByName:       addedMaterializedViewsByName,
@@ -976,6 +987,11 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 		return nil, fmt.Errorf("resolving composite type diff: %w", err)
 	}
 	partialGraph = concatPartialGraphs(partialGraph, compositeTypesPartialGraph)
+	attributeDrops, err := attributeDropsAfterReaders(diff)
+	if err != nil {
+		return nil, err
+	}
+	partialGraph.dependencies = append(partialGraph.dependencies, attributeDrops...)
 
 	functionGenerator := newFunctionSqlVertexGenerator(functionsInNewSchemaByName, keptCheckConstraintsByFunction(diff.tableDiffs, diff.new.Functions),
 		startingPrivileges)
@@ -1028,7 +1044,7 @@ func (s schemaSQLGenerator) Alter(diff schemaDiff) ([]Statement, error) {
 
 	graphStatements, err := sqlGraph.toOrderedStatements()
 	if err != nil {
-		return nil, fmt.Errorf("getting ordered statements: %w", err)
+		return nil, fmt.Errorf("getting ordered statements: %w", nameAttributeReadersOnCycle(err, diff))
 	}
 
 	// We migrate schemas and extensions first and disable them last since their dependencies may span across
@@ -1058,47 +1074,6 @@ func buildSchemaObjByNameMap[S schema.Object](s []S) map[string]S {
 	return buildMap(s, func(s S) string {
 		return s.GetName()
 	})
-}
-
-func identifyCompositeTypesToRecreate(old, new []schema.CompositeType, recreatedDomains map[string]bool) (map[string]bool, error) {
-	oldByName := buildSchemaObjByNameMap(old)
-	recreated := make(map[string]bool)
-
-	for _, newType := range new {
-		oldType, ok := oldByName[newType.GetName()]
-		if !ok {
-			continue
-		}
-		if _, ok := appendedAttributes(oldType.Attributes, newType.Attributes); !ok {
-			if oldType.IsUsedByTable {
-				return nil, fmt.Errorf("changing attributes of composite type %s used by a table column: %w", newType.GetFQEscapedName(), ErrNotImplemented)
-			}
-			recreated[newType.GetName()] = true
-		}
-	}
-
-	for changed := true; changed; {
-		changed = false
-		for _, newType := range new {
-			if recreated[newType.GetName()] {
-				continue
-			}
-			oldType, ok := oldByName[newType.GetName()]
-			if !ok {
-				continue
-			}
-			if dependsOnAnyRecreatedType(newType.DependsOnCompositeTypes, recreated) ||
-				dependsOnAnyRecreatedDomain(newType.DependsOnDomains, recreatedDomains) {
-				if oldType.IsUsedByTable {
-					return nil, fmt.Errorf("recreating composite type %s used by a table column because one of its attribute types changed: %w", newType.GetFQEscapedName(), ErrNotImplemented)
-				}
-				recreated[newType.GetName()] = true
-				changed = true
-			}
-		}
-	}
-
-	return recreated, nil
 }
 
 // identifyDomainsToRecreate returns the domains whose base type or collation changed. Postgres
@@ -2344,6 +2319,8 @@ type indexSQLVertexGenerator struct {
 	tableDiffsByName map[string]tableDiff
 	// addedIndexesByTableName holds the indexes the plan creates, by their table
 	addedIndexesByTableName map[string][]schema.Index
+	// droppedAttributeReaders holds the indexes that are dropped before the type of a column of their table changes
+	droppedAttributeReaders droppedAttributeReaders
 
 	// deletedMaterializedViewsByName is a map of materialized view name to the deleted materialized views
 	deletedMaterializedViewsByName map[string]schema.MaterializedView
@@ -2493,7 +2470,9 @@ func (isg *indexSQLVertexGenerator) Delete(index schema.Index) ([]Statement, err
 	}
 	table := index.OwningRelName.GetName()
 	changes := columnValueChanges(isg.tableDiffsByName[table])
-	if oldIndexGoesFirst(index, isg.tablesInNewSchemaByName[table], changes) && isUniquenessReplaced(index, isg.addedIndexesByTableName[table]) {
+	goesFirst := oldIndexGoesFirst(index, isg.tablesInNewSchemaByName[table], changes) ||
+		isg.droppedAttributeReaders.include(schema.AttributeReaderKindIndex, index.GetName())
+	if goesFirst && isUniquenessReplaced(index, isg.addedIndexesByTableName[table]) {
 		stmts[0].Hazards = append(stmts[0].Hazards, migrationHazardUniquenessGap)
 	}
 	return stmts, nil
