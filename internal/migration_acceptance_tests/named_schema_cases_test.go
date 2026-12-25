@@ -106,16 +106,16 @@ var namedSchemaAcceptanceTestCases = []acceptanceTestCase{
 		name:  "Do not grant usage to existing schema owner",
 		roles: []string{"service"},
 		oldSchemaDDL: []string{`
-            CREATE SCHEMA casino_wager_stats AUTHORIZATION service;
-            GRANT USAGE, CREATE ON SCHEMA casino_wager_stats TO service;
+            CREATE SCHEMA shop_order_stats AUTHORIZATION service;
+            GRANT USAGE, CREATE ON SCHEMA shop_order_stats TO service;
 		`},
 		newSchemaDDL: []string{`
-            CREATE SCHEMA casino_wager_stats AUTHORIZATION service;
-            GRANT USAGE ON SCHEMA casino_wager_stats TO service;
+            CREATE SCHEMA shop_order_stats AUTHORIZATION service;
+            GRANT USAGE ON SCHEMA shop_order_stats TO service;
 		`},
 		expectedDBSchemaDDL: []string{`
-            CREATE SCHEMA casino_wager_stats AUTHORIZATION service;
-            GRANT USAGE, CREATE ON SCHEMA casino_wager_stats TO service;
+            CREATE SCHEMA shop_order_stats AUTHORIZATION service;
+            GRANT USAGE, CREATE ON SCHEMA shop_order_stats TO service;
 		`},
 		expectEmptyPlan: true,
 	},

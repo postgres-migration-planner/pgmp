@@ -174,30 +174,30 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 		name:         "create composite types before functions that use them in signatures",
 		oldSchemaDDL: []string{},
 		newSchemaDDL: []string{`
-            CREATE SCHEMA casino_wager_stats;
-            CREATE TYPE casino_wager_stats.peak_source_row AS (
+            CREATE SCHEMA shop_order_stats;
+            CREATE TYPE shop_order_stats.peak_source_row AS (
                 id bigint,
                 round_id bigint
             );
-            CREATE TYPE casino_wager_stats.peak_candidate_row AS (
+            CREATE TYPE shop_order_stats.peak_candidate_row AS (
                 metric_code text,
                 round_id bigint
             );
-            CREATE FUNCTION casino_wager_stats.project_peak_candidates(p_peak_sources casino_wager_stats.peak_source_row[])
-                RETURNS SETOF casino_wager_stats.peak_candidate_row
+            CREATE FUNCTION shop_order_stats.project_peak_candidates(p_peak_sources shop_order_stats.peak_source_row[])
+                RETURNS SETOF shop_order_stats.peak_candidate_row
                 LANGUAGE sql
                 STABLE
                 AS 'SELECT ''payout''::text AS metric_code, source$.round_id FROM pg_catalog.unnest(p_peak_sources) AS source$';
-            CREATE FUNCTION casino_wager_stats.refresh_peaks(p_peak_sources casino_wager_stats.peak_source_row[])
+            CREATE FUNCTION shop_order_stats.refresh_peaks(p_peak_sources shop_order_stats.peak_source_row[])
                 RETURNS void
                 LANGUAGE plpgsql
                 AS $$
                 DECLARE
-                    v_candidates casino_wager_stats.peak_candidate_row[];
+                    v_candidates shop_order_stats.peak_candidate_row[];
                 BEGIN
-                    SELECT COALESCE(array_agg(candidate$), ARRAY[]::casino_wager_stats.peak_candidate_row[])
+                    SELECT COALESCE(array_agg(candidate$), ARRAY[]::shop_order_stats.peak_candidate_row[])
                     INTO v_candidates
-                    FROM casino_wager_stats.project_peak_candidates(p_peak_sources) candidate$;
+                    FROM shop_order_stats.project_peak_candidates(p_peak_sources) candidate$;
                 END;
                 $$;
 		`},
@@ -205,17 +205,17 @@ var compositeTypeAcceptanceTestCases = []acceptanceTestCase{
 			diff.MigrationHazardTypeHasUntrackableDependencies,
 		},
 		expectedPlanDDL: []string{
-			`CREATE SCHEMA "casino_wager_stats" AUTHORIZATION "postgres"`,
-			"CREATE TYPE \"casino_wager_stats\".\"peak_candidate_row\" AS (\n\t\"metric_code\" text COLLATE \"pg_catalog\".\"default\",\n\t\"round_id\" bigint\n)",
-			`ALTER TYPE "casino_wager_stats"."peak_candidate_row" OWNER TO "postgres"`,
-			"CREATE TYPE \"casino_wager_stats\".\"peak_source_row\" AS (\n\t\"id\" bigint,\n\t\"round_id\" bigint\n)",
-			`ALTER TYPE "casino_wager_stats"."peak_source_row" OWNER TO "postgres"`,
+			`CREATE SCHEMA "shop_order_stats" AUTHORIZATION "postgres"`,
+			"CREATE TYPE \"shop_order_stats\".\"peak_candidate_row\" AS (\n\t\"metric_code\" text COLLATE \"pg_catalog\".\"default\",\n\t\"round_id\" bigint\n)",
+			`ALTER TYPE "shop_order_stats"."peak_candidate_row" OWNER TO "postgres"`,
+			"CREATE TYPE \"shop_order_stats\".\"peak_source_row\" AS (\n\t\"id\" bigint,\n\t\"round_id\" bigint\n)",
+			`ALTER TYPE "shop_order_stats"."peak_source_row" OWNER TO "postgres"`,
 			"SET check_function_bodies = off",
-			"CREATE OR REPLACE FUNCTION casino_wager_stats.project_peak_candidates(p_peak_sources casino_wager_stats.peak_source_row[])\n RETURNS SETOF casino_wager_stats.peak_candidate_row\n LANGUAGE sql\n STABLE\nAS $function$SELECT 'payout'::text AS metric_code, source$.round_id FROM pg_catalog.unnest(p_peak_sources) AS source$$function$\n",
-			`ALTER FUNCTION "casino_wager_stats"."project_peak_candidates"(p_peak_sources casino_wager_stats.peak_source_row[]) OWNER TO "postgres"`,
-			"CREATE OR REPLACE FUNCTION casino_wager_stats.refresh_peaks(p_peak_sources casino_wager_stats.peak_source_row[])\n RETURNS void\n LANGUAGE plpgsql\nAS $function$\n                DECLARE\n                    v_candidates casino_wager_stats.peak_candidate_row[];\n                BEGIN\n                    SELECT COALESCE(array_agg(candidate$), ARRAY[]::casino_wager_stats.peak_candidate_row[])\n                    INTO v_candidates\n                    FROM casino_wager_stats.project_peak_candidates(p_peak_sources) candidate$;\n                END;\n                $function$\n",
+			"CREATE OR REPLACE FUNCTION shop_order_stats.project_peak_candidates(p_peak_sources shop_order_stats.peak_source_row[])\n RETURNS SETOF shop_order_stats.peak_candidate_row\n LANGUAGE sql\n STABLE\nAS $function$SELECT 'payout'::text AS metric_code, source$.round_id FROM pg_catalog.unnest(p_peak_sources) AS source$$function$\n",
+			`ALTER FUNCTION "shop_order_stats"."project_peak_candidates"(p_peak_sources shop_order_stats.peak_source_row[]) OWNER TO "postgres"`,
+			"CREATE OR REPLACE FUNCTION shop_order_stats.refresh_peaks(p_peak_sources shop_order_stats.peak_source_row[])\n RETURNS void\n LANGUAGE plpgsql\nAS $function$\n                DECLARE\n                    v_candidates shop_order_stats.peak_candidate_row[];\n                BEGIN\n                    SELECT COALESCE(array_agg(candidate$), ARRAY[]::shop_order_stats.peak_candidate_row[])\n                    INTO v_candidates\n                    FROM shop_order_stats.project_peak_candidates(p_peak_sources) candidate$;\n                END;\n                $function$\n",
 			"RESET check_function_bodies",
-			`ALTER FUNCTION "casino_wager_stats"."refresh_peaks"(p_peak_sources casino_wager_stats.peak_source_row[]) OWNER TO "postgres"`,
+			`ALTER FUNCTION "shop_order_stats"."refresh_peaks"(p_peak_sources shop_order_stats.peak_source_row[]) OWNER TO "postgres"`,
 		},
 	},
 	{

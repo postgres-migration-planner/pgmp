@@ -18,7 +18,8 @@ Option — one way to go on, with every statement that depends on the choice.
 - The planner MUST turn everything that can lose data or is ambiguous into a
   stop.
 - The planner MUST NOT choose an option of a stop by itself.
-  Owner's decision, 2026-12-23: <https://github.com/pinqween/database/issues/2558>.
+  Owner's decision, 2026-12-23: wherever a change can lose data or has more than one meaning, the plan stops and gives
+  the options, and the person who applies it keeps one.
 
 ## What is a stop
 
