@@ -815,32 +815,190 @@ INNER JOIN pg_catalog.pg_class AS rel
     ON pg_type.typrelid = rel.oid AND rel.relkind = 'c'
 WHERE depend.deptype = 'n';
 
--- name: GetCompositeTypeTableConsumers :many
--- Returns the tables (relkind in r,p) whose columns are typed by the given
--- composite type. Used to refuse a `CREATE TYPE` attribute change when a
--- table column depends on the type — recreating the type would require
--- rewriting the table, which is out of scope for this generator.
-SELECT
-    consumer_c.relname::TEXT AS table_name,
-    consumer_ns.nspname::TEXT AS table_schema_name
-FROM pg_catalog.pg_attribute AS att
-INNER JOIN pg_catalog.pg_class AS consumer_c
+-- name: GetCompositeTypeTableColumns :many
+-- Returns the table columns that hold values of the given composite type: of
+-- the type itself, or of a type made of it, however deep, such as an array, a
+-- domain, a range, another composite type or the row type of a relation.
+WITH RECURSIVE holding_type AS (
+    SELECT sqlc.arg(type_oid)::OID AS type_oid
+    UNION
+    SELECT COALESCE(made_of_it.oid, relation.reltype) AS type_oid
+    FROM holding_type
+    INNER JOIN pg_catalog.pg_depend AS depend
+        ON
+            depend.refclassid = 'pg_type'::REGCLASS
+            AND holding_type.type_oid = depend.refobjid
+    LEFT JOIN pg_catalog.pg_type AS made_of_it
+        ON
+            depend.classid = 'pg_type'::REGCLASS
+            AND depend.objid = made_of_it.oid
+            -- The default of a domain can use the type as well.
+            AND (
+                holding_type.type_oid IN (
+                    made_of_it.typelem, made_of_it.typbasetype
+                )
+                OR made_of_it.typtype IN ('r', 'm')
+            )
+    LEFT JOIN pg_catalog.pg_class AS relation
+        ON
+            depend.classid = 'pg_class'::REGCLASS
+            AND depend.objid = relation.oid
+            AND depend.objsubid > 0
+    WHERE COALESCE(made_of_it.oid, relation.reltype) != 0
+)
+
+SELECT DISTINCT
+    table_namespace.nspname::TEXT AS table_schema_name,
+    table_c.relname::TEXT AS table_name,
+    att.attname::TEXT AS column_name
+FROM holding_type
+INNER JOIN pg_catalog.pg_depend AS depend
     ON
-        att.attrelid = consumer_c.oid
-        AND consumer_c.relkind IN ('r', 'p')
-INNER JOIN pg_catalog.pg_namespace AS consumer_ns
-    ON consumer_c.relnamespace = consumer_ns.oid
-WHERE
-    (
-        att.atttypid = sqlc.arg(type_oid)
-        OR att.atttypid = (
-            SELECT pg_type.typarray
-            FROM pg_catalog.pg_type
-            WHERE pg_type.oid = sqlc.arg(type_oid)
+        depend.refclassid = 'pg_type'::REGCLASS
+        AND holding_type.type_oid = depend.refobjid
+        AND depend.classid = 'pg_class'::REGCLASS
+INNER JOIN pg_catalog.pg_attribute AS att
+    ON
+        depend.objid = att.attrelid
+        AND depend.objsubid = att.attnum
+INNER JOIN pg_catalog.pg_class AS table_c
+    ON
+        att.attrelid = table_c.oid
+        AND table_c.relkind IN ('r', 'p')
+INNER JOIN pg_catalog.pg_namespace AS table_namespace
+    ON table_c.relnamespace = table_namespace.oid
+WHERE att.attnum > 0
+ORDER BY table_schema_name, table_name, column_name;
+
+-- name: GetCompositeTypeAttributeReaders :many
+-- Returns the objects that read an attribute of the given composite type, as
+-- PostgreSQL records them: it refuses to drop the attribute while one exists.
+-- The kind is empty for an object of any other kind than the named ones. The
+-- table is the one that the object belongs to, if any. A typed table holds
+-- every attribute.
+SELECT DISTINCT
+    att.attname::TEXT AS attribute_name,
+    CASE
+        WHEN reader_proc.prokind = 'f' THEN 'function'
+        WHEN reader_view.relkind = 'v' THEN 'view'
+        WHEN reader_view.relkind = 'm' THEN 'materialized_view'
+        WHEN reader_index.relkind = 'i' THEN 'index'
+        WHEN reader_trigger.oid IS NOT null THEN 'trigger'
+        WHEN reader_statistics.oid IS NOT null THEN 'statistics'
+        ELSE ''
+    END::TEXT AS reader_kind,
+    COALESCE(reader_namespace.nspname, '')::TEXT AS reader_schema_name,
+    COALESCE(
+        reader_proc.proname,
+        reader_view.relname,
+        reader_index.relname,
+        reader_trigger.tgname,
+        reader_statistics.stxname,
+        ''
+    )::TEXT AS reader_name,
+    COALESCE(
+        pg_catalog.pg_get_function_identity_arguments(reader_proc.oid), ''
+    )::TEXT AS reader_identity_arguments,
+    COALESCE(table_namespace.nspname, '')::TEXT AS table_schema_name,
+    COALESCE(table_c.relname, '')::TEXT AS table_name,
+    pg_catalog.pg_describe_object(
+        depend.classid, depend.objid, 0
+    )::TEXT AS description
+FROM pg_catalog.pg_attribute AS att
+INNER JOIN pg_catalog.pg_depend AS depend
+    ON
+        depend.refclassid = 'pg_class'::REGCLASS
+        AND att.attrelid = depend.refobjid
+        AND att.attnum = depend.refobjsubid
+LEFT JOIN pg_catalog.pg_proc AS reader_proc
+    ON
+        depend.classid = 'pg_proc'::REGCLASS
+        AND depend.objid = reader_proc.oid
+LEFT JOIN pg_catalog.pg_rewrite AS reader_rule
+    ON
+        depend.classid = 'pg_rewrite'::REGCLASS
+        AND depend.objid = reader_rule.oid
+LEFT JOIN pg_catalog.pg_class AS reader_view
+    ON
+        reader_rule.ev_class = reader_view.oid
+        AND reader_rule.rulename = '_RETURN'
+LEFT JOIN pg_catalog.pg_class AS reader_index
+    ON
+        depend.classid = 'pg_class'::REGCLASS
+        AND depend.objid = reader_index.oid
+LEFT JOIN pg_catalog.pg_index AS index_of_table
+    ON reader_index.oid = index_of_table.indexrelid
+LEFT JOIN pg_catalog.pg_trigger AS reader_trigger
+    ON
+        depend.classid = 'pg_trigger'::REGCLASS
+        AND depend.objid = reader_trigger.oid
+LEFT JOIN pg_catalog.pg_statistic_ext AS reader_statistics
+    ON
+        depend.classid = 'pg_statistic_ext'::REGCLASS
+        AND depend.objid = reader_statistics.oid
+LEFT JOIN pg_catalog.pg_constraint AS reader_constraint
+    ON
+        depend.classid = 'pg_constraint'::REGCLASS
+        AND depend.objid = reader_constraint.oid
+LEFT JOIN pg_catalog.pg_attrdef AS reader_default
+    ON
+        depend.classid = 'pg_attrdef'::REGCLASS
+        AND depend.objid = reader_default.oid
+LEFT JOIN pg_catalog.pg_policy AS reader_policy
+    ON
+        depend.classid = 'pg_policy'::REGCLASS
+        AND depend.objid = reader_policy.oid
+LEFT JOIN pg_catalog.pg_class AS table_c
+    ON
+        table_c.oid = COALESCE(
+            index_of_table.indrelid,
+            reader_trigger.tgrelid,
+            reader_statistics.stxrelid,
+            reader_constraint.conrelid,
+            reader_default.adrelid,
+            reader_policy.polrelid,
+            reader_rule.ev_class
         )
-    )
+        AND table_c.relkind = 'r'
+LEFT JOIN pg_catalog.pg_namespace AS table_namespace
+    ON table_c.relnamespace = table_namespace.oid
+LEFT JOIN pg_catalog.pg_namespace AS reader_namespace
+    ON
+        reader_namespace.oid = COALESCE(
+            reader_proc.pronamespace,
+            reader_view.relnamespace,
+            reader_index.relnamespace,
+            reader_statistics.stxnamespace,
+            table_c.relnamespace
+        )
+WHERE
+    att.attrelid = sqlc.arg(type_relation_oid)::OID
     AND att.attnum > 0
-    AND NOT att.attisdropped;
+    AND NOT att.attisdropped
+UNION ALL
+SELECT
+    att.attname::TEXT AS attribute_name,
+    '' AS reader_kind,
+    '' AS reader_schema_name,
+    '' AS reader_name,
+    '' AS reader_identity_arguments,
+    typed_table_namespace.nspname::TEXT AS table_schema_name,
+    typed_table.relname::TEXT AS table_name,
+    pg_catalog.pg_describe_object(
+        'pg_class'::REGCLASS, typed_table.oid, 0
+    )::TEXT AS description
+FROM pg_catalog.pg_class AS type_relation
+INNER JOIN pg_catalog.pg_attribute AS att
+    ON type_relation.oid = att.attrelid
+INNER JOIN pg_catalog.pg_class AS typed_table
+    ON type_relation.reltype = typed_table.reloftype
+INNER JOIN pg_catalog.pg_namespace AS typed_table_namespace
+    ON typed_table.relnamespace = typed_table_namespace.oid
+WHERE
+    type_relation.oid = sqlc.arg(type_relation_oid)::OID
+    AND att.attnum > 0
+    AND NOT att.attisdropped
+ORDER BY attribute_name, description;
 
 -- name: GetDependsOnFunctions :many
 SELECT

@@ -253,6 +253,7 @@ func (b namesBefore) restoreWhatTheCopyLacks(renamed *schema.Schema, current sch
 		}),
 		restore(renamed.CompositeTypes, current.CompositeTypes, unchangedName, func(to *schema.CompositeType, from schema.CompositeType) {
 			to.Privileges = from.Privileges
+			restoreUsesOutsideTheCopy(to, from, buildSchemaObjByNameMap(current.Tables))
 		}),
 		restore(renamed.Domains, current.Domains, unchangedName, func(to *schema.Domain, from schema.Domain) {
 			to.Privileges = from.Privileges
@@ -296,6 +297,20 @@ func restore[S schema.Object](renamed, current []S, nameBefore func(string) stri
 		copyTo(&renamed[i], from)
 	}
 	return nil
+}
+
+// restoreUsesOutsideTheCopy takes the uses of a type by objects that the schema does not hold.
+func restoreUsesOutsideTheCopy(to *schema.CompositeType, from schema.CompositeType, tables map[string]schema.Table) {
+	for _, column := range from.TableColumns {
+		if _, isInCopy := tables[column.Table.GetName()]; !isInCopy {
+			to.TableColumns = append(to.TableColumns, column)
+		}
+	}
+	for _, reader := range from.AttributeReaders {
+		if reader.Kind == schema.AttributeReaderKindOther && !slices.Contains(to.AttributeReaders, reader) {
+			to.AttributeReaders = append(to.AttributeReaders, reader)
+		}
+	}
 }
 
 func (b namesBefore) restoreTable(names *renamedRelation, to *schema.Table, from schema.Table) {

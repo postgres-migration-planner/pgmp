@@ -118,7 +118,11 @@ func (t *triggerSQLVertexGenerator) Alter(diff triggerDiff) ([]Statement, error)
 }
 
 func (t *triggerSQLVertexGenerator) GetSQLVertexId(trigger schema.Trigger, diffType diffType) sqlVertexId {
-	return buildSchemaObjVertexId("trigger", trigger.GetName(), diffType)
+	return buildTriggerVertexId(trigger.GetName(), diffType)
+}
+
+func buildTriggerVertexId(name string, diffType diffType) sqlVertexId {
+	return buildSchemaObjVertexId("trigger", name, diffType)
 }
 
 func (t *triggerSQLVertexGenerator) GetAddAlterDependencies(newTrigger, oldTrigger schema.Trigger) ([]dependency, error) {

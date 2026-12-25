@@ -78,8 +78,14 @@ func (r *refusedRename) Unwrap() error { return r.reason }
 
 // comment says, after a sentence, what the object could have become and why the plan has no option for that.
 func (r *refusedRename) comment() string {
+	return renameWithoutOption(r.pair.to(), r.reason)
+}
+
+// renameWithoutOption says, after a sentence, what a dropped object could have become where the plan has no option for
+// that, and what to do then.
+func renameWithoutOption(to string, reason error) string {
 	return fmt.Sprintf(" It could have become %s, but the plan has no option for that: %s. "+
-		"To keep the data, make the rename a change of its own, and the rest of this one the next.", r.pair.to(), r.reason)
+		"To keep the data, make the rename a change of its own, and the rest of this one the next.", to, reason)
 }
 
 type refusedRenames []*refusedRename

@@ -66,6 +66,7 @@ The tool cannot see everything that uses an object:
 - a function in a language other than SQL;
 - a procedure;
 - a domain that is re-created;
+- an attribute that is dropped from a composite type in place;
 - a sequence with no owner that is dropped;
 - an extension that is dropped.
 

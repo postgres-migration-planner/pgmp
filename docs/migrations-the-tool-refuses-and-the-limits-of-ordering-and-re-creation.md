@@ -67,10 +67,27 @@ A plain column that becomes a generated one, and the other way round, is
 The plan does not name the sequence, so validation fails.
 
 **Changes to a composite type used by a table column,** other than attributes
-added at its end, which are added in place. Re-creating the type would mean
-rewriting every table that uses it, so an attribute of such a type that is
-dropped, retyped, renamed or inserted between others is refused. A composite type
-used only by routines or other types is re-created, and its dependents with it.
+that are dropped and attributes added at its end, which
+[are changed in place](functions-procedures-types-and-the-objects-that-depend-on-them.md#composite-types-and-domains).
+Re-creating the type would mean rewriting every table that uses it, so an
+attribute of such a type that is retyped, moved or inserted between others is
+refused. The error names every such type, with its table columns and attributes.
+A composite type used only by routines or other types is re-created, and its
+dependents with it.
+
+**A dropped attribute of such a type, while something reads it that the plan does
+not take away before.** PostgreSQL refuses to drop an attribute that is still
+read. The plan names each reader, which is one of these:
+
+- a check constraint, a policy, a column default, a generated column or a
+  domain's check constraint, also one that the plan changes or drops, unless its
+  table is dropped;
+- a procedure with a `BEGIN ATOMIC` body, also one that the plan changes or drops;
+- an object that the plan does not change, such as one of a schema that is left
+  out;
+- an object whose own drop has to wait for a change of the table.
+
+Change or drop the reader in a change of its own first.
 
 **A domain whose base type changes while a table column uses it.** An unused
 domain, or one used only by routines, is re-created. One used by a table column

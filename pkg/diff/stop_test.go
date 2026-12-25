@@ -128,6 +128,15 @@ func TestEveryKindOfStop(t *testing.T) {
 			},
 		},
 		{
+			name: "attributes dropped from a composite type that a table column has",
+			old:  `CREATE TYPE pair AS (a INT, b INT, c INT); CREATE TABLE t (p pair); INSERT INTO t VALUES ((1, 2, 3));`,
+			new:  `CREATE TYPE pair AS (b INT, d INT); CREATE TABLE t (p pair);`,
+			stops: map[string][]string{
+				`attribute "public"."pair"."a"`: {"drop"},
+				`attribute "public"."pair"."c"`: {"drop"},
+			},
+		},
+		{
 			name:  "a table that becomes a view",
 			old:   `CREATE TABLE t (id INT); INSERT INTO t VALUES (1);`,
 			new:   `CREATE VIEW t AS SELECT 1 AS id;`,
@@ -1022,6 +1031,33 @@ func TestTheCommentOfAStopSaysWhatToDo(t *testing.T) {
 				}
 			}
 			assert.Contains(t, comments[tc.option], tc.comment)
+		})
+	}
+}
+
+// TestTheStopOfADroppedAttributeNamesWhatIsLost: the columns that lose values, and the new attributes that it could
+// have become.
+func TestTheStopOfADroppedAttributeNamesWhatIsLost(t *testing.T) {
+	server := newRowsServer(t)
+	const lost = `Loses every value of the attribute in column "public"."t"."nested", column "public"."t"."p", column "public"."u"."many".`
+	for _, tc := range []struct{ name, new, comment string }{
+		{"no new attribute", `CREATE TYPE pair AS (a INT)`, lost},
+		{
+			"two new attributes", `CREATE TYPE pair AS (a INT, c INT, d TEXT)`,
+			lost + ` It could have become attribute "public"."pair"."c" or attribute "public"."pair"."d", but the plan has no option for that: ` +
+				`only tables and columns have one. To keep the data, make the rename a change of its own, and the rest of this one the next.`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const users = `; CREATE TYPE outer_pair AS (p pair); CREATE TABLE t (p pair, nested outer_pair); CREATE TABLE u (many pair[]);`
+			pool, _ := server.database(t, `CREATE TYPE pair AS (a INT, b INT)`+users)
+			stop := server.generate(t, pool, tc.new+users).Statements[0].Stop()
+			require.NotNil(t, stop)
+			assert.Equal(t, `attribute "public"."pair"."b"`, stop.Object)
+			require.Len(t, stop.Options, 1)
+			assert.Equal(t, tc.comment, stop.Options[0].Comment)
+			require.Len(t, stop.Options[0].Statements, 1)
+			assert.Equal(t, diff.MigrationHazardTypeHasUntrackableDependencies, stop.Options[0].Statements[0].Hazards[0].Type)
 		})
 	}
 }

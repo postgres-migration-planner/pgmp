@@ -76,7 +76,11 @@ func extendedStatisticsTargetStatement(stats schema.ExtendedStatistics) Statemen
 }
 
 func (e *extendedStatisticsSQLVertexGenerator) GetSQLVertexId(stats schema.ExtendedStatistics, diffType diffType) sqlVertexId {
-	return buildSchemaObjVertexId("extended_statistics", stats.GetFQEscapedName(), diffType)
+	return buildExtendedStatisticsVertexId(stats.SchemaQualifiedName, diffType)
+}
+
+func buildExtendedStatisticsVertexId(name schema.SchemaQualifiedName, diffType diffType) sqlVertexId {
+	return buildSchemaObjVertexId("extended_statistics", name.GetFQEscapedName(), diffType)
 }
 
 func (e *extendedStatisticsSQLVertexGenerator) owningRelationVertexId(stats schema.ExtendedStatistics, diffType diffType) sqlVertexId {
