@@ -118,7 +118,7 @@ func generateStatementsWithRenames(ctx context.Context, current, target schema.S
 		return nil, err
 	}
 	if group.isOfTables() && countPaths(group.pairs, maxTableRenamePaths+1) > maxTableRenamePaths {
-		return nil, &tooManyTableRenamePathsError{pairs: group.pairs}
+		return nil, newTooManyTableRenamePathsError(group.pairs)
 	}
 	planner := renamePlanner{current: current, target: target, options: options}
 	return planner.plan(ctx, nil, current, nil, nil)
@@ -160,24 +160,31 @@ func countPaths(pairs []possibleRename, atMost int) int {
 	return count(0)
 }
 
-// tooManyTableRenamePathsError refuses a plan whose stops of vanished tables have more paths than
-// maxTableRenamePaths.
-type tooManyTableRenamePathsError struct {
-	pairs []possibleRename
+// TooManyTableRenamePathsError refuses a plan whose stops of vanished tables would have more paths than the
+// planner validates. Landing some of the renames in a change of their own leaves fewer.
+type TooManyTableRenamePathsError struct {
+	// VanishedTables are the tables that disappear, as the objects of their stops name them, e.g.
+	// `table "public"."orders"`, in the order of the stops.
+	VanishedTables []string
+	// Candidates are the new tables that each vanished table could have become, by the name in VanishedTables.
+	Candidates map[string][]string
 }
 
-func (e *tooManyTableRenamePathsError) Error() string {
-	candidates := make(map[string][]string)
-	var vanished []string
-	for _, pair := range e.pairs {
-		if _, ok := candidates[pair.from()]; !ok {
-			vanished = append(vanished, pair.from())
+func newTooManyTableRenamePathsError(pairs []possibleRename) *TooManyTableRenamePathsError {
+	e := &TooManyTableRenamePathsError{Candidates: make(map[string][]string)}
+	for _, pair := range pairs {
+		if _, ok := e.Candidates[pair.from()]; !ok {
+			e.VanishedTables = append(e.VanishedTables, pair.from())
 		}
-		candidates[pair.from()] = append(candidates[pair.from()], pair.to())
+		e.Candidates[pair.from()] = append(e.Candidates[pair.from()], pair.to())
 	}
+	return e
+}
+
+func (e *TooManyTableRenamePathsError) Error() string {
 	var each []string
-	for _, from := range vanished {
-		each = append(each, fmt.Sprintf("%s could have become %s", from, strings.Join(candidates[from], " or ")))
+	for _, from := range e.VanishedTables {
+		each = append(each, fmt.Sprintf("%s could have become %s", from, strings.Join(e.Candidates[from], " or ")))
 	}
 	return fmt.Sprintf("the stops of the tables that disappear would have more than %d paths, and each path is validated "+
 		"in a temporary database of its own: %s. Land some of these renames in a change of their own, so that fewer "+

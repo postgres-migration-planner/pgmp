@@ -1077,6 +1077,11 @@ func TestTooManyPathsThroughTheStopsOfVanishedTablesAreRefused(t *testing.T) {
 				assert.Len(t, stopstest.Options(plan.Statements)[`table "public"."old_0"`], tc.n+1)
 				return
 			}
+			var refusal *diff.TooManyTableRenamePathsError
+			require.ErrorAs(t, err, &refusal)
+			assert.Len(t, refusal.VanishedTables, 4)
+			assert.Equal(t, []string{`table "public"."new_0"`, `table "public"."new_1"`, `table "public"."new_2"`, `table "public"."new_3"`},
+				refusal.Candidates[`table "public"."old_3"`])
 			assert.ErrorContains(t, err, "would have more than 64 paths")
 			assert.ErrorContains(t, err, `table "public"."old_3" could have become table "public"."new_0" or table "public"."new_1"`)
 			assert.ErrorContains(t, err, "Land some of these renames in a change of their own")
