@@ -700,6 +700,81 @@ func TestTheOptionsOfAVanishedTableComeMostSimilarFirst(t *testing.T) {
 	}
 }
 
+// TestAVanishedColumnHasAnOptionForEachCandidate: whichever new column the values belong in, the path that renames
+// the column to it keeps them there, with what reads the column. A stop of another vanished column of the table is
+// inside each option, with the candidates that are still free.
+func TestAVanishedColumnHasAnOptionForEachCandidate(t *testing.T) {
+	const (
+		oneColumn = `CREATE TABLE t (id INT, a INT); CREATE VIEW v AS SELECT a AS amount FROM t; INSERT INTO t VALUES (1, 7);`
+		twoNew    = `CREATE TABLE t (id INT, b INT, c INT); CREATE VIEW v AS SELECT c AS amount FROM t;`
+		twoOld    = `CREATE TABLE t (a INT, b INT); INSERT INTO t VALUES (1, 2);`
+		twoOthers = `CREATE TABLE t (c INT, d INT);`
+	)
+	server := newRowsServer(t)
+	for _, tc := range []struct {
+		name, old, new string
+		path           []string
+		query, expect  string
+	}{
+		{
+			name:   "the first candidate",
+			old:    oneColumn,
+			new:    twoNew,
+			path:   []string{`rename-to "public"."t"."b"`},
+			query:  "SELECT b * 10 + coalesce(c, 0) FROM t UNION ALL SELECT coalesce(amount, -1) FROM v",
+			expect: "-1,70",
+		},
+		{
+			name:   "a candidate after the first one, that a view reads",
+			old:    oneColumn,
+			new:    twoNew,
+			path:   []string{`rename-to "public"."t"."c"`},
+			query:  "SELECT coalesce(b, 0) * 10 + c FROM t UNION ALL SELECT amount + 1 FROM v",
+			expect: "7,8",
+		},
+		{
+			name:   "two vanished columns renamed crosswise",
+			old:    twoOld,
+			new:    twoOthers,
+			path:   []string{`rename-to "public"."t"."d"`, `rename-to "public"."t"."c"`},
+			query:  "SELECT c * 10 + d FROM t",
+			expect: "21",
+		},
+		{
+			name:   "a vanished column dropped and the other one renamed to the candidate that the first could have become",
+			old:    twoOld,
+			new:    twoOthers,
+			path:   []string{"drop-and-create", `rename-to "public"."t"."c"`},
+			query:  "SELECT c * 10 + coalesce(d, 0) FROM t",
+			expect: "20",
+		},
+		{
+			name:   "a column of another type, after the most similar one is dropped",
+			old:    `CREATE TABLE t (a TEXT, b INT); INSERT INTO t VALUES ('5', 2);`,
+			new:    `CREATE TABLE t (c INT);`,
+			path:   []string{"drop-and-create", `rename-to "public"."t"."c": c::int`},
+			query:  "SELECT c FROM t",
+			expect: "5",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tc.old)
+			require.NoError(t, server.migrate(t, pool, tc.new, tc.path...))
+			assert.Equal(t, tc.expect, queryText(t, pool, tc.query))
+		})
+	}
+}
+
+// TestTheOptionsOfAVanishedColumnComeMostSimilarFirst: a candidate of the same type comes ahead of one that comes
+// first by name.
+func TestTheOptionsOfAVanishedColumnComeMostSimilarFirst(t *testing.T) {
+	server := newRowsServer(t)
+	pool, _ := server.database(t, `CREATE TABLE t (a INT);`)
+	assert.Equal(t, map[string][]string{
+		`column "public"."t"."a"`: {`rename-to "public"."t"."c"`, `rename-to "public"."t"."b"`, "drop-and-create"},
+	}, stopstest.Options(server.generate(t, pool, `CREATE TABLE t (b TEXT, c INT);`).Statements))
+}
+
 // TestAStatementOfAStopFailsWhenItIsRun: a plan with a stop that nobody decided about changes nothing in one
 // transaction, and neither does one with a part that nobody wrote.
 func TestAStatementOfAStopFailsWhenItIsRun(t *testing.T) {
