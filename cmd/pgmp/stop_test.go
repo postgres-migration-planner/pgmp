@@ -113,7 +113,7 @@ func (suite *cmdTestSuite) TestAPrintedPlanWithOneOptionKept() {
 		path           []string
 		query, expect  string
 	}{
-		{"a renamed column", oldColumn, newColumn, []string{"rename"}, "SELECT coalesce(sum(amount), 0) FROM v", "100"},
+		{"a renamed column", oldColumn, newColumn, []string{`rename-to "b"`}, "SELECT coalesce(sum(amount), 0) FROM v", "100"},
 		{"a dropped and created column", oldColumn, newColumn, []string{"drop-and-create"}, "SELECT coalesce(sum(amount), 0) FROM v", "0"},
 		{"a renamed table", oldTable, newTable, []string{`rename-to "public"."u"`}, "SELECT coalesce(sum(a), 0) FROM u", "100"},
 		{"a dropped and created table", oldTable, newTable, []string{"drop-and-create"}, "SELECT coalesce(sum(a), 0) FROM u", "0"},

@@ -67,7 +67,7 @@ var notNullConstraintNameCases = []acceptanceTestCase{
 	},
 	{
 		name:         "Rename a column with its NOT NULL",
-		keptOptions:  []string{"rename"},
+		keptOptions:  []string{`rename-to "id"`},
 		oldSchemaDDL: []string{`CREATE TABLE foobar (old_id int NOT NULL);`},
 		newSchemaDDL: []string{`CREATE TABLE foobar (id int NOT NULL);`},
 		expectedPlanDDL: []string{

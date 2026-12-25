@@ -98,7 +98,7 @@ func TestEveryKindOfStop(t *testing.T) {
 			old:  `CREATE TABLE t (id INT, amount_old NUMERIC NOT NULL DEFAULT 0); INSERT INTO t VALUES (1, 100);`,
 			new:  `CREATE TABLE t (id INT, amount_new NUMERIC NOT NULL DEFAULT 0);`,
 			stops: map[string][]string{
-				`column "public"."t"."amount_old"`: {"rename", "drop-and-create"},
+				`column "public"."t"."amount_old"`: {`rename-to "amount_new"`, "drop-and-create"},
 			},
 		},
 		{
@@ -114,8 +114,8 @@ func TestEveryKindOfStop(t *testing.T) {
 			old:  `CREATE TABLE t (a INT, b INT);`,
 			new:  `CREATE TABLE t (c INT, d INT);`,
 			stops: map[string][]string{
-				`column "public"."t"."a"`: {"rename", "drop-and-create"},
-				`column "public"."t"."b"`: {"rename", "drop-and-create"},
+				`column "public"."t"."a"`: {`rename-to "c"`, `rename-to "d"`, "drop-and-create"},
+				`column "public"."t"."b"`: {`rename-to "d"`, "drop-and-create", `rename-to "c"`},
 			},
 		},
 		{
@@ -305,7 +305,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 				CREATE TABLE t (id INT PRIMARY KEY, b NUMERIC NOT NULL DEFAULT 0 CONSTRAINT positive CHECK (b >= 0), UNIQUE (b));
 				CREATE VIEW v AS SELECT b AS amount FROM t;
 				CREATE FUNCTION total() RETURNS NUMERIC LANGUAGE sql BEGIN ATOMIC SELECT sum(b) FROM t; END;`,
-			choices: []string{"rename"},
+			choices: []string{`rename-to "b"`},
 			query:   "SELECT b FROM t UNION ALL SELECT amount + 1 FROM v UNION ALL SELECT total() + 2",
 			expect:  "100,101,102",
 		},
@@ -321,7 +321,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "a renamed table with a renamed column inside, after one another",
 			old:     `CREATE TABLE t_old (id INT, amount_old INT); INSERT INTO t_old VALUES (1, 100);`,
 			new:     `CREATE TABLE t_new (id INT, amount_new INT);`,
-			choices: []string{`rename-to "public"."t_new"`, "rename"},
+			choices: []string{`rename-to "public"."t_new"`, `rename-to "amount_new"`},
 			query:   "SELECT amount_new FROM t_new",
 			expect:  "100",
 		},
@@ -329,7 +329,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "names that need quotes",
 			old:     `CREATE TABLE "My t" (id INT, "a.b" INT); INSERT INTO "My t" VALUES (1, 7);`,
 			new:     `CREATE TABLE "New ""t" (id INT, "Ж" INT);`,
-			choices: []string{`rename-to "public"."New ""t"`, "rename"},
+			choices: []string{`rename-to "public"."New ""t"`, `rename-to "Ж"`},
 			query:   `SELECT "Ж" FROM "New ""t"`,
 			expect:  "7",
 		},
@@ -337,7 +337,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "a renamed column of a type that holds every value",
 			old:     `CREATE TABLE t (a INT DEFAULT 1); INSERT INTO t VALUES (7);`,
 			new:     `CREATE TABLE t (b BIGINT DEFAULT 4);`,
-			choices: []string{"rename"},
+			choices: []string{`rename-to "b"`},
 			query:   "SELECT b FROM t",
 			expect:  "7",
 		},
@@ -357,7 +357,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			new: `
 				CREATE TABLE t (id INT, b INT DEFAULT 4); CREATE INDEX i ON t (b);
 				CREATE VIEW v AS SELECT b AS amount FROM t;`,
-			choices: []string{"rename: floor(b)::int"},
+			choices: []string{`rename-to "b": floor(b)::int`},
 			query:   "SELECT amount FROM v",
 			expect:  "1",
 		},
@@ -365,7 +365,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "the most similar column is the renamed one",
 			old:     `CREATE TABLE t (a TEXT, b INT); INSERT INTO t VALUES ('x', 2);`,
 			new:     `CREATE TABLE t (c INT);`,
-			choices: []string{"rename", "drop"},
+			choices: []string{`rename-to "c"`, "drop"},
 			query:   "SELECT c FROM t",
 			expect:  "2",
 		},
@@ -373,7 +373,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "one column renamed and the other dropped",
 			old:     `CREATE TABLE t (a INT, b INT); INSERT INTO t VALUES (1, 2);`,
 			new:     `CREATE TABLE t (c INT);`,
-			choices: []string{"rename", "drop"},
+			choices: []string{`rename-to "c"`, "drop"},
 			query:   "SELECT c FROM t",
 			expect:  "1",
 		},
@@ -381,7 +381,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "a renamed column that a generated one reads",
 			old:     `CREATE TABLE t (id INT, a INT, total INT GENERATED ALWAYS AS (id + a) STORED); INSERT INTO t VALUES (1, 100);`,
 			new:     `CREATE TABLE t (id INT, b INT, total INT GENERATED ALWAYS AS (id + b) STORED);`,
-			choices: []string{"rename"},
+			choices: []string{`rename-to "b"`},
 			query:   "SELECT b + total FROM t",
 			expect:  "201",
 		},
@@ -389,7 +389,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "two renamed columns",
 			old:     `CREATE TABLE t (a INT, b INT); INSERT INTO t VALUES (1, 2);`,
 			new:     `CREATE TABLE t (c INT, d INT);`,
-			choices: []string{"rename", "rename"},
+			choices: []string{`rename-to "c"`, `rename-to "d"`},
 			query:   "SELECT c * 10 + d FROM t",
 			expect:  "12",
 		},
@@ -412,7 +412,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "a renamed key that another table references",
 			old:     `CREATE TABLE t (id INT PRIMARY KEY); CREATE TABLE r (t_id INT REFERENCES t); INSERT INTO t VALUES (1); INSERT INTO r VALUES (1);`,
 			new:     `CREATE TABLE t (uid INT PRIMARY KEY); CREATE TABLE r (t_id INT REFERENCES t);`,
-			choices: []string{"rename"},
+			choices: []string{`rename-to "uid"`},
 			query:   "SELECT uid FROM t JOIN r ON t_id = uid",
 			expect:  "1",
 		},
@@ -849,30 +849,46 @@ func TestAChangedStoredExpressionIsAStop(t *testing.T) {
 	assert.Equal(t, "3.00", queryText(t, pool, "SELECT fee FROM t"))
 }
 
-// TestEveryStopOfAGroupNamesTheOtherPairs: the pairs are a guess, and two wrong ones swap the values.
-func TestEveryStopOfAGroupNamesTheOtherPairs(t *testing.T) {
+// TestThePathsThroughTheStopsOfVanishedColumnsHaveALimit: up to the limit every candidate has an option. Past it the
+// stops stay, each says what its column could have become, and nothing is chosen.
+func TestThePathsThroughTheStopsOfVanishedColumnsHaveALimit(t *testing.T) {
 	server := newRowsServer(t)
-	for _, tc := range []struct {
-		name, old, new string
-		canBeSwapped   bool
-	}{
-		{"of the same type", `CREATE TABLE t (a INT, b INT);`, `CREATE TABLE t (c INT, d INT);`, true},
-		{"of two types", `CREATE TABLE t (a INT, b TEXT);`, `CREATE TABLE t (c INT, d TEXT);`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, _ := server.database(t, tc.old)
-			statements := server.generate(t, pool, tc.new).Statements
-			require.Len(t, statements, 2)
-			for _, stmt := range statements {
-				require.Len(t, stmt.Stop().Options, 2)
-				for _, option := range stmt.Stop().Options {
-					assert.Contains(t, option.Comment, `column "public"."t"."a" to column "public"."t"."d"`)
-					assert.Contains(t, option.Comment, `column "public"."t"."b" to column "public"."t"."c"`)
-					assert.Equal(t, tc.canBeSwapped, strings.Contains(option.Comment, "swaps the values"), option.Comment)
-				}
-			}
-		})
+	table := func(prefix string, n int) string {
+		ddl := "CREATE TABLE t (id INT"
+		for i := range n {
+			ddl += fmt.Sprintf(", %s_%d INT", prefix, i)
+		}
+		return ddl + ");"
 	}
+
+	t.Run("two columns and three candidates, 13 paths", func(t *testing.T) {
+		pool, _ := server.database(t, table("old", 2))
+		all := []string{`rename-to "new_0"`, `rename-to "new_1"`, `rename-to "new_2"`, "drop-and-create"}
+		options := stopstest.Options(server.generate(t, pool, table("new", 3)).Statements)
+		require.Len(t, options, 2)
+		assert.Equal(t, all, options[`column "public"."t"."old_0"`])
+		assert.ElementsMatch(t, all, options[`column "public"."t"."old_1"`])
+	})
+
+	t.Run("one column and thirteen candidates, 14 paths", func(t *testing.T) {
+		pool, _ := server.database(t, table("old", 1))
+		var stops []*diff.Stop
+		for _, stmt := range server.generate(t, pool, table("new", 13)).Statements {
+			if stop := stmt.Stop(); stop != nil {
+				stops = append(stops, stop)
+			}
+		}
+		require.Len(t, stops, 1)
+		require.Len(t, stops[0].Options, 1)
+		assert.Equal(t, `column "public"."t"."old_0"`, stops[0].Object)
+		assert.Equal(t, "drop-and-create", stops[0].Options[0].Name)
+		for i := range 13 {
+			assert.Contains(t, stops[0].Options[0].Comment, fmt.Sprintf(`column "public"."t"."new_%d"`, i))
+		}
+		assert.Contains(t, stops[0].Options[0].Comment, "more than 13 paths")
+		assert.Contains(t, stops[0].Options[0].Comment, "make the rename a change of its own")
+		require.NoError(t, server.migrate(t, pool, table("new", 13), "drop-and-create"))
+	})
 }
 
 // TestADroppedTableTakesAlongWhatARenameCannot: no statement is planned for the rule, so a renamed table would keep
@@ -1072,7 +1088,7 @@ func TestARenameThatCannotBePlannedLeavesTheOthers(t *testing.T) {
 	plan := server.generate(t, pool, target)
 	assert.Equal(t, map[string][]string{
 		`table "public"."a"`:      {"drop"},
-		`column "public"."t"."c"`: {"rename", "drop-and-create"},
+		`column "public"."t"."c"`: {`rename-to "d"`, "drop-and-create"},
 	}, stopstest.Options(plan.Statements))
 	for _, stmt := range plan.Statements {
 		if stmt.Stop() != nil && stmt.Stop().Object == `table "public"."a"` {
@@ -1080,7 +1096,7 @@ func TestARenameThatCannotBePlannedLeavesTheOthers(t *testing.T) {
 			assert.Contains(t, stmt.Stop().Options[0].Comment, "already exists")
 		}
 	}
-	require.NoError(t, server.migrate(t, pool, target, "rename", "drop"))
+	require.NoError(t, server.migrate(t, pool, target, `rename-to "d"`, "drop"))
 	assert.Equal(t, "2", queryText(t, pool, "SELECT d FROM t"))
 }
 
@@ -1092,7 +1108,7 @@ func TestARenameWhoseTypeCannotChangeLeavesTheOthers(t *testing.T) {
 	plan := server.generate(t, pool, `CREATE TABLE t (b BIGINT); CREATE POLICY p ON t FOR INSERT WITH CHECK (b > 0); CREATE TABLE u (d INT);`)
 	assert.Equal(t, map[string][]string{
 		`column "public"."t"."a"`: {"drop"},
-		`column "public"."u"."c"`: {"rename", "drop-and-create"},
+		`column "public"."u"."c"`: {`rename-to "d"`, "drop-and-create"},
 	}, stopstest.Options(plan.Statements))
 }
 
@@ -1103,7 +1119,7 @@ func TestTheCommentOfAStopSaysWhatToDo(t *testing.T) {
 	for _, tc := range []struct{ name, old, new, option, comment string }{
 		{
 			"a rename with a type that does not hold every value", `CREATE TABLE t (a NUMERIC);`, `CREATE TABLE t (b INT);`,
-			"rename", "write the expression that gives each row its new value",
+			`rename-to "b"`, "write the expression that gives each row its new value",
 		},
 		{
 			"a new default from a sequence that the plan creates", `CREATE TABLE t (a INT);`,
@@ -1142,7 +1158,7 @@ func TestAnOptionThatTheServerCannotDoIsNotOffered(t *testing.T) {
 	server := newRowsServer(t)
 	pool, _ := server.database(t, `CREATE TABLE t (id INT, a INT, total INT GENERATED ALWAYS AS (id + a) STORED);`)
 	statements := server.generate(t, pool, `CREATE TABLE t (id INT, b INT, total INT GENERATED ALWAYS AS (id + b) STORED);`).Statements
-	expected := []string{"rename", "drop-and-create"}
+	expected := []string{`rename-to "b"`, "drop-and-create"}
 	if queryText(t, pool, "SELECT current_setting('server_version_num')::int >= 170000") == "false" {
 		expected = expected[:1]
 		assert.Contains(t, statements[0].Stop().Options[0].Comment, "SET EXPRESSION needs PostgreSQL 17")

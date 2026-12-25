@@ -129,7 +129,7 @@ var changedStoredExpressionCases = []acceptanceTestCase{
 var renamedReadColumnCases = []acceptanceTestCase{
 	{
 		name:         "Rename the column that the expression of a stored column reads",
-		keptOptions:  []string{"rename"},
+		keptOptions:  []string{`rename-to "after_col"`},
 		oldSchemaDDL: []string{`CREATE TABLE foobar(id INT, before_col INT, total INT GENERATED ALWAYS AS (id + before_col) STORED);`},
 		newSchemaDDL: []string{`CREATE TABLE foobar(id INT, after_col INT, total INT GENERATED ALWAYS AS (id + after_col) STORED);`},
 		expectedPlanDDL: []string{
