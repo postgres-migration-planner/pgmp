@@ -3,9 +3,6 @@ package migration_acceptance_tests
 import (
 	"testing"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
 	"github.com/postgres-migration-planner/pgmp/pkg/diff"
 )
 
@@ -744,62 +741,4 @@ var tableAcceptanceTestCases = []acceptanceTestCase{
 
 func TestTableTestCases(t *testing.T) {
 	runTestCases(t, tableAcceptanceTestCases)
-}
-
-// TestARenamedTableIsPairedWithTheNewTableOfItsForeignKeys drops a table while two new tables of its columns
-// appear. The one that keeps its foreign key is its rename, though the other one comes first by name.
-func TestARenamedTableIsPairedWithTheNewTableOfItsForeignKeys(t *testing.T) {
-	pool := migrateRows(t,
-		[]string{`
-			CREATE SCHEMA journal;
-			CREATE TABLE journal.account_started (id uuid PRIMARY KEY);
-			CREATE TABLE journal.registration_started (id uuid PRIMARY KEY);
-			CREATE TABLE journal.registration_started__start__new_phone (
-				id uuid NOT NULL PRIMARY KEY REFERENCES journal.registration_started (id) ON DELETE CASCADE,
-				network jsonb NOT NULL
-			);`, `
-			INSERT INTO journal.registration_started VALUES ('00000000-0000-0000-0000-000000000001');
-			INSERT INTO journal.registration_started__start__new_phone VALUES ('00000000-0000-0000-0000-000000000001', '{"a": 1}');`,
-		},
-		[]string{`
-			CREATE SCHEMA journal;
-			CREATE TABLE journal.account_started (id uuid PRIMARY KEY);
-			CREATE TABLE journal.registration_started (id uuid PRIMARY KEY);
-			CREATE TABLE journal.registration_started__start__app_installed (
-				id uuid NOT NULL PRIMARY KEY REFERENCES journal.registration_started (id) ON DELETE CASCADE,
-				network jsonb NOT NULL
-			);
-			CREATE TABLE journal.account_started__start__app_installed (
-				id uuid NOT NULL PRIMARY KEY REFERENCES journal.account_started (id) ON DELETE CASCADE,
-				network jsonb NOT NULL
-			);`,
-		},
-		"rename",
-	)
-	var network string
-	require.NoError(t, pool.QueryRow("SELECT network::text FROM journal.registration_started__start__app_installed").Scan(&network))
-	assert.Equal(t, `{"a": 1}`, network)
-}
-
-// TestARenamedTableIsPairedWithTheNewTableThatItsReferencesFollow drops a table that another one references while
-// two new tables of its columns appear. The one that the reference goes to is its rename, though the other one
-// comes first by name.
-func TestARenamedTableIsPairedWithTheNewTableThatItsReferencesFollow(t *testing.T) {
-	pool := migrateRows(t,
-		[]string{`
-			CREATE TABLE parent (id int PRIMARY KEY);
-			CREATE TABLE child (parent_id int REFERENCES parent (id));`, `
-			INSERT INTO parent VALUES (7);
-			INSERT INTO child VALUES (7);`,
-		},
-		[]string{`
-			CREATE TABLE other (id int PRIMARY KEY);
-			CREATE TABLE renamed_parent (id int PRIMARY KEY);
-			CREATE TABLE child (parent_id int REFERENCES renamed_parent (id));`,
-		},
-		"rename",
-	)
-	var id int
-	require.NoError(t, pool.QueryRow("SELECT id FROM renamed_parent JOIN child ON parent_id = id").Scan(&id))
-	assert.Equal(t, 7, id)
 }

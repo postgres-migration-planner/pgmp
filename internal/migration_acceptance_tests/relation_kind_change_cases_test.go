@@ -2,8 +2,6 @@ package migration_acceptance_tests
 
 import (
 	"testing"
-
-	"github.com/postgres-migration-planner/pgmp/pkg/diff"
 )
 
 // A table, a view and a materialized view share one namespace, so a relation that becomes another
@@ -71,10 +69,6 @@ var relationKindChangeAcceptanceTestCases = []acceptanceTestCase{
             CREATE FUNCTION marker_count() RETURNS BIGINT LANGUAGE sql BEGIN ATOMIC SELECT count(*) FROM marker; END;
             GRANT EXECUTE ON FUNCTION marker_count() TO reader;
 			`,
-		},
-		expectedHazardTypes: []diff.MigrationHazardType{
-			// The new table starts with the grants of the one that it could have been.
-			diff.MigrationHazardTypeAuthzUpdate,
 		},
 	},
 	{
