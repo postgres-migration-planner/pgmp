@@ -131,7 +131,10 @@ func generateStatementsWithRenames(ctx context.Context, current, target schema.S
 // maxTableRenamePaths is the most paths through the stops of vanished tables that a plan holds. Each path is the rest
 // of the plan once more, validated in a temporary database of its own, and their number grows faster than
 // exponentially with the tables. Past it the only option of these stops is drop-and-create.
-const maxTableRenamePaths = 64
+//
+// Measured with a change of a large schema whose plan alone has 1,275 lines and takes 1 minute: 13 paths gave 18,046
+// lines in 17.5 minutes, which is 1,400 lines and 1.3 minutes for each path. Two tables with three candidates have 13.
+const maxTableRenamePaths = 13
 
 // countPaths counts the paths through the stops of the vanished tables of the pairs: each table is renamed to a
 // candidate that no other one took, or dropped. It stops counting past atMost.

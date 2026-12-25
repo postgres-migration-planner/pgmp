@@ -582,12 +582,12 @@ func TestResolvedStopsOnRows(t *testing.T) {
 // still free.
 func TestAVanishedTableHasAnOptionForEachCandidate(t *testing.T) {
 	const (
-		journal  = `CREATE SCHEMA journal; CREATE TABLE journal.account_started (id uuid PRIMARY KEY); CREATE TABLE journal.registration_started (id uuid PRIMARY KEY);`
-		newPhone = `CREATE TABLE journal.registration_started__start__new_phone (
-			id uuid NOT NULL PRIMARY KEY REFERENCES journal.registration_started (id) ON DELETE CASCADE, network jsonb NOT NULL);
-			INSERT INTO journal.registration_started VALUES ('00000000-0000-0000-0000-000000000001');
-			INSERT INTO journal.registration_started__start__new_phone VALUES ('00000000-0000-0000-0000-000000000001', '{"a": 1}');`
-		variantOf = `CREATE TABLE journal.%s (id uuid NOT NULL PRIMARY KEY REFERENCES journal.%s (id) ON DELETE CASCADE, network jsonb NOT NULL);`
+		shop        = `CREATE SCHEMA shop; CREATE TABLE shop.carts (id uuid PRIMARY KEY); CREATE TABLE shop.orders (id uuid PRIMARY KEY);`
+		ordersPhone = `CREATE TABLE shop.orders__phone (
+			id uuid NOT NULL PRIMARY KEY REFERENCES shop.orders (id) ON DELETE CASCADE, details jsonb NOT NULL);
+			INSERT INTO shop.orders VALUES ('00000000-0000-0000-0000-000000000001');
+			INSERT INTO shop.orders__phone VALUES ('00000000-0000-0000-0000-000000000001', '{"a": 1}');`
+		variantOf = `CREATE TABLE shop.%s (id uuid NOT NULL PRIMARY KEY REFERENCES shop.%s (id) ON DELETE CASCADE, details jsonb NOT NULL);`
 		twoTables = `CREATE TABLE a (id INT, x INT); INSERT INTO a VALUES (1, 1); CREATE TABLE b (id INT, x INT); INSERT INTO b VALUES (2, 2);`
 	)
 	server := newRowsServer(t)
@@ -598,31 +598,31 @@ func TestAVanishedTableHasAnOptionForEachCandidate(t *testing.T) {
 	}{
 		{
 			name: "the candidate whose foreign key it keeps",
-			old:  journal + newPhone,
-			new: journal + fmt.Sprintf(variantOf, "account_started__start__app_installed", "account_started") +
-				fmt.Sprintf(variantOf, "registration_started__start__app_installed", "registration_started"),
-			path:   []string{`rename-to "journal"."registration_started__start__app_installed"`},
-			query:  "SELECT network::text FROM journal.registration_started__start__app_installed",
+			old:  shop + ordersPhone,
+			new: shop + fmt.Sprintf(variantOf, "carts__app", "carts") +
+				fmt.Sprintf(variantOf, "orders__app", "orders"),
+			path:   []string{`rename-to "shop"."orders__app"`},
+			query:  "SELECT details::text FROM shop.orders__app",
 			expect: `{"a": 1}`,
 		},
 		{
 			name: "a candidate that comes after the first one by name, with nothing to tell them apart",
-			old: `CREATE SCHEMA journal; CREATE TABLE journal.registration_started__start__new_phone (id uuid NOT NULL PRIMARY KEY, network jsonb NOT NULL);
-				INSERT INTO journal.registration_started__start__new_phone VALUES ('00000000-0000-0000-0000-000000000001', '{"a": 1}');`,
-			new: `CREATE SCHEMA journal;
-				CREATE TABLE journal.registration_started__start__app_installed (id uuid NOT NULL PRIMARY KEY, network jsonb NOT NULL);
-				CREATE TABLE journal.account_started__start__app_installed (id uuid NOT NULL PRIMARY KEY, network jsonb NOT NULL);`,
-			path:   []string{`rename-to "journal"."registration_started__start__app_installed"`},
-			query:  "SELECT network::text FROM journal.registration_started__start__app_installed",
+			old: `CREATE SCHEMA shop; CREATE TABLE shop.orders__phone (id uuid NOT NULL PRIMARY KEY, details jsonb NOT NULL);
+				INSERT INTO shop.orders__phone VALUES ('00000000-0000-0000-0000-000000000001', '{"a": 1}');`,
+			new: `CREATE SCHEMA shop;
+				CREATE TABLE shop.orders__app (id uuid NOT NULL PRIMARY KEY, details jsonb NOT NULL);
+				CREATE TABLE shop.carts__app (id uuid NOT NULL PRIMARY KEY, details jsonb NOT NULL);`,
+			path:   []string{`rename-to "shop"."orders__app"`},
+			query:  "SELECT details::text FROM shop.orders__app",
 			expect: `{"a": 1}`,
 		},
 		{
 			name: "the second of two candidates that keep the same foreign key",
-			old:  journal + newPhone,
-			new: journal + fmt.Sprintf(variantOf, "registration_started__start__app_installed", "registration_started") +
-				fmt.Sprintf(variantOf, "registration_started__start__email", "registration_started"),
-			path:   []string{`rename-to "journal"."registration_started__start__email"`},
-			query:  "SELECT network::text FROM journal.registration_started__start__email",
+			old:  shop + ordersPhone,
+			new: shop + fmt.Sprintf(variantOf, "orders__app", "orders") +
+				fmt.Sprintf(variantOf, "orders__email", "orders"),
+			path:   []string{`rename-to "shop"."orders__email"`},
+			query:  "SELECT details::text FROM shop.orders__email",
 			expect: `{"a": 1}`,
 		},
 		{
@@ -669,13 +669,13 @@ func TestTheOptionsOfAVanishedTableComeMostSimilarFirst(t *testing.T) {
 	}{
 		{
 			name: "its own foreign key",
-			old: `CREATE TABLE account (id INT PRIMARY KEY); CREATE TABLE registration (id INT PRIMARY KEY);
-				CREATE TABLE registration_phone (id INT PRIMARY KEY REFERENCES registration (id));`,
-			new: `CREATE TABLE account (id INT PRIMARY KEY); CREATE TABLE registration (id INT PRIMARY KEY);
-				CREATE TABLE account_app (id INT PRIMARY KEY REFERENCES account (id));
-				CREATE TABLE registration_app (id INT PRIMARY KEY REFERENCES registration (id));`,
-			table:   `table "public"."registration_phone"`,
-			options: []string{`rename-to "public"."registration_app"`, `rename-to "public"."account_app"`, "drop-and-create"},
+			old: `CREATE TABLE carts (id INT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY);
+				CREATE TABLE orders_phone (id INT PRIMARY KEY REFERENCES orders (id));`,
+			new: `CREATE TABLE carts (id INT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY);
+				CREATE TABLE carts_app (id INT PRIMARY KEY REFERENCES carts (id));
+				CREATE TABLE orders_app (id INT PRIMARY KEY REFERENCES orders (id));`,
+			table:   `table "public"."orders_phone"`,
+			options: []string{`rename-to "public"."orders_app"`, `rename-to "public"."carts_app"`, "drop-and-create"},
 		},
 		{
 			name:    "the foreign key of another table",
@@ -1048,10 +1048,10 @@ func TestAPlanIsTheSameForTheSameSchemas(t *testing.T) {
 	assert.Equal(t, server.generate(t, pool, target), server.generate(t, pool, target))
 }
 
-// TestTooManyPathsThroughTheStopsOfVanishedTablesLeaveOnlyDropAndCreate: each path holds the rest of the plan and is
-// validated in a temporary database of its own. Four tables that could each have become any of four new ones are still
-// planned: the stop of each says what the table could have become, and nothing is chosen.
-func TestTooManyPathsThroughTheStopsOfVanishedTablesLeaveOnlyDropAndCreate(t *testing.T) {
+// TestThePathsThroughTheStopsOfVanishedTablesHaveALimit: each path holds the rest of the plan and is validated in a
+// temporary database of its own. Up to the limit every candidate has an option. Past it the stops stay, each says what
+// its table could have become, and nothing is chosen.
+func TestThePathsThroughTheStopsOfVanishedTablesHaveALimit(t *testing.T) {
 	server := newRowsServer(t)
 	tables := func(prefix string, n int) string {
 		var ddl string
@@ -1061,33 +1061,44 @@ func TestTooManyPathsThroughTheStopsOfVanishedTablesLeaveOnlyDropAndCreate(t *te
 		return ddl
 	}
 
-	t.Run("three tables and three candidates, 34 paths", func(t *testing.T) {
-		pool, _ := server.database(t, tables("old", 3))
+	t.Run("two tables and three candidates, 13 paths", func(t *testing.T) {
+		pool, _ := server.database(t, tables("old", 2))
 		all := []string{`rename-to "public"."new_0"`, `rename-to "public"."new_1"`, `rename-to "public"."new_2"`, "drop-and-create"}
 		options := stopstest.Options(server.generate(t, pool, tables("new", 3)).Statements)
-		for i := range 3 {
-			assert.ElementsMatch(t, all, options[fmt.Sprintf(`table "public"."old_%d"`, i)])
-		}
+		assert.Equal(t, map[string][]string{`table "public"."old_0"`: all, `table "public"."old_1"`: options[`table "public"."old_1"`]}, options)
+		assert.ElementsMatch(t, all, options[`table "public"."old_1"`])
 	})
 
-	t.Run("four tables and four candidates, 209 paths", func(t *testing.T) {
-		pool, _ := server.database(t, tables("old", 4))
-		statements := server.generate(t, pool, tables("new", 4)).Statements
-		for i := range 4 {
-			require.Len(t, statements, 1, "the stop of the next table is inside the option")
-			stop, ok := statements[0].StoredData.(*diff.Stop)
-			require.True(t, ok)
-			assert.Equal(t, fmt.Sprintf(`table "public"."old_%d"`, i), stop.Object)
-			require.Len(t, stop.Options, 1)
-			assert.Equal(t, "drop-and-create", stop.Options[0].Name)
-			const candidates = `could have become table "public"."new_0" or table "public"."new_1" or table "public"."new_2" or table "public"."new_3"`
-			assert.Contains(t, statements[0].Hazards[0].Message, candidates)
-			assert.Contains(t, stop.Options[0].Comment, "Loses the data of "+stop.Object)
-			assert.Contains(t, stop.Options[0].Comment, candidates)
-			assert.Contains(t, stop.Options[0].Comment, "more than 64 paths")
-			assert.Contains(t, stop.Options[0].Comment, "make the rename a change of its own")
-			statements = stop.Options[0].Statements
-		}
-		require.NoError(t, server.migrate(t, pool, tables("new", 4), "drop-and-create", "drop-and-create", "drop-and-create", "drop-and-create"))
-	})
+	for _, tc := range []struct {
+		name          string
+		vanished, new int
+	}{
+		{"one table and thirteen candidates, 14 paths", 1, 13},
+		{"four tables and four candidates, 209 paths", 4, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tables("old", tc.vanished))
+			statements := server.generate(t, pool, tables("new", tc.new)).Statements
+			var path []string
+			for i := range tc.vanished {
+				require.Len(t, statements, 1, "the stop of the next table is inside the option")
+				stop, ok := statements[0].StoredData.(*diff.Stop)
+				require.True(t, ok)
+				assert.Equal(t, fmt.Sprintf(`table "public"."old_%d"`, i), stop.Object)
+				require.Len(t, stop.Options, 1)
+				assert.Equal(t, "drop-and-create", stop.Options[0].Name)
+				assert.Contains(t, stop.Options[0].Comment, "Loses the data of "+stop.Object)
+				assert.Contains(t, stop.Options[0].Comment, "more than 13 paths")
+				assert.Contains(t, stop.Options[0].Comment, "make the rename a change of its own")
+				for j := range tc.new {
+					candidate := fmt.Sprintf(`table "public"."new_%d"`, j)
+					assert.Contains(t, statements[0].Hazards[0].Message, candidate)
+					assert.Contains(t, stop.Options[0].Comment, candidate)
+				}
+				path = append(path, "drop-and-create")
+				statements = stop.Options[0].Statements
+			}
+			require.NoError(t, server.migrate(t, pool, tables("new", tc.new), path...))
+		})
+	}
 }
