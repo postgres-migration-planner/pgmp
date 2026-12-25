@@ -927,7 +927,7 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 	},
 	{
 		name:        "Alter policy to stop reading a table the plan drops",
-		keptOptions: []string{"drop-and-create", "rename"},
+		keptOptions: []string{"drop-and-create"},
 		oldSchemaDDL: []string{
 			`
                 CREATE TABLE foobar(id INT, grant_id INT);
@@ -959,11 +959,7 @@ var policyAcceptanceTestCases = []acceptanceTestCase{
 		// so the ALTER POLICY has to run before the drop (and after foobar_access exists). The
 		// dropped view holds the table, and so its policies, back behind a deletion, so only an
 		// explicit dependency keeps the ALTER POLICY ahead of the drop of foobar_grant.
-		expectedHazardTypes: []diff.MigrationHazardType{
-			diff.MigrationHazardTypeAuthzUpdate,
-			// The rename of the column.
-			diff.MigrationHazardTypeHasUntrackableDependencies,
-		},
+		expectedHazardTypes: []diff.MigrationHazardType{diff.MigrationHazardTypeAuthzUpdate},
 	},
 	{
 		name:        "Alter policy to stop reading a dropped table whose own policy reads the altered table",

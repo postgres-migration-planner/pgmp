@@ -585,21 +585,30 @@ func planToPrettyS(plan diff.Plan) string {
 }
 
 func statementToPrettyS(stmt diff.Statement) string {
-	sb := strings.Builder{}
 	if stop := stmt.Stop(); stop != nil {
-		sb.WriteString(fmt.Sprintf("Decide about %s: %s", stop.Object, hazardMessages(stmt)))
-		for _, option := range stop.Options {
-			sb.WriteString(fmt.Sprintf("\n\tOption %s", option.Name))
-			if option.Comment != "" {
-				sb.WriteString(fmt.Sprintf("\n\t-- %s", option.Comment))
-			}
-			for _, s := range option.Statements {
-				sb.WriteString("\n\t" + strings.ReplaceAll(ddlToPrettyS(s), "\n", "\n\t"))
-			}
-		}
-		return sb.String()
+		return stopToPrettyS(stmt, stop)
 	}
 	return ddlToPrettyS(stmt)
+}
+
+// stopToPrettyS writes the options of a stop one tab further in. A stop inside an option is one tab further again.
+func stopToPrettyS(stmt diff.Statement, stop *diff.Stop) string {
+	sb := strings.Builder{}
+	sb.WriteString(fmt.Sprintf("Decide about %s: %s", stop.Object, hazardMessages(stmt)))
+	for _, option := range stop.Options {
+		sb.WriteString(fmt.Sprintf("\n\tOption %s", option.Name))
+		if option.Comment != "" {
+			sb.WriteString(fmt.Sprintf("\n\t-- %s", option.Comment))
+		}
+		for _, s := range option.Statements {
+			printed := ddlToPrettyS(s)
+			if inner := stopInOption(s); inner != nil {
+				printed = stopToPrettyS(s, inner)
+			}
+			sb.WriteString("\n\t" + strings.ReplaceAll(printed, "\n", "\n\t"))
+		}
+	}
+	return sb.String()
 }
 
 func ddlToPrettyS(stmt diff.Statement) string {
@@ -636,9 +645,9 @@ func planToJsonS(plan diff.Plan) string {
 }
 
 const (
-	stopMark    = "-- pgmp:stop %d %s\n"
-	optionMark  = "-- pgmp:option %s\n"
-	stopEndMark = "-- pgmp:end %d"
+	stopMark    = "pgmp:stop %d %s"
+	optionMark  = "pgmp:option %s"
+	stopEndMark = "pgmp:end %d"
 )
 
 // planToSql converts the plan to one large SQL script. It can be run when it has no stop.
@@ -651,10 +660,16 @@ func planToSql(plan diff.Plan) string {
 			parts = append(parts, statementToSql(title, stmt))
 			continue
 		}
-		stops++
-		parts = append(parts, stopToSql(stops, title, stmt))
+		parts = append(parts, stopToSql(&stops, title, stmt, stmt.Stop()))
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// stopInOption returns the stop that a statement of an option holds. Such a statement is not a stop when nothing is
+// said about it: whoever keeps the option decides about it.
+func stopInOption(stmt diff.Statement) *diff.Stop {
+	stop, _ := stmt.StoredData.(*diff.Stop)
+	return stop
 }
 
 func statementToSql(title string, stmt diff.Statement) string {
@@ -673,27 +688,34 @@ func headerToSql(title string, stmt diff.Statement) string {
 }
 
 // stopToSql writes the failing statement and then the options. The marks are for a program that reads the script;
-// every option is complete between its mark and the next.
-func stopToSql(number int, title string, stmt diff.Statement) string {
-	stop := stmt.Stop()
+// every option is complete between its mark and the next mark of the same stop. A stop inside an option has the next
+// number of all the stops, and an option mark belongs to the innermost stop whose end mark has not come yet.
+func stopToSql(stops *int, title string, stmt diff.Statement, stop *diff.Stop) string {
+	*stops++
+	number := *stops
 	sb := strings.Builder{}
 	sb.WriteString(headerToSql(title, stmt))
-	sb.WriteString(fmt.Sprintf(stopMark, number, onOneLine(stop.Object)))
+	sb.WriteString(commentLine(stopMark, number, stop.Object) + "\n")
 	sb.WriteString(stmt.DDL + ";\n")
 	for _, option := range stop.Options {
-		sb.WriteString(fmt.Sprintf(optionMark, option.Name))
+		sb.WriteString(commentLine(optionMark, option.Name) + "\n")
 		if option.Comment != "" {
-			sb.WriteString(fmt.Sprintf("-- %s\n", onOneLine(option.Comment)))
+			sb.WriteString(commentLine("%s", option.Comment) + "\n")
 		}
 		for i, s := range option.Statements {
-			sb.WriteString(statementToSql(fmt.Sprintf("%s, %s, step %d", title, option.Name, getDisplayableStmtIdx(i)), s) + "\n")
+			stepTitle := fmt.Sprintf("%s, %s, step %d", title, option.Name, getDisplayableStmtIdx(i))
+			if inner := stopInOption(s); inner != nil {
+				sb.WriteString(stopToSql(stops, stepTitle, s, inner) + "\n")
+				continue
+			}
+			sb.WriteString(statementToSql(stepTitle, s) + "\n")
 		}
 	}
-	sb.WriteString(fmt.Sprintf(stopEndMark, number))
+	sb.WriteString(commentLine(stopEndMark, number))
 	return sb.String()
 }
 
-// onOneLine keeps a name with a line break inside of its comment.
-func onOneLine(text string) string {
-	return strings.NewReplacer("\r", " ", "\n", " ").Replace(text)
+// commentLine writes a comment of one line. A name with a line break stays inside of it.
+func commentLine(format string, args ...any) string {
+	return "-- " + strings.NewReplacer("\r", " ", "\n", " ").Replace(fmt.Sprintf(format, args...))
 }

@@ -25,7 +25,9 @@ everything listed under "Only validation checks routine bodies" below.
 
 A plan with [stops](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)
 goes through these steps once for each option of the stop that has the most, so
-that every option is in one of the runs. The option that drops and creates what could have
+that every option is in one of the runs. Each option of the stop of a table that
+disappears holds the rest of the plan, so every path through those stops goes through
+these runs. The option that drops and creates a column that could have
 been renamed is also run by itself. What a person has to write is filled
 with a value that fits.
 

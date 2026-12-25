@@ -62,19 +62,34 @@ func (suite *cmdTestSuite) TestAnInsertedStatementIsAStop() {
 	suite.Equal(before, suite.dump(db))
 }
 
-// keepOption edits a printed plan like a person: of every block it leaves the statements of one option.
-func keepOption(printed, option string) string {
+// keepPath edits a printed plan like a person: of every stop it leaves the statements of one option, the next of
+// the path. A stop inside a kept option comes next on the path; one inside an option that is removed goes with it.
+func keepPath(printed string, path ...string) string {
+	// Each open stop has the option of the path, empty while the stop is inside an option that is removed.
+	type openStop struct{ kept string }
+	var open []openStop
+	isKept := func() bool { return len(open) == 0 || open[len(open)-1].kept == "kept" }
 	var kept []string
-	isInBlock, isKept := false, true
 	for _, line := range strings.Split(printed, "\n") {
 		switch {
 		case strings.HasPrefix(line, "-- pgmp:stop "):
-			isInBlock, isKept = true, false
+			stop := openStop{}
+			if isKept() {
+				stop.kept = path[0]
+				path = path[1:]
+			}
+			open = append(open, stop)
 		case strings.HasPrefix(line, "-- pgmp:option "):
-			isKept = line == "-- pgmp:option "+option
+			stop := &open[len(open)-1]
+			switch {
+			case stop.kept == "kept" || stop.kept == "removed":
+				stop.kept = "removed"
+			case stop.kept != "" && line == "-- pgmp:option "+stop.kept:
+				stop.kept = "kept"
+			}
 		case strings.HasPrefix(line, "-- pgmp:end "):
-			isInBlock, isKept = false, true
-		case isKept || !isInBlock:
+			open = open[:len(open)-1]
+		case isKept():
 			kept = append(kept, line)
 		}
 	}
@@ -89,11 +104,27 @@ func (suite *cmdTestSuite) TestAPrintedPlanWithOneOptionKept() {
 		oldTable  = `CREATE TABLE t (id SERIAL PRIMARY KEY, a INT); CREATE INDEX i ON t (a); INSERT INTO t (a) VALUES (100);`
 		newTable  = `CREATE TABLE u (id SERIAL PRIMARY KEY, a INT); CREATE INDEX i ON u (a);`
 	)
-	for _, tc := range []struct{ name, old, new, option, query, expect string }{
-		{"a renamed column", oldColumn, newColumn, "rename", "SELECT coalesce(sum(amount), 0) FROM v", "100"},
-		{"a dropped and created column", oldColumn, newColumn, "drop-and-create", "SELECT coalesce(sum(amount), 0) FROM v", "0"},
-		{"a renamed table", oldTable, newTable, "rename", "SELECT coalesce(sum(a), 0) FROM u", "100"},
-		{"a dropped and created table", oldTable, newTable, "drop-and-create", "SELECT coalesce(sum(a), 0) FROM u", "0"},
+	const (
+		oldTables = `CREATE TABLE a (id INT, x INT); INSERT INTO a VALUES (1, 1); CREATE TABLE b (id INT, x INT); INSERT INTO b VALUES (2, 2);`
+		newTables = `CREATE TABLE c (id INT, x INT); CREATE TABLE d (id INT, x INT);`
+	)
+	for _, tc := range []struct {
+		name, old, new string
+		path           []string
+		query, expect  string
+	}{
+		{"a renamed column", oldColumn, newColumn, []string{"rename"}, "SELECT coalesce(sum(amount), 0) FROM v", "100"},
+		{"a dropped and created column", oldColumn, newColumn, []string{"drop-and-create"}, "SELECT coalesce(sum(amount), 0) FROM v", "0"},
+		{"a renamed table", oldTable, newTable, []string{`rename-to "public"."u"`}, "SELECT coalesce(sum(a), 0) FROM u", "100"},
+		{"a dropped and created table", oldTable, newTable, []string{"drop-and-create"}, "SELECT coalesce(sum(a), 0) FROM u", "0"},
+		{
+			"two tables renamed crosswise, the second stop inside the option of the first", oldTables, newTables,
+			[]string{`rename-to "public"."d"`, `rename-to "public"."c"`}, "SELECT (SELECT x FROM c) || ',' || (SELECT x FROM d)", "2,1",
+		},
+		{
+			"a table dropped and the other one renamed inside that option", oldTables, newTables,
+			[]string{"drop-and-create", `rename-to "public"."d"`}, "SELECT (SELECT count(*) FROM c) || ',' || (SELECT x FROM d)", "0,2",
+		},
 	} {
 		suite.Run(tc.name, func() {
 			db := tempDbWithSchema(suite.T(), suite.pgEngine, []string{tc.old})
@@ -112,7 +143,7 @@ func (suite *cmdTestSuite) TestAPrintedPlanWithOneOptionKept() {
 			suite.Error(psql(printed), "nobody decided")
 			suite.Equal(before, suite.dump(db))
 
-			suite.Require().NoError(psql(keepOption(printed, tc.option)))
+			suite.Require().NoError(psql(keepPath(printed, tc.path...)))
 			suite.Empty(strings.TrimSpace(plan()))
 			pool, err := sql.Open("pgx", db.GetDSN())
 			suite.Require().NoError(err)
@@ -140,6 +171,48 @@ func (suite *cmdTestSuite) TestAStopInThePrintedPlan() {
 				},
 				"pretty": {"Option drop", "-- Loses every value of the column."},
 				"json":   {`"NEEDS_DECISION"`, `"name": "drop"`, `"comment": "Loses every value of the column."`},
+			}[format],
+		})
+	}
+}
+
+// TestANameWithALineBreakStaysInTheMarkOfItsOption: what follows the line break would be run as a statement.
+func (suite *cmdTestSuite) TestANameWithALineBreakStaysInTheMarkOfItsOption() {
+	db := tempDbWithSchema(suite.T(), suite.pgEngine, []string{`CREATE TABLE t (id INT);`})
+	target := tempSchemaDir(suite.T(), []string{"CREATE TABLE \"u\nDROP TABLE t; --\" (id INT);"})
+	printed, err := suite.runCmd("plan", "--from-dsn", db.GetDSN(), "--to-dir", target)
+	suite.Require().NoError(err)
+	suite.Contains(printed, "\n-- pgmp:option rename-to \"public\".\"u DROP TABLE t; --\"\n")
+}
+
+// TestANestedStopInThePrintedPlan: the stop of the second vanished table is inside each option of the first, with the
+// candidates that are still free, and has the next number.
+func (suite *cmdTestSuite) TestANestedStopInThePrintedPlan() {
+	for _, format := range []string{"sql", "pretty", "json"} {
+		suite.runCmdWithAssertions(runCmdWithAssertionsParams{
+			args: []string{"plan", "--output-format", format},
+			dynamicArgs: []dArgGenerator{
+				tempDsnDArg(suite.pgEngine, "from-dsn", []string{"CREATE TABLE a (id INT); CREATE TABLE b (id INT);"}),
+				tempSchemaDirDArg("to-dir", []string{"CREATE TABLE c (id INT); CREATE TABLE d (id INT);"}),
+			},
+			outputContains: map[string][]string{
+				"sql": {
+					"-- pgmp:stop 1 table \"public\".\"a\"\n",
+					"-- pgmp:option rename-to \"public\".\"c\"\n",
+					"/*\nStatement 1, rename-to \"public\".\"c\", step 2\n",
+					"-- pgmp:stop 2 table \"public\".\"b\"\n",
+					"-- pgmp:option rename-to \"public\".\"d\"\n",
+					"-- pgmp:end 2\n-- pgmp:option rename-to \"public\".\"d\"\n",
+					"-- pgmp:stop 3 table \"public\".\"b\"\n",
+					"-- pgmp:end 1",
+				},
+				"pretty": {
+					"Decide about table \"public\".\"a\"",
+					"\tOption rename-to \"public\".\"c\"",
+					"\tDecide about table \"public\".\"b\"",
+					"\t\tOption rename-to \"public\".\"d\"",
+				},
+				"json": {`"name": "rename-to \"public\".\"c\""`, `"object": "table \"public\".\"b\""`},
 			}[format],
 		})
 	}

@@ -106,7 +106,7 @@ func TestEveryKindOfStop(t *testing.T) {
 			old:  `CREATE TABLE t_old (id INT); INSERT INTO t_old VALUES (1);`,
 			new:  `CREATE TABLE t_new (id INT);`,
 			stops: map[string][]string{
-				`table "public"."t_old"`: {"rename", "drop-and-create"},
+				`table "public"."t_old"`: {`rename-to "public"."t_new"`, "drop-and-create"},
 			},
 		},
 		{
@@ -313,7 +313,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "a renamed table with its indexes and sequence",
 			old:     `CREATE TABLE t (id SERIAL PRIMARY KEY); INSERT INTO t DEFAULT VALUES; CREATE TABLE r (t_id INT REFERENCES t); INSERT INTO r VALUES (1);`,
 			new:     `CREATE TABLE u (id SERIAL PRIMARY KEY); CREATE TABLE r (t_id INT REFERENCES u);`,
-			choices: []string{"rename"},
+			choices: []string{`rename-to "public"."u"`},
 			query:   "SELECT id FROM u UNION ALL SELECT nextval('u_id_seq')",
 			expect:  "1,2",
 		},
@@ -321,7 +321,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "a renamed table with a renamed column inside, after one another",
 			old:     `CREATE TABLE t_old (id INT, amount_old INT); INSERT INTO t_old VALUES (1, 100);`,
 			new:     `CREATE TABLE t_new (id INT, amount_new INT);`,
-			choices: []string{"rename", "rename"},
+			choices: []string{`rename-to "public"."t_new"`, "rename"},
 			query:   "SELECT amount_new FROM t_new",
 			expect:  "100",
 		},
@@ -329,7 +329,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "names that need quotes",
 			old:     `CREATE TABLE "My t" (id INT, "a.b" INT); INSERT INTO "My t" VALUES (1, 7);`,
 			new:     `CREATE TABLE "New ""t" (id INT, "Ж" INT);`,
-			choices: []string{"rename", "rename"},
+			choices: []string{`rename-to "public"."New ""t"`, "rename"},
 			query:   `SELECT "Ж" FROM "New ""t"`,
 			expect:  "7",
 		},
@@ -420,7 +420,7 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			name:    "a renamed table with a renamed column of which only the table is kept",
 			old:     `CREATE TABLE t_old (id INT, amount_old INT); INSERT INTO t_old VALUES (1, 100);`,
 			new:     `CREATE TABLE t_new (id INT, amount_new INT);`,
-			choices: []string{"rename", "drop-and-create"},
+			choices: []string{`rename-to "public"."t_new"`, "drop-and-create"},
 			query:   "SELECT id + coalesce(amount_new, 0) FROM t_new",
 			expect:  "1",
 		},
@@ -573,6 +573,129 @@ func TestResolvedStopsOnRows(t *testing.T) {
 			pool, _ := server.database(t, tc.old)
 			require.NoError(t, server.migrate(t, pool, tc.new, tc.choices...))
 			assert.Equal(t, tc.expect, queryText(t, pool, tc.query))
+		})
+	}
+}
+
+// TestAVanishedTableHasAnOptionForEachCandidate: whichever new table the rows belong in, the path that renames the
+// table to it keeps them there. A stop of another vanished table is inside each option, with the candidates that are
+// still free.
+func TestAVanishedTableHasAnOptionForEachCandidate(t *testing.T) {
+	const (
+		shop        = `CREATE SCHEMA shop; CREATE TABLE shop.carts (id uuid PRIMARY KEY); CREATE TABLE shop.orders (id uuid PRIMARY KEY);`
+		ordersPhone = `CREATE TABLE shop.orders__phone (
+			id uuid NOT NULL PRIMARY KEY REFERENCES shop.orders (id) ON DELETE CASCADE, details jsonb NOT NULL);
+			INSERT INTO shop.orders VALUES ('00000000-0000-0000-0000-000000000001');
+			INSERT INTO shop.orders__phone VALUES ('00000000-0000-0000-0000-000000000001', '{"a": 1}');`
+		variantOf = `CREATE TABLE shop.%s (id uuid NOT NULL PRIMARY KEY REFERENCES shop.%s (id) ON DELETE CASCADE, details jsonb NOT NULL);`
+		twoTables = `CREATE TABLE a (id INT, x INT); INSERT INTO a VALUES (1, 1); CREATE TABLE b (id INT, x INT); INSERT INTO b VALUES (2, 2);`
+	)
+	server := newRowsServer(t)
+	for _, tc := range []struct {
+		name, old, new string
+		path           []string
+		query, expect  string
+	}{
+		{
+			name: "the candidate whose foreign key it keeps",
+			old:  shop + ordersPhone,
+			new: shop + fmt.Sprintf(variantOf, "carts__app", "carts") +
+				fmt.Sprintf(variantOf, "orders__app", "orders"),
+			path:   []string{`rename-to "shop"."orders__app"`},
+			query:  "SELECT details::text FROM shop.orders__app",
+			expect: `{"a": 1}`,
+		},
+		{
+			name: "a candidate that comes after the first one by name, with nothing to tell them apart",
+			old: `CREATE SCHEMA shop; CREATE TABLE shop.orders__phone (id uuid NOT NULL PRIMARY KEY, details jsonb NOT NULL);
+				INSERT INTO shop.orders__phone VALUES ('00000000-0000-0000-0000-000000000001', '{"a": 1}');`,
+			new: `CREATE SCHEMA shop;
+				CREATE TABLE shop.orders__app (id uuid NOT NULL PRIMARY KEY, details jsonb NOT NULL);
+				CREATE TABLE shop.carts__app (id uuid NOT NULL PRIMARY KEY, details jsonb NOT NULL);`,
+			path:   []string{`rename-to "shop"."orders__app"`},
+			query:  "SELECT details::text FROM shop.orders__app",
+			expect: `{"a": 1}`,
+		},
+		{
+			name: "the second of two candidates that keep the same foreign key",
+			old:  shop + ordersPhone,
+			new: shop + fmt.Sprintf(variantOf, "orders__app", "orders") +
+				fmt.Sprintf(variantOf, "orders__email", "orders"),
+			path:   []string{`rename-to "shop"."orders__email"`},
+			query:  "SELECT details::text FROM shop.orders__email",
+			expect: `{"a": 1}`,
+		},
+		{
+			name: "the candidate that the references of another table follow",
+			old: `CREATE TABLE parent (id int PRIMARY KEY); CREATE TABLE child (parent_id int REFERENCES parent (id));
+				INSERT INTO parent VALUES (7); INSERT INTO child VALUES (7);`,
+			new:    `CREATE TABLE other (id int PRIMARY KEY); CREATE TABLE renamed_parent (id int PRIMARY KEY); CREATE TABLE child (parent_id int REFERENCES renamed_parent (id));`,
+			path:   []string{`rename-to "public"."renamed_parent"`},
+			query:  "SELECT id FROM renamed_parent JOIN child ON parent_id = id",
+			expect: "7",
+		},
+		{
+			name:   "two vanished tables renamed crosswise",
+			old:    twoTables,
+			new:    `CREATE TABLE c (id INT, x INT); CREATE TABLE d (id INT, x INT);`,
+			path:   []string{`rename-to "public"."d"`, `rename-to "public"."c"`},
+			query:  "SELECT (SELECT x FROM c) * 10 + (SELECT x FROM d)",
+			expect: "21",
+		},
+		{
+			name:   "a vanished table dropped and the other one renamed to the candidate that the first could have become",
+			old:    twoTables,
+			new:    `CREATE TABLE c (id INT, x INT); CREATE TABLE d (id INT, x INT);`,
+			path:   []string{"drop-and-create", `rename-to "public"."c"`},
+			query:  "SELECT (SELECT x FROM c) * 10 + (SELECT count(*) FROM d)",
+			expect: "20",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tc.old)
+			require.NoError(t, server.migrate(t, pool, tc.new, tc.path...))
+			assert.Equal(t, tc.expect, queryText(t, pool, tc.query))
+		})
+	}
+}
+
+// TestTheOptionsOfAVanishedTableComeMostSimilarFirst: a foreign key that a candidate keeps puts it ahead of one that
+// comes first by name.
+func TestTheOptionsOfAVanishedTableComeMostSimilarFirst(t *testing.T) {
+	server := newRowsServer(t)
+	for _, tc := range []struct {
+		name, old, new, table string
+		options               []string
+	}{
+		{
+			name: "its own foreign key",
+			old: `CREATE TABLE carts (id INT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY);
+				CREATE TABLE orders_phone (id INT PRIMARY KEY REFERENCES orders (id));`,
+			new: `CREATE TABLE carts (id INT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY);
+				CREATE TABLE carts_app (id INT PRIMARY KEY REFERENCES carts (id));
+				CREATE TABLE orders_app (id INT PRIMARY KEY REFERENCES orders (id));`,
+			table:   `table "public"."orders_phone"`,
+			options: []string{`rename-to "public"."orders_app"`, `rename-to "public"."carts_app"`, "drop-and-create"},
+		},
+		{
+			name:    "the foreign key of another table",
+			old:     `CREATE TABLE parent (id INT PRIMARY KEY); CREATE TABLE child (parent_id INT REFERENCES parent (id));`,
+			new:     `CREATE TABLE other (id INT PRIMARY KEY); CREATE TABLE renamed_parent (id INT PRIMARY KEY); CREATE TABLE child (parent_id INT REFERENCES renamed_parent (id));`,
+			table:   `table "public"."parent"`,
+			options: []string{`rename-to "public"."renamed_parent"`, `rename-to "public"."other"`, "drop-and-create"},
+		},
+		{
+			name: "a foreign key that references its own table",
+			old:  `CREATE TABLE elsewhere (id INT PRIMARY KEY); CREATE TABLE node (id INT PRIMARY KEY, parent_id INT REFERENCES node (id));`,
+			new: `CREATE TABLE elsewhere (id INT PRIMARY KEY); CREATE TABLE a_unrelated (id INT PRIMARY KEY, parent_id INT REFERENCES elsewhere (id));
+				CREATE TABLE tree (id INT PRIMARY KEY, parent_id INT REFERENCES tree (id));`,
+			table:   `table "public"."node"`,
+			options: []string{`rename-to "public"."tree"`, `rename-to "public"."a_unrelated"`, "drop-and-create"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tc.old)
+			assert.Equal(t, tc.options, stopstest.Options(server.generate(t, pool, tc.new).Statements)[tc.table])
 		})
 	}
 }
@@ -756,14 +879,14 @@ func TestATableThatMovesToAnotherSchema(t *testing.T) {
 			name:    "to a schema that exists",
 			old:     `CREATE SCHEMA a; CREATE SCHEMA b;` + in("a") + rows,
 			new:     `CREATE SCHEMA a; CREATE SCHEMA b;` + in("b"),
-			choices: []string{"set-schema"},
+			choices: []string{`set-schema-to "b"."t"`},
 			want:    "30",
 		},
 		{
 			name:    "to a schema that the plan creates, out of one that it drops",
 			old:     `CREATE SCHEMA a;` + in("a") + rows,
 			new:     `CREATE SCHEMA b; COMMENT ON SCHEMA b IS 'new';` + in("b"),
-			choices: []string{"set-schema"},
+			choices: []string{`set-schema-to "b"."t"`},
 			want:    "30",
 		},
 		{
@@ -771,7 +894,7 @@ func TestATableThatMovesToAnotherSchema(t *testing.T) {
 			old:  `CREATE SCHEMA a; CREATE SCHEMA b;` + in("a") + rows,
 			new: `CREATE SCHEMA a; CREATE SCHEMA b;` + strings.NewReplacer("note TEXT", "label INT, more INT DEFAULT 5", "t_amount", "t_by_amount").
 				Replace(in("b")),
-			choices: []string{"set-schema", "drop-and-create"},
+			choices: []string{`set-schema-to "b"."t"`, "drop-and-create"},
 			want:    "30",
 		},
 		{
@@ -815,7 +938,7 @@ func TestAMoveThatIsNotOfferedSaysWhy(t *testing.T) {
 		{
 			"a table of the same schema fits too", `CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE a.t (id INT);`,
 			`CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE b.t (id INT); CREATE TABLE a.u (id INT);`,
-			[]string{"rename", "drop-and-create"}, `table "a"."t" to table "b"."t"`,
+			[]string{`rename-to "a"."u"`, `set-schema-to "b"."t"`, "drop-and-create"}, "",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -923,4 +1046,115 @@ func TestAPlanIsTheSameForTheSameSchemas(t *testing.T) {
 	pool, _ := server.database(t, `CREATE TABLE a (id INT, x INT, y TEXT); CREATE TABLE c (id INT); CREATE SEQUENCE s; CREATE VIEW v AS SELECT x FROM a;`)
 	const target = `CREATE TABLE b (id INT, z INT, y VARCHAR(3)); CREATE UNLOGGED TABLE c (id INT); CREATE VIEW v AS SELECT z AS x FROM b;`
 	assert.Equal(t, server.generate(t, pool, target), server.generate(t, pool, target))
+}
+
+// TestThePathsThroughTheStopsOfVanishedTablesHaveALimit: each path holds the rest of the plan and is validated in a
+// temporary database of its own. The most similar pairs have an option while the paths stay within the limit, and the
+// comment of the option that loses the rows names every candidate without one.
+func TestThePathsThroughTheStopsOfVanishedTablesHaveALimit(t *testing.T) {
+	server := newRowsServer(t)
+	tables := func(prefix string, n int) string {
+		var ddl string
+		for i := range n {
+			ddl += fmt.Sprintf("CREATE TABLE %s_%d (id INT);", prefix, i)
+		}
+		return ddl
+	}
+	// unlike returns tables that have no column in common.
+	unlike := func(prefix string, n int) string {
+		var ddl string
+		for i := range n {
+			ddl += fmt.Sprintf("CREATE TABLE %s_%d (column_%d INT);", prefix, i, i)
+		}
+		return ddl
+	}
+	renames := func(n int) []string {
+		var options []string
+		for i := range n {
+			options = append(options, fmt.Sprintf(`rename-to "public"."new_%d"`, i))
+		}
+		return options
+	}
+	for _, tc := range []struct {
+		name, old, new string
+		// options are those of each vanished table, in any order, and missing the candidates that the comment of the last one
+		// names.
+		options [][]string
+		missing []string
+		path    []string
+	}{
+		{
+			name: "two tables and three candidates, 13 paths", old: tables("old", 2), new: tables("new", 3),
+			options: [][]string{append(renames(3), "drop-and-create"), append(renames(3), "drop-and-create")},
+			path:    []string{`rename-to "public"."new_2"`, `rename-to "public"."new_0"`},
+		},
+		{
+			name: "one table and thirteen candidates, of which twelve fit", old: tables("old", 1), new: tables("new", 13),
+			// By name, new_10 to new_12 come before new_2, and new_9 is the last.
+			options: [][]string{append(append(renames(9), `rename-to "public"."new_10"`, `rename-to "public"."new_11"`, `rename-to "public"."new_12"`), "drop-and-create")},
+			missing: []string{`table "public"."new_9"`},
+			path:    []string{"drop-and-create"},
+		},
+		{
+			name: "three tables with one candidate each, 8 paths", old: unlike("old", 3), new: unlike("new", 3),
+			options: [][]string{
+				{`rename-to "public"."new_0"`, "drop-and-create"}, {`rename-to "public"."new_1"`, "drop-and-create"}, {`rename-to "public"."new_2"`, "drop-and-create"},
+			},
+			path: []string{`rename-to "public"."new_0"`, `rename-to "public"."new_1"`, `rename-to "public"."new_2"`},
+		},
+		{
+			name: "three tables alike, of which the first two have every candidate", old: tables("old", 3), new: tables("new", 3),
+			options: [][]string{append(renames(3), "drop-and-create"), append(renames(3), "drop-and-create"), {"drop"}},
+			missing: []string{`table "public"."new_0"`, `table "public"."new_1"`, `table "public"."new_2"`},
+			path:    []string{`rename-to "public"."new_1"`, `rename-to "public"."new_0"`, "drop"},
+		},
+		{
+			name: "four tables with one candidate each, of which three fit", old: unlike("old", 4), new: unlike("new", 4),
+			options: [][]string{
+				{`rename-to "public"."new_0"`, "drop-and-create"}, {`rename-to "public"."new_1"`, "drop-and-create"}, {`rename-to "public"."new_2"`, "drop-and-create"}, {"drop"},
+			},
+			missing: []string{`table "public"."new_3"`},
+			path:    []string{`rename-to "public"."new_0"`, `rename-to "public"."new_1"`, `rename-to "public"."new_2"`, "drop"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tc.old)
+			statements := server.generate(t, pool, tc.new).Statements
+			options := stopstest.Options(statements)
+			require.Len(t, options, len(tc.options))
+			for i, expected := range tc.options {
+				assert.ElementsMatch(t, expected, options[fmt.Sprintf(`table "public"."old_%d"`, i)])
+			}
+			comment := lossOf(statements, fmt.Sprintf(`table "public"."old_%d"`, len(tc.options)-1))
+			for _, candidate := range tc.missing {
+				assert.Contains(t, comment, "It could have become "+candidate)
+			}
+			if len(tc.missing) > 0 {
+				assert.Contains(t, comment, "more than 13 paths")
+				assert.Contains(t, comment, "make the rename a change of its own")
+			} else {
+				assert.NotContains(t, comment, "It could have become")
+			}
+			require.NoError(t, server.migrate(t, pool, tc.new, tc.path...))
+		})
+	}
+}
+
+// lossOf returns the comment of the last option of the first stop about the object, also of one inside an option.
+func lossOf(statements []diff.Statement, object string) string {
+	for _, stmt := range statements {
+		stop, ok := stmt.StoredData.(*diff.Stop)
+		if !ok {
+			continue
+		}
+		if stop.Object == object {
+			return stop.Options[len(stop.Options)-1].Comment
+		}
+		for _, option := range stop.Options {
+			if comment := lossOf(option.Statements, object); comment != "" {
+				return comment
+			}
+		}
+	}
+	return ""
 }
