@@ -72,8 +72,11 @@ const (
 )
 
 const (
-	optionRename          = "rename"
-	optionSetSchema       = "set-schema"
+	optionRename = "rename"
+	// optionRenameTo and optionSetSchemaTo are followed by the name that the table gets, so that each option of a
+	// table with several candidates has a name of its own.
+	optionRenameTo        = "rename-to"
+	optionSetSchemaTo     = "set-schema-to"
 	optionDropAndCreate   = "drop-and-create"
 	optionDrop            = "drop"
 	optionChangeType      = "change-type"
@@ -89,7 +92,7 @@ const (
 )
 
 // stopKind is a step that the planner never takes by itself. The types of this package that implement it are
-// all there are: ambiguousRename, droppedTable, droppedColumn, droppedSequence, droppedIdentity, droppedExtension,
+// all there are: ambiguousRename, vanishedTable, droppedTable, droppedColumn, droppedSequence, droppedIdentity, droppedExtension,
 // updatedExtension, changedType, changedExpression, recreatedColumn, changedNextValue, unprovenDefault,
 // unloggedRelation and unjudgedStatement.
 type stopKind interface {
@@ -173,7 +176,7 @@ func sequenceObject(name schema.SchemaQualifiedName) string {
 	return "sequence " + name.GetFQEscapedName()
 }
 
-// ambiguousRename is a table or a column that disappears while one that it could have become appears. Both
+// ambiguousRename is a column that disappears while one that it could have become appears in its table. Both
 // options lead to the same schema, so what follows is right after each.
 type ambiguousRename struct {
 	// from is the object that disappears and to is what the target calls the one that appears.
@@ -182,9 +185,7 @@ type ambiguousRename struct {
 	others []string
 	// canBeSwapped is whether another rename of the plan fits crosswise with this one.
 	canBeSwapped bool
-	// isMove is whether the table keeps its name and goes to another schema.
-	isMove bool
-	rename []Statement
+	rename       []Statement
 	// changesValues is whether the renamed column also gets a type that does not hold every value.
 	changesValues bool
 	// keepsDefault is whether the created column does not get the default of the target.
@@ -197,18 +198,11 @@ type ambiguousRename struct {
 func (a ambiguousRename) object() string { return a.from }
 
 func (a ambiguousRename) reason() string {
-	keeps := "A rename"
-	if a.isMove {
-		keeps = "A move to the other schema"
-	}
-	return fmt.Sprintf("it is gone from the target and %s is new there. %s keeps the data; a drop and a create lose it", a.to, keeps)
+	return fmt.Sprintf("it is gone from the target and %s is new there. A rename keeps the data; a drop and a create lose it", a.to)
 }
 
 func (a ambiguousRename) options() []StopOption {
 	rename := StopOption{Name: optionRename, Statements: a.rename}
-	if a.isMove {
-		rename.Name = optionSetSchema
-	}
 	var comments []string
 	if a.changesValues {
 		comments = append(comments, "The type changes as well: write the expression that gives each row its new value. The values can change.")
@@ -243,6 +237,66 @@ func (a ambiguousRename) aboutOthers() []string {
 			"and no check of the schema sees it.")
 	}
 	return comments
+}
+
+// vanishedTable is a table that disappears while new ones that it could have become appear. Renaming it moves
+// everything that points at it, so each option carries the rest of the plan from the schema that it leaves.
+type vanishedTable struct {
+	table schema.SchemaQualifiedName
+	// renames are the options to rename it or to move it, the most similar candidate first.
+	renames []tableRename
+	// refused are the candidates that have no option, with the reason.
+	refused []*refusedRename
+	// dropAndCreate is nil when the planner cannot plan it, for the reason notPlanned.
+	dropAndCreate []Statement
+	notPlanned    error
+}
+
+// tableRename is the option that renames a table to one candidate: the rename and the rest of the plan.
+type tableRename struct {
+	pair       possibleRename
+	statements []Statement
+}
+
+func (v vanishedTable) object() string { return tableObject(v.table) }
+
+func (v vanishedTable) reason() string {
+	var candidates []string
+	keeps := "A rename"
+	for _, r := range v.renames {
+		candidates = append(candidates, r.pair.to())
+		if r.pair.isMove() {
+			keeps = "A move to the other schema"
+		}
+	}
+	if len(candidates) == 1 {
+		return fmt.Sprintf("it is gone from the target and %s is new there. %s keeps the data; a drop and a create lose it", candidates[0], keeps)
+	}
+	return fmt.Sprintf("it is gone from the target and %s are new there. A rename to the one that it became keeps the data; "+
+		"a drop and a create lose it", strings.Join(candidates, ", "))
+}
+
+func (v vanishedTable) options() []StopOption {
+	var notPlanned, refused string
+	if v.notPlanned != nil {
+		notPlanned = fmt.Sprintf("The plan has no option to drop and create it: %s", strings.ReplaceAll(v.notPlanned.Error(), "\n", " "))
+	}
+	for _, r := range v.refused {
+		refused += r.comment()
+	}
+	var options []StopOption
+	for _, r := range v.renames {
+		options = append(options, StopOption{Name: r.pair.tableOptionName(), Comment: notPlanned, Statements: r.statements})
+	}
+	if v.notPlanned != nil {
+		options[0].Comment = strings.TrimSpace(options[0].Comment + refused)
+		return options
+	}
+	return append(options, StopOption{
+		Name:       optionDropAndCreate,
+		Comment:    fmt.Sprintf("Loses the data of %s.", v.object()) + refused,
+		Statements: v.dropAndCreate,
+	})
 }
 
 type droppedTable struct {

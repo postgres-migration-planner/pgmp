@@ -113,7 +113,8 @@ The options:
 it), the `Timeout` and `LockTimeout` to set before running it, the `Hazards`,
 `SkipValidation`, and `StoredData`: `KeepsStoredData{}` or a `*Stop`. `Stop()` returns
 the stop. A statement with one fails when it is run: run the statements of one of its
-`Options` in its place (see
+`Options` in its place. A statement of an option is a stop of its own only where its
+`StoredData` is a `*Stop`; keep one of its options in turn (see
 [Stops](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md)). Methods of `Plan` change a plan before it is applied:
 
 - `ApplyStatementTimeoutModifier(regexp, duration)`

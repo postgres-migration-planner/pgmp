@@ -68,48 +68,62 @@ Option — one way to go on, with every statement that depends on the choice.
 
 ## Renamed, or dropped and created
 
-- A table that disappears while one of the same schema with a column of the same
-  name appears MUST be a stop with the options `rename` and `drop-and-create`.
-- A table that disappears while one of the same name with a column of the same name
-  appears in another schema MUST be such a stop, with the option `set-schema` in
-  place of `rename`.
+Candidate — a new table that a table which disappears could have become: one of the same schema with a column of the same name, or one of the same name with a column of the same name in another schema.
+
+- A table that disappears while a candidate appears MUST be a stop.
+- The stop of a table MUST have an option for each candidate.
+- The option for a candidate of the same schema MUST be named `rename-to` and the candidate, as in
+  `rename-to "public"."orders"`.
+- The option for a candidate in another schema MUST be named `set-schema-to` and the candidate, as in
+  `set-schema-to "archive"."orders"`.
   - The rules about a rename below hold for it.
-  - `set-schema` also creates the schema where the plan is to create it.
-- A column that disappears while one appears in its table MUST be such a stop too.
+  - It also creates the schema where the plan is to create it.
+- The stop of a table MUST have the option `drop-and-create`.
+- The planner MUST NOT leave out the option of a candidate because another one is more similar.
+  Reason: the planner that picks the pair has picked the option.
+- The options of the candidates MUST come in the order of similarity, the most similar first.
+  - A pair of tables MUST count as more similar for each column that both have under the same name.
+  - A pair of tables MUST count as more similar once more for each such column of the same type.
+  - A pair of tables MUST count as more similar for each foreign key that the candidate keeps.
+  - A foreign key of the table MUST count as kept where the candidate has one of the same definition.
+  - A foreign key of the table that references the table itself MUST count as kept where the candidate has one of
+    the same definition that references the candidate.
+  - A foreign key of another table that referenced the table MUST count as kept where it references the candidate
+    under the same constraint name.
+    Reason: a new table of the same columns whose key references another table is not where the rows belong.
+- Each option of the stop of a table MUST hold the rest of the plan, made from the schema that the option leaves.
+  Reason: a rename moves every foreign key, view, policy and rule that points at the table, so the options do not
+  lead to one schema.
+- The stop of another table that disappears MUST be inside each option of the first, with the candidates that the
+  option leaves free.
+- `drop-and-create` MUST drop the table without a stop of its own for the drop.
+- A renamed table MUST be compared with the target again, so that a column that was renamed in it has a stop of its
+  own.
+- A column that disappears while one appears in its table MUST be a stop with the options `rename` and
+  `drop-and-create`.
   - Where the new type does not hold every value, `rename` also changes the type
     with an expression that a person writes.
   - A generated column fits only one with the same type and expression.
-- Both options MUST lead to the same schema.
+- Both options of the stop of a column MUST lead to the same schema.
   Reason: the rest of the plan is then right after each.
-- A renamed table MUST be compared with the target again, so that a column that
-  was renamed in it has a stop of its own.
-- Where several dropped objects fit several new ones, the plan has a stop for the
-  most similar pairs, and the comments of both its options MUST name the other
-  pairs.
-  - A pair of tables MUST count as more similar for each column that both have
-    under the same name, once more where its type is the same, and for each
-    foreign key that the added table keeps.
-  - A foreign key MUST count as kept where the added table has one of the same
-    definition, or where another table that referenced the dropped table
-    references the added one under the same constraint name.
-    Reason: a new table of the same columns whose key references another table
-    is not where the rows belong.
-- Where two renames could be the two crosswise ones, the comments MUST say that
-  keeping both can swap the values.
-- A possible rename that does not reach the target MUST NOT be an option. The
-  comment of `drop` MUST name it, give the reason (a view that still has the new
-  name, for example) and say that the rename can be a change of its own.
-- A plan that fails with its possible renames MUST be made once more without any of
-  them. Reason: a dropped table takes along what no statement is planned for, such
-  as a rule, and a renamed one keeps it.
-- Where `drop-and-create` does not reach the target, the comment of `rename` MUST
-  give the reason.
+- Where several dropped columns of a table fit several new ones, the plan has a stop for the most similar pairs, and
+  the comments of both its options MUST name the other pairs.
+- Where two renames of columns could be the two crosswise ones, the comments MUST say that keeping both can swap the
+  values.
+- A possible rename that does not reach the target MUST NOT be an option.
+- The comment of `drop` or `drop-and-create` MUST name a possible rename that is not an option, give the reason (a
+  view that still has the new name, for example) and say that the rename can be a change of its own.
+- A plan that fails with its possible renames of columns MUST be made once more without any of them.
+  Reason: what a dropped object takes along can be something that no statement is planned for on a renamed one.
+- Where `drop-and-create` does not reach the target, the comment of each option that renames MUST give the reason.
 
 A column that is created fills the rows with the default of the target. It keeps
 the old default, or none, when the new one draws from a sequence or calls a
 function that the same plan creates; the comment of the option says so.
 
 ## In the plan
+
+Path — the options that a person keeps, one for each stop on the way, in the order of the plan, where a stop inside a kept option comes before the stops after that option.
 
 ```sql
 -- pgmp:stop 1 column "public"."orders"."total"
@@ -131,10 +145,42 @@ ALTER TABLE "public"."orders" DROP COLUMN "total";
 - An option that loses data MUST say so in a comment.
 - Every option MUST be part of the
   [validation](how-a-plan-is-validated-against-a-temporary-database-and-what-validation-proves.md).
+- Every path MUST be part of the validation.
 
 A stop is resolved by editing the printed plan: keep the statements of one option
-and remove the failing statement and the other options. The planner has no command
-that reads the edited plan.
+and remove the failing statement and the other options. A stop inside the kept option
+is resolved the same way; one inside a removed option goes with it. The planner has no
+command that reads the edited plan.
+
+```sql
+-- pgmp:stop 1 table "public"."a"
+DO $pgmp$ BEGIN RAISE EXCEPTION USING MESSAGE = 'decide about table "public"."a": …'; END $pgmp$;
+-- pgmp:option rename-to "public"."c"
+ALTER TABLE "public"."a" RENAME TO "c";
+-- pgmp:stop 2 table "public"."b"
+DO $pgmp$ BEGIN RAISE EXCEPTION USING MESSAGE = 'decide about table "public"."b": …'; END $pgmp$;
+-- pgmp:option rename-to "public"."d"
+ALTER TABLE "public"."b" RENAME TO "d";
+-- pgmp:option drop-and-create
+-- Loses the data of table "public"."b".
+CREATE TABLE "public"."d" ("id" integer);
+DROP TABLE "public"."b";
+-- pgmp:end 2
+-- pgmp:option rename-to "public"."d"
+…
+-- pgmp:option drop-and-create
+…
+-- pgmp:end 1
+```
+
+- A stop inside an option MUST have the next number of all the stops of the printed plan.
+- An option mark MUST belong to the innermost stop whose end mark has not come yet.
+- In the `pretty` format a stop inside an option MUST be one tab further in than the option.
+- In the `json` format a stop inside an option MUST be a statement of the option's `statements`
+  with its own `stop`.
+- In an option, a statement MUST count as a stop only where its `StoredData` is a `*Stop`.
+  Reason: the statements of an option make no claim about the stored data, as whoever keeps the option decides about
+  it.
 
 - A printed plan MUST be made and applied in one landing, with no other change of the
   schema in between. Reason: the printed statements do not check that the database

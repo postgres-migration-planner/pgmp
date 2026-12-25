@@ -148,6 +148,9 @@ the plan.
   `stop` with its `object` and `options`) and
   `current_schema_hash`. An empty plan has `"statements": null`.
 
+A stop can hold another stop inside an option; how each format writes it is in
+[Stops](stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md#in-the-plan).
+
 ## `pgmp apply`
 
 Plans, shows the plan, and runs it against the database.
