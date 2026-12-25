@@ -1049,8 +1049,8 @@ func TestAPlanIsTheSameForTheSameSchemas(t *testing.T) {
 }
 
 // TestThePathsThroughTheStopsOfVanishedTablesHaveALimit: each path holds the rest of the plan and is validated in a
-// temporary database of its own. Up to the limit every candidate has an option. Past it the stops stay, each says what
-// its table could have become, and nothing is chosen.
+// temporary database of its own. The most similar pairs have an option while the paths stay within the limit, and the
+// comment of the option that loses the rows names every candidate without one.
 func TestThePathsThroughTheStopsOfVanishedTablesHaveALimit(t *testing.T) {
 	server := newRowsServer(t)
 	tables := func(prefix string, n int) string {
@@ -1060,45 +1060,101 @@ func TestThePathsThroughTheStopsOfVanishedTablesHaveALimit(t *testing.T) {
 		}
 		return ddl
 	}
-
-	t.Run("two tables and three candidates, 13 paths", func(t *testing.T) {
-		pool, _ := server.database(t, tables("old", 2))
-		all := []string{`rename-to "public"."new_0"`, `rename-to "public"."new_1"`, `rename-to "public"."new_2"`, "drop-and-create"}
-		options := stopstest.Options(server.generate(t, pool, tables("new", 3)).Statements)
-		assert.Equal(t, map[string][]string{`table "public"."old_0"`: all, `table "public"."old_1"`: options[`table "public"."old_1"`]}, options)
-		assert.ElementsMatch(t, all, options[`table "public"."old_1"`])
-	})
-
+	// unlike returns tables that have no column in common.
+	unlike := func(prefix string, n int) string {
+		var ddl string
+		for i := range n {
+			ddl += fmt.Sprintf("CREATE TABLE %s_%d (column_%d INT);", prefix, i, i)
+		}
+		return ddl
+	}
+	renames := func(n int) []string {
+		var options []string
+		for i := range n {
+			options = append(options, fmt.Sprintf(`rename-to "public"."new_%d"`, i))
+		}
+		return options
+	}
 	for _, tc := range []struct {
-		name          string
-		vanished, new int
+		name, old, new string
+		// options are those of each vanished table, in any order, and missing the candidates that the comment of the last one
+		// names.
+		options [][]string
+		missing []string
+		path    []string
 	}{
-		{"one table and thirteen candidates, 14 paths", 1, 13},
-		{"four tables and four candidates, 209 paths", 4, 4},
+		{
+			name: "two tables and three candidates, 13 paths", old: tables("old", 2), new: tables("new", 3),
+			options: [][]string{append(renames(3), "drop-and-create"), append(renames(3), "drop-and-create")},
+			path:    []string{`rename-to "public"."new_2"`, `rename-to "public"."new_0"`},
+		},
+		{
+			name: "one table and thirteen candidates, of which twelve fit", old: tables("old", 1), new: tables("new", 13),
+			// By name, new_10 to new_12 come before new_2, and new_9 is the last.
+			options: [][]string{append(append(renames(9), `rename-to "public"."new_10"`, `rename-to "public"."new_11"`, `rename-to "public"."new_12"`), "drop-and-create")},
+			missing: []string{`table "public"."new_9"`},
+			path:    []string{"drop-and-create"},
+		},
+		{
+			name: "three tables with one candidate each, 8 paths", old: unlike("old", 3), new: unlike("new", 3),
+			options: [][]string{
+				{`rename-to "public"."new_0"`, "drop-and-create"}, {`rename-to "public"."new_1"`, "drop-and-create"}, {`rename-to "public"."new_2"`, "drop-and-create"},
+			},
+			path: []string{`rename-to "public"."new_0"`, `rename-to "public"."new_1"`, `rename-to "public"."new_2"`},
+		},
+		{
+			name: "three tables alike, of which the first two have every candidate", old: tables("old", 3), new: tables("new", 3),
+			options: [][]string{append(renames(3), "drop-and-create"), append(renames(3), "drop-and-create"), {"drop"}},
+			missing: []string{`table "public"."new_0"`, `table "public"."new_1"`, `table "public"."new_2"`},
+			path:    []string{`rename-to "public"."new_1"`, `rename-to "public"."new_0"`, "drop"},
+		},
+		{
+			name: "four tables with one candidate each, of which three fit", old: unlike("old", 4), new: unlike("new", 4),
+			options: [][]string{
+				{`rename-to "public"."new_0"`, "drop-and-create"}, {`rename-to "public"."new_1"`, "drop-and-create"}, {`rename-to "public"."new_2"`, "drop-and-create"}, {"drop"},
+			},
+			missing: []string{`table "public"."new_3"`},
+			path:    []string{`rename-to "public"."new_0"`, `rename-to "public"."new_1"`, `rename-to "public"."new_2"`, "drop"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, _ := server.database(t, tables("old", tc.vanished))
-			statements := server.generate(t, pool, tables("new", tc.new)).Statements
-			var path []string
-			for i := range tc.vanished {
-				require.Len(t, statements, 1, "the stop of the next table is inside the option")
-				stop, ok := statements[0].StoredData.(*diff.Stop)
-				require.True(t, ok)
-				assert.Equal(t, fmt.Sprintf(`table "public"."old_%d"`, i), stop.Object)
-				require.Len(t, stop.Options, 1)
-				assert.Equal(t, "drop-and-create", stop.Options[0].Name)
-				assert.Contains(t, stop.Options[0].Comment, "Loses the data of "+stop.Object)
-				assert.Contains(t, stop.Options[0].Comment, "more than 13 paths")
-				assert.Contains(t, stop.Options[0].Comment, "make the rename a change of its own")
-				for j := range tc.new {
-					candidate := fmt.Sprintf(`table "public"."new_%d"`, j)
-					assert.Contains(t, statements[0].Hazards[0].Message, candidate)
-					assert.Contains(t, stop.Options[0].Comment, candidate)
-				}
-				path = append(path, "drop-and-create")
-				statements = stop.Options[0].Statements
+			pool, _ := server.database(t, tc.old)
+			statements := server.generate(t, pool, tc.new).Statements
+			options := stopstest.Options(statements)
+			require.Len(t, options, len(tc.options))
+			for i, expected := range tc.options {
+				assert.ElementsMatch(t, expected, options[fmt.Sprintf(`table "public"."old_%d"`, i)])
 			}
-			require.NoError(t, server.migrate(t, pool, tables("new", tc.new), path...))
+			comment := lossOf(statements, fmt.Sprintf(`table "public"."old_%d"`, len(tc.options)-1))
+			for _, candidate := range tc.missing {
+				assert.Contains(t, comment, "It could have become "+candidate)
+			}
+			if len(tc.missing) > 0 {
+				assert.Contains(t, comment, "more than 13 paths")
+				assert.Contains(t, comment, "make the rename a change of its own")
+			} else {
+				assert.NotContains(t, comment, "It could have become")
+			}
+			require.NoError(t, server.migrate(t, pool, tc.new, tc.path...))
 		})
 	}
+}
+
+// lossOf returns the comment of the last option of the first stop about the object, also of one inside an option.
+func lossOf(statements []diff.Statement, object string) string {
+	for _, stmt := range statements {
+		stop, ok := stmt.StoredData.(*diff.Stop)
+		if !ok {
+			continue
+		}
+		if stop.Object == object {
+			return stop.Options[len(stop.Options)-1].Comment
+		}
+		for _, option := range stop.Options {
+			if comment := lossOf(option.Statements, object); comment != "" {
+				return comment
+			}
+		}
+	}
+	return ""
 }

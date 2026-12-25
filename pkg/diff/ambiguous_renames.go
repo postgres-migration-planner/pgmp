@@ -78,12 +78,8 @@ func (r *refusedRename) Unwrap() error { return r.reason }
 
 // comment says, after a sentence, what the object could have become and why the plan has no option for that.
 func (r *refusedRename) comment() string {
-	return aboutMissingRename(r.pair.to(), r.reason.Error())
-}
-
-func aboutMissingRename(to, reason string) string {
 	return fmt.Sprintf(" It could have become %s, but the plan has no option for that: %s. "+
-		"To keep the data, make the rename a change of its own, and the rest of this one the next.", to, reason)
+		"To keep the data, make the rename a change of its own, and the rest of this one the next.", r.pair.to(), r.reason)
 }
 
 type refusedRenames []*refusedRename
@@ -121,16 +117,24 @@ func generateStatementsWithRenames(ctx context.Context, current, target schema.S
 	if err != nil {
 		return nil, err
 	}
-	planner := renamePlanner{
-		current: current, target: target, options: options,
-		hasTooManyTablePaths: group.isOfTables() && countPaths(group.pairs, maxTableRenamePaths+1) > maxTableRenamePaths,
+	var refused refusedRenames
+	if group.isOfTables() {
+		// The pairs come most similar first, so the ones past the limit are the least similar.
+		kept := 0
+		for kept < len(group.pairs) && countPaths(group.pairs[:kept+1], maxTableRenamePaths+1) <= maxTableRenamePaths {
+			kept++
+		}
+		for _, pair := range group.pairs[kept:] {
+			refused = refused.with(&refusedRename{pair: pair, reason: fmt.Errorf("with an option for each candidate it would have more than %d paths", maxTableRenamePaths)})
+		}
 	}
-	return planner.plan(ctx, nil, current, nil, nil)
+	planner := renamePlanner{current: current, target: target, options: options}
+	return planner.plan(ctx, nil, current, nil, refused)
 }
 
 // maxTableRenamePaths is the most paths through the stops of vanished tables that a plan holds. Each path is the rest
 // of the plan once more, validated in a temporary database of its own, and their number grows faster than
-// exponentially with the tables. Past it the only option of these stops is drop-and-create.
+// exponentially with the tables. The most similar pairs that fit have an option.
 //
 // Measured with a change of a large schema whose plan alone has 1,275 lines and takes 1 minute: 13 paths gave 18,046
 // lines in 17.5 minutes, which is 1,400 lines and 1.3 minutes for each path. Two tables with three candidates have 13.
@@ -172,9 +176,6 @@ func countPaths(pairs []possibleRename, atMost int) int {
 type renamePlanner struct {
 	current, target schema.Schema
 	options         *planOptions
-	// hasTooManyTablePaths is whether the tables that disappear have no options to be renamed, because the plan would
-	// have more than maxTableRenamePaths paths.
-	hasTooManyTablePaths bool
 }
 
 // plan returns the statements that lead to the target from the schema that the statements before leave. declined
@@ -195,32 +196,28 @@ func (p renamePlanner) plan(ctx context.Context, before []Statement, from schema
 		if pair.table != stop.table {
 			continue
 		}
-		if p.hasTooManyTablePaths {
-			stop.withoutOption = append(stop.withoutOption, pair)
-			continue
-		}
 		statements, err := p.renameTable(ctx, before, from, pair, declined, refused)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		if err != nil {
-			refusal := &refusedRename{pair: pair, reason: shortReason(err)}
-			refused = refused.with(refusal)
-			stop.refused = append(stop.refused, refusal)
+			refused = refused.with(&refusedRename{pair: pair, reason: shortReason(err)})
 			continue
 		}
 		stop.renames = append(stop.renames, tableRename{pair: pair, statements: statements})
 	}
-	if len(stop.renames) == 0 && len(stop.withoutOption) == 0 {
+	if len(stop.renames) == 0 {
 		// It is dropped as any other table, and the comment of the drop says why it has no rename.
 		return p.plan(ctx, before, from, declined, refused)
+	}
+	for _, r := range refused {
+		if r.pair.from() == stop.object() {
+			stop.refused = append(stop.refused, r)
+		}
 	}
 	stop.dropAndCreate, err = p.plan(ctx, before, from, append(slices.Clip(declined), stop.table), refused)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
-	}
-	if err != nil && len(stop.renames) == 0 {
-		return nil, err
 	}
 	if err != nil {
 		stop.notPlanned = shortReason(err)

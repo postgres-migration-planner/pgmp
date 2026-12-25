@@ -645,9 +645,9 @@ func planToJsonS(plan diff.Plan) string {
 }
 
 const (
-	stopMark    = "-- pgmp:stop %d %s\n"
-	optionMark  = "-- pgmp:option %s\n"
-	stopEndMark = "-- pgmp:end %d"
+	stopMark    = "pgmp:stop %d %s"
+	optionMark  = "pgmp:option %s"
+	stopEndMark = "pgmp:end %d"
 )
 
 // planToSql converts the plan to one large SQL script. It can be run when it has no stop.
@@ -695,12 +695,12 @@ func stopToSql(stops *int, title string, stmt diff.Statement, stop *diff.Stop) s
 	number := *stops
 	sb := strings.Builder{}
 	sb.WriteString(headerToSql(title, stmt))
-	sb.WriteString(fmt.Sprintf(stopMark, number, onOneLine(stop.Object)))
+	sb.WriteString(commentLine(stopMark, number, stop.Object) + "\n")
 	sb.WriteString(stmt.DDL + ";\n")
 	for _, option := range stop.Options {
-		sb.WriteString(fmt.Sprintf(optionMark, option.Name))
+		sb.WriteString(commentLine(optionMark, option.Name) + "\n")
 		if option.Comment != "" {
-			sb.WriteString(fmt.Sprintf("-- %s\n", onOneLine(option.Comment)))
+			sb.WriteString(commentLine("%s", option.Comment) + "\n")
 		}
 		for i, s := range option.Statements {
 			stepTitle := fmt.Sprintf("%s, %s, step %d", title, option.Name, getDisplayableStmtIdx(i))
@@ -711,11 +711,11 @@ func stopToSql(stops *int, title string, stmt diff.Statement, stop *diff.Stop) s
 			sb.WriteString(statementToSql(stepTitle, s) + "\n")
 		}
 	}
-	sb.WriteString(fmt.Sprintf(stopEndMark, number))
+	sb.WriteString(commentLine(stopEndMark, number))
 	return sb.String()
 }
 
-// onOneLine keeps a name with a line break inside of its comment.
-func onOneLine(text string) string {
-	return strings.NewReplacer("\r", " ", "\n", " ").Replace(text)
+// commentLine writes a comment of one line. A name with a line break stays inside of it.
+func commentLine(format string, args ...any) string {
+	return "-- " + strings.NewReplacer("\r", " ", "\n", " ").Replace(fmt.Sprintf(format, args...))
 }

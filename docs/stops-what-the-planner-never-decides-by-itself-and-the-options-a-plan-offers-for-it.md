@@ -72,10 +72,6 @@ Candidate — a new table that a table which disappears could have become: one o
 
 - A table that disappears while a candidate appears MUST be a stop.
 - The stop of a table MUST have an option for each candidate.
-  - Where the stops of tables would have more paths than `maxTableRenamePaths`
-    (`pkg/diff/ambiguous_renames.go`), `drop-and-create` is the only option of each of them.
-    Reason: each path holds the rest of the plan once more and is validated in a temporary database of its own, and
-    their number grows faster than exponentially with the tables that disappear.
 - The option for a candidate of the same schema MUST be named `rename-to` and the candidate, as in
   `rename-to "public"."orders"`.
 - The option for a candidate in another schema MUST be named `set-schema-to` and the candidate, as in
@@ -85,6 +81,11 @@ Candidate — a new table that a table which disappears could have become: one o
 - The stop of a table MUST have the option `drop-and-create`.
 - The planner MUST NOT leave out the option of a candidate because another one is more similar.
   Reason: the planner that picks the pair has picked the option.
+  - The pairs of tables have options in the order of similarity while the stops have at most `maxTableRenamePaths`
+    paths (`pkg/diff/ambiguous_renames.go`); the first pair that would exceed it and every later one have none.
+    Reason: each path holds the rest of the plan once more and is validated in a temporary database of its own, and
+    their number grows faster than exponentially with the tables that disappear.
+  - A table that is left without an option to be renamed has the stop of a dropped table.
 - The options of the candidates MUST come in the order of similarity, the most similar first.
   - A pair of tables MUST count as more similar for each column that both have under the same name.
   - A pair of tables MUST count as more similar once more for each such column of the same type.
@@ -112,6 +113,8 @@ Candidate — a new table that a table which disappears could have become: one o
   Reason: the rest of the plan is then right after each.
 - Where several dropped columns of a table fit several new ones, the plan has a stop for the most similar pairs, and
   the comments of both its options MUST name the other pairs.
+  Reason: both options of a column lead to one schema, so the stops of columns do not multiply; no data is lost
+  silently, and a rename that has no option is a change of its own.
 - Where two renames of columns could be the two crosswise ones, the comments MUST say that keeping both can swap the
   values.
 - A possible rename that does not reach the target MUST NOT be an option.
@@ -151,7 +154,7 @@ ALTER TABLE "public"."orders" DROP COLUMN "total";
 - An option that loses data MUST say so in a comment.
 - Every option MUST be part of the
   [validation](how-a-plan-is-validated-against-a-temporary-database-and-what-validation-proves.md).
-- Every path MUST be part of the validation.
+- Every path through the stops of tables that could have been renamed MUST be part of the validation.
 
 A stop is resolved by editing the printed plan: keep the statements of one option
 and remove the failing statement and the other options. A stop inside the kept option

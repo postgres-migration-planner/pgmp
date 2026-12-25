@@ -113,8 +113,9 @@ Error: the plan has stops, and only a person can decide about them. Nothing was 
 - Statement 2: column "public"."users"."nickname": every value of the column is lost when it is dropped
 ```
 
-Two schemas do not say whether a column was renamed or dropped while another one
-was added. The plan then has both options, and a rename keeps the values. See
+Two schemas do not say whether a table or a column was renamed, or dropped while
+another one was added. The plan then has options to rename it and one to drop and
+create it, and a rename keeps the values. See
 [Stops](docs/stops-what-the-planner-never-decides-by-itself-and-the-options-a-plan-offers-for-it.md).
 
 ## Features

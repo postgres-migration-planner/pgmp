@@ -176,6 +176,15 @@ func (suite *cmdTestSuite) TestAStopInThePrintedPlan() {
 	}
 }
 
+// TestANameWithALineBreakStaysInTheMarkOfItsOption: what follows the line break would be run as a statement.
+func (suite *cmdTestSuite) TestANameWithALineBreakStaysInTheMarkOfItsOption() {
+	db := tempDbWithSchema(suite.T(), suite.pgEngine, []string{`CREATE TABLE t (id INT);`})
+	target := tempSchemaDir(suite.T(), []string{"CREATE TABLE \"u\nDROP TABLE t; --\" (id INT);"})
+	printed, err := suite.runCmd("plan", "--from-dsn", db.GetDSN(), "--to-dir", target)
+	suite.Require().NoError(err)
+	suite.Contains(printed, "\n-- pgmp:option rename-to \"public\".\"u DROP TABLE t; --\"\n")
+}
+
 // TestANestedStopInThePrintedPlan: the stop of the second vanished table is inside each option of the first, with the
 // candidates that are still free, and has the next number.
 func (suite *cmdTestSuite) TestANestedStopInThePrintedPlan() {
