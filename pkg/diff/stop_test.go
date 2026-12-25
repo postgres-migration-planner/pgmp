@@ -1047,3 +1047,41 @@ func TestAPlanIsTheSameForTheSameSchemas(t *testing.T) {
 	const target = `CREATE TABLE b (id INT, z INT, y VARCHAR(3)); CREATE UNLOGGED TABLE c (id INT); CREATE VIEW v AS SELECT z AS x FROM b;`
 	assert.Equal(t, server.generate(t, pool, target), server.generate(t, pool, target))
 }
+
+// TestTooManyPathsThroughTheStopsOfVanishedTablesAreRefused: each path is validated in a temporary database of its
+// own, so four tables that could each have become any of four new ones are refused before the first one; three plan.
+func TestTooManyPathsThroughTheStopsOfVanishedTablesAreRefused(t *testing.T) {
+	server := newRowsServer(t)
+	tables := func(prefix string, n int) string {
+		var ddl string
+		for i := range n {
+			ddl += fmt.Sprintf("CREATE TABLE %s_%d (id INT);", prefix, i)
+		}
+		return ddl
+	}
+	for _, tc := range []struct {
+		name      string
+		n         int
+		isRefused bool
+	}{
+		{"three tables and three candidates, 34 paths", 3, false},
+		{"four tables and four candidates, 209 paths", 4, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := server.database(t, tables("old", tc.n))
+			factory := &countingFactory{Factory: server.factory}
+			plan, err := diff.Generate(context.Background(), diff.DBSchemaSource(pool), diff.DDLSchemaSource([]string{tables("new", tc.n)}),
+				diff.WithTempDbFactory(factory))
+			if !tc.isRefused {
+				require.NoError(t, err)
+				assert.Len(t, stopstest.Options(plan.Statements)[`table "public"."old_0"`], tc.n+1)
+				return
+			}
+			assert.ErrorContains(t, err, "would have more than 64 paths")
+			assert.ErrorContains(t, err, `table "public"."old_3" could have become table "public"."new_0" or table "public"."new_1"`)
+			assert.ErrorContains(t, err, "Land some of these renames in a change of their own")
+			// Only the target schema was read in one.
+			assert.Equal(t, 1, factory.created)
+		})
+	}
+}
