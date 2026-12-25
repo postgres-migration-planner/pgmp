@@ -1048,9 +1048,10 @@ func TestAPlanIsTheSameForTheSameSchemas(t *testing.T) {
 	assert.Equal(t, server.generate(t, pool, target), server.generate(t, pool, target))
 }
 
-// TestTooManyPathsThroughTheStopsOfVanishedTablesAreRefused: each path is validated in a temporary database of its
-// own, so four tables that could each have become any of four new ones are refused before the first one; three plan.
-func TestTooManyPathsThroughTheStopsOfVanishedTablesAreRefused(t *testing.T) {
+// TestTooManyPathsThroughTheStopsOfVanishedTablesLeaveOnlyDropAndCreate: each path holds the rest of the plan and is
+// validated in a temporary database of its own. Four tables that could each have become any of four new ones are still
+// planned: the stop of each says what the table could have become, and nothing is chosen.
+func TestTooManyPathsThroughTheStopsOfVanishedTablesLeaveOnlyDropAndCreate(t *testing.T) {
 	server := newRowsServer(t)
 	tables := func(prefix string, n int) string {
 		var ddl string
@@ -1059,34 +1060,34 @@ func TestTooManyPathsThroughTheStopsOfVanishedTablesAreRefused(t *testing.T) {
 		}
 		return ddl
 	}
-	for _, tc := range []struct {
-		name      string
-		n         int
-		isRefused bool
-	}{
-		{"three tables and three candidates, 34 paths", 3, false},
-		{"four tables and four candidates, 209 paths", 4, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, _ := server.database(t, tables("old", tc.n))
-			factory := &countingFactory{Factory: server.factory}
-			plan, err := diff.Generate(context.Background(), diff.DBSchemaSource(pool), diff.DDLSchemaSource([]string{tables("new", tc.n)}),
-				diff.WithTempDbFactory(factory))
-			if !tc.isRefused {
-				require.NoError(t, err)
-				assert.Len(t, stopstest.Options(plan.Statements)[`table "public"."old_0"`], tc.n+1)
-				return
-			}
-			var refusal *diff.TooManyTableRenamePathsError
-			require.ErrorAs(t, err, &refusal)
-			assert.Len(t, refusal.VanishedTables, 4)
-			assert.Equal(t, []string{`table "public"."new_0"`, `table "public"."new_1"`, `table "public"."new_2"`, `table "public"."new_3"`},
-				refusal.Candidates[`table "public"."old_3"`])
-			assert.ErrorContains(t, err, "would have more than 64 paths")
-			assert.ErrorContains(t, err, `table "public"."old_3" could have become table "public"."new_0" or table "public"."new_1"`)
-			assert.ErrorContains(t, err, "Land some of these renames in a change of their own")
-			// Only the target schema was read in one.
-			assert.Equal(t, 1, factory.created)
-		})
-	}
+
+	t.Run("three tables and three candidates, 34 paths", func(t *testing.T) {
+		pool, _ := server.database(t, tables("old", 3))
+		all := []string{`rename-to "public"."new_0"`, `rename-to "public"."new_1"`, `rename-to "public"."new_2"`, "drop-and-create"}
+		options := stopstest.Options(server.generate(t, pool, tables("new", 3)).Statements)
+		for i := range 3 {
+			assert.ElementsMatch(t, all, options[fmt.Sprintf(`table "public"."old_%d"`, i)])
+		}
+	})
+
+	t.Run("four tables and four candidates, 209 paths", func(t *testing.T) {
+		pool, _ := server.database(t, tables("old", 4))
+		statements := server.generate(t, pool, tables("new", 4)).Statements
+		for i := range 4 {
+			require.Len(t, statements, 1, "the stop of the next table is inside the option")
+			stop, ok := statements[0].StoredData.(*diff.Stop)
+			require.True(t, ok)
+			assert.Equal(t, fmt.Sprintf(`table "public"."old_%d"`, i), stop.Object)
+			require.Len(t, stop.Options, 1)
+			assert.Equal(t, "drop-and-create", stop.Options[0].Name)
+			const candidates = `could have become table "public"."new_0" or table "public"."new_1" or table "public"."new_2" or table "public"."new_3"`
+			assert.Contains(t, statements[0].Hazards[0].Message, candidates)
+			assert.Contains(t, stop.Options[0].Comment, "Loses the data of "+stop.Object)
+			assert.Contains(t, stop.Options[0].Comment, candidates)
+			assert.Contains(t, stop.Options[0].Comment, "more than 64 paths")
+			assert.Contains(t, stop.Options[0].Comment, "make the rename a change of its own")
+			statements = stop.Options[0].Statements
+		}
+		require.NoError(t, server.migrate(t, pool, tables("new", 4), "drop-and-create", "drop-and-create", "drop-and-create", "drop-and-create"))
+	})
 }

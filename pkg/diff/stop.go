@@ -247,6 +247,9 @@ type vanishedTable struct {
 	renames []tableRename
 	// refused are the candidates that have no option, with the reason.
 	refused []*refusedRename
+	// withoutOption are all the candidates, the most similar first, when the plan would have too many paths with an
+	// option for each. There are no renames then.
+	withoutOption []possibleRename
 	// dropAndCreate is nil when the planner cannot plan it, for the reason notPlanned.
 	dropAndCreate []Statement
 	notPlanned    error
@@ -261,6 +264,10 @@ type tableRename struct {
 func (v vanishedTable) object() string { return tableObject(v.table) }
 
 func (v vanishedTable) reason() string {
+	if len(v.withoutOption) > 0 {
+		return fmt.Sprintf("it is gone from the target and could have become %s. A drop and a create lose the data, and the plan "+
+			"has no option to rename it", v.candidatesWithoutOption())
+	}
 	var candidates []string
 	keeps := "A rename"
 	for _, r := range v.renames {
@@ -284,6 +291,10 @@ func (v vanishedTable) options() []StopOption {
 	for _, r := range v.refused {
 		refused += r.comment()
 	}
+	if len(v.withoutOption) > 0 {
+		refused = aboutMissingRename(v.candidatesWithoutOption(),
+			fmt.Sprintf("with one for each candidate of every table that disappears it would have more than %d paths", maxTableRenamePaths))
+	}
 	var options []StopOption
 	for _, r := range v.renames {
 		options = append(options, StopOption{Name: r.pair.tableOptionName(), Comment: notPlanned, Statements: r.statements})
@@ -297,6 +308,14 @@ func (v vanishedTable) options() []StopOption {
 		Comment:    fmt.Sprintf("Loses the data of %s.", v.object()) + refused,
 		Statements: v.dropAndCreate,
 	})
+}
+
+func (v vanishedTable) candidatesWithoutOption() string {
+	var candidates []string
+	for _, pair := range v.withoutOption {
+		candidates = append(candidates, pair.to())
+	}
+	return strings.Join(candidates, " or ")
 }
 
 type droppedTable struct {

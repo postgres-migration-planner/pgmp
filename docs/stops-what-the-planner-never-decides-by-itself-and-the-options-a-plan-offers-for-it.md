@@ -72,6 +72,10 @@ Candidate — a new table that a table which disappears could have become: one o
 
 - A table that disappears while a candidate appears MUST be a stop.
 - The stop of a table MUST have an option for each candidate.
+  - Where the stops of tables would have more paths than `maxTableRenamePaths`
+    (`pkg/diff/ambiguous_renames.go`), `drop-and-create` is the only option of each of them.
+    Reason: each path holds the rest of the plan once more and is validated in a temporary database of its own, and
+    their number grows faster than exponentially with the tables that disappear.
 - The option for a candidate of the same schema MUST be named `rename-to` and the candidate, as in
   `rename-to "public"."orders"`.
 - The option for a candidate in another schema MUST be named `set-schema-to` and the candidate, as in
@@ -97,14 +101,6 @@ Candidate — a new table that a table which disappears could have become: one o
 - The stop of another table that disappears MUST be inside each option of the first, with the candidates that the
   option leaves free.
 - `drop-and-create` MUST drop the table without a stop of its own for the drop.
-- The planner MUST refuse a plan whose stops of tables would have more paths than `maxTableRenamePaths`
-  (`pkg/diff/ambiguous_renames.go`), before it validates any of them.
-  Reason: each path is validated in a temporary database of its own, and their number grows faster than
-  exponentially with the tables that disappear.
-- The refusal MUST be a `diff.TooManyTableRenamePathsError` that holds each table that disappears with its
-  candidates.
-- Its message MUST name each table that disappears with its candidates, and say to land some of the renames in a
-  change of their own.
 - A renamed table MUST be compared with the target again, so that a column that was renamed in it has a stop of its
   own.
 - A column that disappears while one appears in its table MUST be a stop with the options `rename` and
@@ -119,11 +115,13 @@ Candidate — a new table that a table which disappears could have become: one o
 - Where two renames of columns could be the two crosswise ones, the comments MUST say that keeping both can swap the
   values.
 - A possible rename that does not reach the target MUST NOT be an option.
-- The comment of `drop` or `drop-and-create` MUST name a possible rename that is not an option, give the reason (a
-  view that still has the new name, for example) and say that the rename can be a change of its own.
+- The comment of `drop` or `drop-and-create` MUST name every possible rename that is not an option, give the reason
+  (a view that still has the new name, or too many paths, for example) and say that the rename can be a change of its
+  own.
 - A plan that fails with its possible renames of columns MUST be made once more without any of them.
   Reason: what a dropped object takes along can be something that no statement is planned for on a renamed one.
 - Where `drop-and-create` does not reach the target, the comment of each option that renames MUST give the reason.
+  - Where no option renames, the plan fails with that reason.
 
 A column that is created fills the rows with the default of the target. It keeps
 the old default, or none, when the new one draws from a sequence or calls a
