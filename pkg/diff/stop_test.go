@@ -709,6 +709,9 @@ func TestAVanishedColumnHasAnOptionForEachCandidate(t *testing.T) {
 		twoNew    = `CREATE TABLE t (id INT, b INT, c INT); CREATE VIEW v AS SELECT c AS amount FROM t;`
 		twoOld    = `CREATE TABLE t (a INT, b INT); INSERT INTO t VALUES (1, 2);`
 		twoOthers = `CREATE TABLE t (c INT, d INT);`
+
+		referencing = `CREATE TABLE x (id INT PRIMARY KEY); CREATE TABLE t (a INT REFERENCES x); INSERT INTO x VALUES (7); INSERT INTO t VALUES (7);`
+		referenced  = `CREATE TABLE t (a INT PRIMARY KEY); CREATE TABLE r (t_id INT REFERENCES t); INSERT INTO t VALUES (7), (8); INSERT INTO r VALUES (7), (8);`
 	)
 	server := newRowsServer(t)
 	for _, tc := range []struct {
@@ -720,7 +723,7 @@ func TestAVanishedColumnHasAnOptionForEachCandidate(t *testing.T) {
 			name:   "the first candidate",
 			old:    oneColumn,
 			new:    twoNew,
-			path:   []string{`rename-to "public"."t"."b"`},
+			path:   []string{`rename-to "b"`},
 			query:  "SELECT b * 10 + coalesce(c, 0) FROM t UNION ALL SELECT coalesce(amount, -1) FROM v",
 			expect: "-1,70",
 		},
@@ -728,7 +731,7 @@ func TestAVanishedColumnHasAnOptionForEachCandidate(t *testing.T) {
 			name:   "a candidate after the first one, that a view reads",
 			old:    oneColumn,
 			new:    twoNew,
-			path:   []string{`rename-to "public"."t"."c"`},
+			path:   []string{`rename-to "c"`},
 			query:  "SELECT coalesce(b, 0) * 10 + c FROM t UNION ALL SELECT amount + 1 FROM v",
 			expect: "7,8",
 		},
@@ -736,7 +739,7 @@ func TestAVanishedColumnHasAnOptionForEachCandidate(t *testing.T) {
 			name:   "two vanished columns renamed crosswise",
 			old:    twoOld,
 			new:    twoOthers,
-			path:   []string{`rename-to "public"."t"."d"`, `rename-to "public"."t"."c"`},
+			path:   []string{`rename-to "d"`, `rename-to "c"`},
 			query:  "SELECT c * 10 + d FROM t",
 			expect: "21",
 		},
@@ -744,7 +747,7 @@ func TestAVanishedColumnHasAnOptionForEachCandidate(t *testing.T) {
 			name:   "a vanished column dropped and the other one renamed to the candidate that the first could have become",
 			old:    twoOld,
 			new:    twoOthers,
-			path:   []string{"drop-and-create", `rename-to "public"."t"."c"`},
+			path:   []string{"drop-and-create", `rename-to "c"`},
 			query:  "SELECT c * 10 + coalesce(d, 0) FROM t",
 			expect: "20",
 		},
@@ -752,9 +755,41 @@ func TestAVanishedColumnHasAnOptionForEachCandidate(t *testing.T) {
 			name:   "a column of another type, after the most similar one is dropped",
 			old:    `CREATE TABLE t (a TEXT, b INT); INSERT INTO t VALUES ('5', 2);`,
 			new:    `CREATE TABLE t (c INT);`,
-			path:   []string{"drop-and-create", `rename-to "public"."t"."c": c::int`},
+			path:   []string{"drop-and-create", `rename-to "c": c::int`},
 			query:  "SELECT c FROM t",
 			expect: "5",
+		},
+		{
+			name:   "a foreign key goes with the first candidate and is not made for the other one",
+			old:    referencing,
+			new:    `CREATE TABLE x (id INT PRIMARY KEY); CREATE TABLE t (b INT NOT NULL DEFAULT 0, c INT REFERENCES x);`,
+			path:   []string{`rename-to "b"`},
+			query:  "SELECT b * 10 + coalesce(c, 0) FROM t",
+			expect: "70",
+		},
+		{
+			name:   "a foreign key stays with the candidate that keeps it, beside a new column whose values it refuses",
+			old:    referencing,
+			new:    `CREATE TABLE x (id INT PRIMARY KEY); CREATE TABLE t (b INT NOT NULL DEFAULT 0, c INT REFERENCES x);`,
+			path:   []string{`rename-to "c"`},
+			query:  "SELECT b * 10 + c FROM t",
+			expect: "7",
+		},
+		{
+			name:   "a foreign key that the target does not have is not made for the only candidate",
+			old:    referencing,
+			new:    `CREATE TABLE x (id INT PRIMARY KEY); CREATE TABLE t (b INT NOT NULL DEFAULT 0);`,
+			path:   []string{"drop-and-create"},
+			query:  "SELECT b FROM t",
+			expect: "0",
+		},
+		{
+			name:   "a key that another table references goes with the rows",
+			old:    referenced,
+			new:    `CREATE TABLE t (b INT NOT NULL DEFAULT 0, c INT PRIMARY KEY); CREATE TABLE r (t_id INT REFERENCES t);`,
+			path:   []string{`rename-to "c"`},
+			query:  "SELECT b * 10 + c FROM t JOIN r ON t_id = c",
+			expect: "7,8",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -771,7 +806,7 @@ func TestTheOptionsOfAVanishedColumnComeMostSimilarFirst(t *testing.T) {
 	server := newRowsServer(t)
 	pool, _ := server.database(t, `CREATE TABLE t (a INT);`)
 	assert.Equal(t, map[string][]string{
-		`column "public"."t"."a"`: {`rename-to "public"."t"."c"`, `rename-to "public"."t"."b"`, "drop-and-create"},
+		`column "public"."t"."a"`: {`rename-to "c"`, `rename-to "b"`, "drop-and-create"},
 	}, stopstest.Options(server.generate(t, pool, `CREATE TABLE t (b TEXT, c INT);`).Statements))
 }
 
