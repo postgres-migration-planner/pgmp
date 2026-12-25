@@ -18,12 +18,12 @@ import (
 // A table that disappears is a stop with an option for each new table that it could have become and one that drops
 // it. Renaming a table moves everything that points at it, so the options lead to different schemas: each one
 // carries the rest of the plan from the schema that it leaves, with the stops of the other tables that disappear
-// inside it. A column that disappears is the same stop where it has several candidates, or where another column of
-// its table could have become its candidate too.
+// inside it.
 //
-// A column whose only candidate no other column could have become is a stop whose two options lead from the schema
-// before the rename to the one after it: the first one renames, and the second one is the plan between the two
-// schemas. So such stops follow each other, and the rest of the plan starts from the last schema, whatever was kept.
+// A column that disappears while others appear in its table is a stop for the most similar pair. Both of its
+// options lead from the schema before the rename to the one after it: the first one renames, and the second one is
+// the plan between the two schemas. So the stops of columns follow each other, and the rest of the plan starts from
+// the last schema, whatever was kept.
 
 // possibleRename is a pair of a dropped and an added table, or of columns of a table that stays.
 type possibleRename struct {
@@ -55,17 +55,12 @@ func (r possibleRename) isMove() bool {
 	return r.table.SchemaName != r.newTable.SchemaName
 }
 
-// optionName names the option that renames the table or the column, or moves the table, with the name that it gets
-// there.
-func (r possibleRename) optionName() string {
-	switch {
-	case r.isMove():
+// tableOptionName names the option that renames the table or moves it, with the name that it gets there.
+func (r possibleRename) tableOptionName() string {
+	if r.isMove() {
 		return optionSetSchemaTo + " " + r.newTable.GetFQEscapedName()
-	case r.column != "":
-		return optionRenameTo + " " + schema.FQEscapedColumnName(r.newTable, r.newColumn)
-	default:
-		return optionRenameTo + " " + r.newTable.GetFQEscapedName()
 	}
+	return optionRenameTo + " " + r.newTable.GetFQEscapedName()
 }
 
 // refusedRename is a pair that has no option to be renamed: PostgreSQL refuses it, for example, because a view
@@ -133,20 +128,16 @@ func generateStatementsWithRenames(ctx context.Context, current, target schema.S
 // validated in a temporary database of its own, and their number grows faster than exponentially with the tables.
 const maxTableRenamePaths = 64
 
-// maxColumnRenamePaths is the most paths through the stops of vanished columns whose options carry the rest of the
-// plan that a plan validates, for the same reason.
-const maxColumnRenamePaths = 64
-
-// countPaths counts the paths through the stops of the vanished objects of the pairs: each object is renamed to a
+// countPaths counts the paths through the stops of the vanished tables of the pairs: each table is renamed to a
 // candidate that no other one took, or dropped. It stops counting past atMost.
 func countPaths(pairs []possibleRename, atMost int) int {
-	var vanished []string
+	var vanished []schema.SchemaQualifiedName
 	for _, pair := range pairs {
-		if !slices.Contains(vanished, pair.from()) {
-			vanished = append(vanished, pair.from())
+		if !slices.Contains(vanished, pair.table) {
+			vanished = append(vanished, pair.table)
 		}
 	}
-	taken := make(map[string]bool)
+	taken := make(map[schema.SchemaQualifiedName]bool)
 	var count func(i int) int
 	count = func(i int) int {
 		if i == len(vanished) {
@@ -157,12 +148,12 @@ func countPaths(pairs []possibleRename, atMost int) int {
 			if paths >= atMost {
 				break
 			}
-			if pair.from() != vanished[i] || taken[pair.to()] {
+			if pair.table != vanished[i] || taken[pair.newTable] {
 				continue
 			}
-			taken[pair.to()] = true
+			taken[pair.newTable] = true
 			paths += count(i + 1)
-			taken[pair.to()] = false
+			taken[pair.newTable] = false
 		}
 		return min(paths, atMost)
 	}
@@ -180,61 +171,24 @@ type TooManyTableRenamePathsError struct {
 }
 
 func newTooManyTableRenamePathsError(pairs []possibleRename) *TooManyTableRenamePathsError {
-	vanished, candidates := candidatesOf(pairs)
-	return &TooManyTableRenamePathsError{VanishedTables: vanished, Candidates: candidates}
+	e := &TooManyTableRenamePathsError{Candidates: make(map[string][]string)}
+	for _, pair := range pairs {
+		if _, ok := e.Candidates[pair.from()]; !ok {
+			e.VanishedTables = append(e.VanishedTables, pair.from())
+		}
+		e.Candidates[pair.from()] = append(e.Candidates[pair.from()], pair.to())
+	}
+	return e
 }
 
 func (e *TooManyTableRenamePathsError) Error() string {
-	return tooManyPathsMessage("tables", maxTableRenamePaths, e.VanishedTables, e.Candidates)
-}
-
-// TooManyColumnRenamePathsError refuses a plan whose stops of vanished columns would have more paths than the
-// planner validates. Landing some of the renames in a change of their own leaves fewer.
-type TooManyColumnRenamePathsError struct {
-	// VanishedColumns are the columns that disappear, as the objects of their stops name them, e.g.
-	// `column "public"."orders"."total"`, in the order of the stops.
-	VanishedColumns []string
-	// Candidates are the new columns that each vanished column could have become, by the name in VanishedColumns.
-	Candidates map[string][]string
-}
-
-func newTooManyColumnRenamePathsError(pairs []possibleRename) *TooManyColumnRenamePathsError {
-	vanished, candidates := candidatesOf(pairs)
-	return &TooManyColumnRenamePathsError{VanishedColumns: vanished, Candidates: candidates}
-}
-
-func (e *TooManyColumnRenamePathsError) Error() string {
-	return tooManyPathsMessage("columns", maxColumnRenamePaths, e.VanishedColumns, e.Candidates)
-}
-
-// candidatesOf returns the objects that disappear in the order of the pairs, with what each could have become.
-func candidatesOf(pairs []possibleRename) ([]string, map[string][]string) {
-	var vanished []string
-	candidates := make(map[string][]string)
-	for _, pair := range pairs {
-		if _, ok := candidates[pair.from()]; !ok {
-			vanished = append(vanished, pair.from())
-		}
-		candidates[pair.from()] = append(candidates[pair.from()], pair.to())
-	}
-	return vanished, candidates
-}
-
-func tooManyPathsMessage(kind string, most int, vanished []string, candidates map[string][]string) string {
 	var each []string
-	for _, from := range vanished {
-		each = append(each, fmt.Sprintf("%s could have become %s", from, strings.Join(candidates[from], " or ")))
+	for _, from := range e.VanishedTables {
+		each = append(each, fmt.Sprintf("%s could have become %s", from, strings.Join(e.Candidates[from], " or ")))
 	}
-	return fmt.Sprintf("the stops of the %[1]s that disappear would have more than %[2]d paths, and each path is validated "+
-		"in a temporary database of its own: %[3]s. Land some of these renames in a change of their own, so that fewer "+
-		"%[1]s disappear in one change", kind, most, strings.Join(each, "; "))
-}
-
-// isTooManyPaths reports whether the error refuses the whole plan for its number of paths, rather than one option.
-func isTooManyPaths(err error) bool {
-	var tables *TooManyTableRenamePathsError
-	var columns *TooManyColumnRenamePathsError
-	return errors.As(err, &tables) || errors.As(err, &columns)
+	return fmt.Sprintf("the stops of the tables that disappear would have more than %d paths, and each path is validated "+
+		"in a temporary database of its own: %s. Land some of these renames in a change of their own, so that fewer "+
+		"tables disappear in one change", maxTableRenamePaths, strings.Join(each, "; "))
 }
 
 // renamePlanner plans from the current schema to the target with a stop for each rename that could be.
@@ -244,36 +198,26 @@ type renamePlanner struct {
 }
 
 // plan returns the statements that lead to the target from the schema that the statements before leave. declined
-// are the tables and columns that disappear, as possibleRename.from names them, whose option to be dropped was kept.
-func (p renamePlanner) plan(ctx context.Context, before []Statement, from schema.Schema, declined []string, refused refusedRenames) ([]Statement, error) {
+// are the tables that disappear and whose option to be dropped was kept.
+func (p renamePlanner) plan(ctx context.Context, before []Statement, from schema.Schema, declined []schema.SchemaQualifiedName, refused refusedRenames) ([]Statement, error) {
 	group, err := findPossibleRenames(from, p.target, refused, declined)
 	if err != nil {
 		return nil, err
 	}
-	pairs := group.pairs
-	if group.isOfColumns() {
-		pairs = group.branching()
-		if countPaths(pairs, maxColumnRenamePaths+1) > maxColumnRenamePaths {
-			return nil, newTooManyColumnRenamePathsError(pairs)
-		}
-	}
-	if len(pairs) == 0 {
+	if !group.isOfTables() {
 		return p.planColumns(ctx, before, from, declined, refused)
 	}
 	if p.options.tempDbFactory == nil {
-		return nil, fmt.Errorf("%s could have become %s: %w", pairs[0].from(), pairs[0].to(), errTempDbFactoryRequired)
+		return nil, fmt.Errorf("%s could have become %s: %w", group.pairs[0].from(), group.pairs[0].to(), errTempDbFactoryRequired)
 	}
-	stop := vanishedObject{vanished: pairs[0].from()}
-	for _, pair := range pairs {
-		if pair.from() != stop.vanished {
+	stop := vanishedTable{table: group.pairs[0].table}
+	for _, pair := range group.pairs {
+		if pair.table != stop.table {
 			continue
 		}
-		option, err := p.rename(ctx, before, from, pair, declined, refused)
+		statements, err := p.renameTable(ctx, before, from, pair, declined, refused)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
-		}
-		if isTooManyPaths(err) {
-			return nil, err
 		}
 		if err != nil {
 			refusal := &refusedRename{pair: pair, reason: shortReason(err)}
@@ -281,18 +225,15 @@ func (p renamePlanner) plan(ctx context.Context, before []Statement, from schema
 			stop.refused = append(stop.refused, refusal)
 			continue
 		}
-		stop.renames = append(stop.renames, option)
+		stop.renames = append(stop.renames, tableRename{pair: pair, statements: statements})
 	}
 	if len(stop.renames) == 0 {
-		// It is dropped as any other table or column, and the comment of the drop says why it has no rename.
+		// It is dropped as any other table, and the comment of the drop says why it has no rename.
 		return p.plan(ctx, before, from, declined, refused)
 	}
-	stop.dropAndCreate, err = p.plan(ctx, before, from, append(slices.Clip(declined), stop.vanished), refused)
+	stop.dropAndCreate, err = p.plan(ctx, before, from, append(slices.Clip(declined), stop.table), refused)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
-	}
-	if isTooManyPaths(err) {
-		return nil, err
 	}
 	if err != nil {
 		stop.notPlanned = shortReason(err)
@@ -300,9 +241,9 @@ func (p renamePlanner) plan(ctx context.Context, before []Statement, from schema
 	return []Statement{stopFor(stop)}, nil
 }
 
-// rename returns the option that renames the table or the column: the rename, and the rest of the plan from the
-// schema that it leaves.
-func (p renamePlanner) rename(ctx context.Context, before []Statement, from schema.Schema, pair possibleRename, declined []string, refused refusedRenames) (renameOption, error) {
+// renameTable returns the statements of the option that renames the table: the rename, and the rest of the plan
+// from the schema that it leaves.
+func (p renamePlanner) renameTable(ctx context.Context, before []Statement, from schema.Schema, pair possibleRename, declined []schema.SchemaQualifiedName, refused refusedRenames) ([]Statement, error) {
 	var done renaming
 	err := p.withCopy(ctx, before, func(tempDb *tempdb.Database) error {
 		var err error
@@ -310,14 +251,13 @@ func (p renamePlanner) rename(ctx context.Context, before []Statement, from sche
 		return err
 	})
 	if err != nil {
-		return renameOption{}, err
+		return nil, err
 	}
-	// The copies of the rest run the rename as it ran here, with a value in place of a part that a person writes.
-	rest, err := p.plan(ctx, slices.Concat(before, withHolesFilled(done.statements)), done.renamed, declined, refused)
+	rest, err := p.plan(ctx, slices.Concat(before, done.statements), done.renamed, declined, refused)
 	if err != nil {
-		return renameOption{}, err
+		return nil, err
 	}
-	return renameOption{pair: pair, statements: slices.Concat(done.statements, rest), changesValues: done.column.changesValues}, nil
+	return slices.Concat(done.statements, rest), nil
 }
 
 // withCopy runs fn in a temporary database that holds the current schema as the statements before leave it.
@@ -335,7 +275,7 @@ func (p renamePlanner) withCopy(ctx context.Context, before []Statement, fn func
 
 // planColumns returns the stops of the columns that could be renamed and the rest of the plan. A table that was
 // declined is dropped without a stop of its own: the option that was kept drops it.
-func (p renamePlanner) planColumns(ctx context.Context, before []Statement, from schema.Schema, declined []string, refused refusedRenames) ([]Statement, error) {
+func (p renamePlanner) planColumns(ctx context.Context, before []Statement, from schema.Schema, declined []schema.SchemaQualifiedName, refused refusedRenames) ([]Statement, error) {
 	for {
 		pairs, stops, renamed, err := p.planColumnRenames(ctx, before, from, declined, refused)
 		var failed *refusedRename
@@ -362,12 +302,14 @@ func (p renamePlanner) planColumns(ctx context.Context, before []Statement, from
 	}
 }
 
-// keepDrops puts the drop of each declined table and column in place of its stop.
-func keepDrops(statements []Statement, declined []string) []Statement {
+// keepDrops puts the drop of each declined table in place of its stop.
+func keepDrops(statements []Statement, declined []schema.SchemaQualifiedName) []Statement {
 	var kept []Statement
 	for _, stmt := range statements {
 		stop, ok := stmt.StoredData.(*Stop)
-		if ok && len(stop.Options) == 1 && stop.Options[0].Name == optionDrop && slices.Contains(declined, stop.Object) {
+		if ok && len(stop.Options) == 1 && stop.Options[0].Name == optionDrop && slices.ContainsFunc(declined, func(table schema.SchemaQualifiedName) bool {
+			return tableObject(table) == stop.Object
+		}) {
 			kept = append(kept, stop.Options[0].Statements...)
 			continue
 		}
@@ -427,9 +369,8 @@ func validateStatements(ctx context.Context, current, target schema.Schema, stat
 }
 
 // planColumnRenames returns the stops of the columns that could be renamed and the schema that the rest of the plan
-// starts from. No other column could have become the candidate of a column, and it has no other one. The error of a
-// pair that cannot be renamed is a *refusedRename.
-func (p renamePlanner) planColumnRenames(ctx context.Context, before []Statement, current schema.Schema, declined []string, refused refusedRenames) ([]possibleRename, []Statement, schema.Schema, error) {
+// starts from. The error of a pair that cannot be renamed is a *refusedRename.
+func (p renamePlanner) planColumnRenames(ctx context.Context, before []Statement, current schema.Schema, declined []schema.SchemaQualifiedName, refused refusedRenames) ([]possibleRename, []Statement, schema.Schema, error) {
 	group, err := findPossibleRenames(current, p.target, refused, declined)
 	if err != nil || !group.isOfColumns() {
 		return nil, nil, current, err
@@ -439,15 +380,26 @@ func (p renamePlanner) planColumnRenames(ctx context.Context, before []Statement
 	}
 	var pairs []possibleRename
 	var stops []Statement
+	// firstGroups holds the pairs of each table before one of them was taken.
+	firstGroups := make(map[string]renameGroup)
 	err = p.withCopy(ctx, before, func(tempDb *tempdb.Database) error {
-		for _, next := range group.pairs {
+		for group.isOfColumns() {
+			next := group.pairs[0]
+			if _, ok := firstGroups[group.name]; !ok {
+				firstGroups[group.name] = group
+			}
 			stop, renamed, err := planPossibleRename(ctx, tempDb, next, current, p.target, p.options)
 			if err != nil {
 				return &refusedRename{pair: next, reason: err}
 			}
+			stop.others, stop.canBeSwapped = firstGroups[group.name].others(next)
 			stops = append(stops, stopFor(stop))
 			pairs = append(pairs, next)
+
 			current = renamed
+			if group, err = findPossibleRenames(current, p.target, refused, declined); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -515,7 +467,7 @@ func planPossibleRename(ctx context.Context, tempDb *tempdb.Database, pair possi
 		return ambiguousRename{}, schema.Schema{}, err
 	}
 	stop := ambiguousRename{
-		pair:          pair,
+		from: pair.from(), to: pair.to(),
 		rename:        done.statements,
 		changesValues: done.column.changesValues,
 		keepsDefault:  done.column.keepsDefault,
@@ -531,9 +483,10 @@ func planPossibleRename(ctx context.Context, tempDb *tempdb.Database, pair possi
 	return stop, done.renamed, nil
 }
 
-// renameGroup is every pair of the dropped and the added tables, or of the columns of the tables that stay, that
-// could be a rename. Of the tables, and of the columns of each table, the most similar pair is the first.
+// renameGroup is every pair of the dropped and the added tables, or of the columns of one table, that could be a
+// rename. The most similar pair is the first.
 type renameGroup struct {
+	name  string
 	pairs []possibleRename
 }
 
@@ -545,29 +498,42 @@ func (g renameGroup) isOfColumns() bool {
 	return len(g.pairs) > 0 && g.pairs[0].column != ""
 }
 
-// branching returns the pairs of which another pair has the same dropped or the same added object: the rename of
-// one of them leaves another schema than the rename of another one.
-func (g renameGroup) branching() []possibleRename {
-	return slices.DeleteFunc(slices.Clone(g.pairs), func(pair possibleRename) bool {
-		return !slices.ContainsFunc(g.pairs, func(other possibleRename) bool {
-			return other != pair && (other.from() == pair.from() || other.to() == pair.to())
-		})
-	})
+// others returns the pairs that a rename of this one excludes, and whether two of them could be the true ones in
+// place of this one and another: the values are then swapped when both are kept.
+func (g renameGroup) others(pair possibleRename) (names []string, canBeSwapped bool) {
+	var fromHere, toHere []possibleRename
+	for _, other := range g.pairs {
+		isSameFrom, isSameTo := other.from() == pair.from(), other.to() == pair.to()
+		if isSameFrom == isSameTo {
+			continue
+		}
+		names = append(names, fmt.Sprintf("%s to %s", other.from(), other.to()))
+		if isSameFrom {
+			fromHere = append(fromHere, other)
+		} else {
+			toHere = append(toHere, other)
+		}
+	}
+	for _, a := range fromHere {
+		for _, b := range toHere {
+			canBeSwapped = canBeSwapped || (pair.keepsType && a.keepsType && b.keepsType)
+		}
+	}
+	return names, canBeSwapped
 }
 
-// findPossibleRenames returns the dropped and added tables, or columns of the tables that stay, that could be
-// renames. Tables come first: the columns of a renamed one are compared after it. A declined table or column is
-// dropped.
-func findPossibleRenames(current, target schema.Schema, refused refusedRenames, declined []string) (renameGroup, error) {
+// findPossibleRenames returns the dropped and added tables, or columns of a table, that could be renames. Tables
+// come first: the columns of a renamed one are compared after it. A declined table is dropped.
+func findPossibleRenames(current, target schema.Schema, refused refusedRenames, declined []schema.SchemaQualifiedName) (renameGroup, error) {
 	diff, _, err := buildSchemaDiff(current, target, nil)
 	if err != nil {
 		return renameGroup{}, err
 	}
-	isDeclined := func(pair possibleRename) bool { return slices.Contains(declined, pair.from()) }
 	tables := func(from, to schema.Table) possibleRename {
 		return possibleRename{table: from.SchemaQualifiedName, newTable: to.SchemaQualifiedName, keepsType: true}
 	}
-	pairs := slices.DeleteFunc(possiblePairs(diff.tableDiffs.deletes, diff.tableDiffs.adds, tables, tableSimilarity(current, target), refused), isDeclined)
+	pairs := slices.DeleteFunc(possiblePairs(diff.tableDiffs.deletes, diff.tableDiffs.adds, tables, tableSimilarity(current, target), refused),
+		func(pair possibleRename) bool { return slices.Contains(declined, pair.table) })
 	if len(pairs) > 0 {
 		return renameGroup{pairs: pairs}, nil
 	}
@@ -578,9 +544,11 @@ func findPossibleRenames(current, target schema.Schema, refused refusedRenames, 
 				column: from.Name, newColumn: to.Name, keepsType: !changesColumnType(from, to),
 			}
 		}
-		pairs = append(pairs, slices.DeleteFunc(possiblePairs(d.columnsDiff.deletes, d.columnsDiff.adds, columns, columnSimilarity, refused), isDeclined)...)
+		if pairs := possiblePairs(d.columnsDiff.deletes, d.columnsDiff.adds, columns, columnSimilarity, refused); len(pairs) > 0 {
+			return renameGroup{name: d.new.GetName(), pairs: pairs}, nil
+		}
 	}
-	return renameGroup{pairs: pairs}, nil
+	return renameGroup{}, nil
 }
 
 // possiblePairs returns the dropped and added objects of which a rename can turn one into the other. The most

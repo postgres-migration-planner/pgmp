@@ -72,8 +72,9 @@ const (
 )
 
 const (
-	// optionRenameTo and optionSetSchemaTo are followed by the name that the table or the column gets, so that each
-	// option of a stop with several candidates has a name of its own.
+	optionRename = "rename"
+	// optionRenameTo and optionSetSchemaTo are followed by the name that the table gets, so that each option of a
+	// table with several candidates has a name of its own.
 	optionRenameTo        = "rename-to"
 	optionSetSchemaTo     = "set-schema-to"
 	optionDropAndCreate   = "drop-and-create"
@@ -91,7 +92,7 @@ const (
 )
 
 // stopKind is a step that the planner never takes by itself. The types of this package that implement it are
-// all there are: ambiguousRename, vanishedObject, droppedTable, droppedColumn, droppedSequence, droppedIdentity, droppedExtension,
+// all there are: ambiguousRename, vanishedTable, droppedTable, droppedColumn, droppedSequence, droppedIdentity, droppedExtension,
 // updatedExtension, changedType, changedExpression, recreatedColumn, changedNextValue, unprovenDefault,
 // unloggedRelation and unjudgedStatement.
 type stopKind interface {
@@ -124,21 +125,14 @@ func withOption(statements []Statement, index int) []Statement {
 			continue
 		}
 		options := stop.Options
-		chosen = append(chosen, withHolesFilled(withOption(options[min(index, len(options)-1)].Statements, index))...)
+		for _, s := range withOption(options[min(index, len(options)-1)].Statements, index) {
+			if s.withFilledHole != "" {
+				s.DDL = s.withFilledHole
+			}
+			chosen = append(chosen, s)
+		}
 	}
 	return chosen
-}
-
-// withHolesFilled returns the statements with values that a schema without rows accepts in place of the holes.
-func withHolesFilled(statements []Statement) []Statement {
-	var filled []Statement
-	for _, s := range statements {
-		if s.withFilledHole != "" {
-			s.DDL = s.withFilledHole
-		}
-		filled = append(filled, s)
-	}
-	return filled
 }
 
 // firstOptions returns the statements with the first option of each stop in place of it, as they are printed.
@@ -182,11 +176,16 @@ func sequenceObject(name schema.SchemaQualifiedName) string {
 	return "sequence " + name.GetFQEscapedName()
 }
 
-// ambiguousRename is a column that disappears while one new column of its table, which no other column that
-// disappears could have become, appears. Both options lead to the same schema, so what follows is right after each.
+// ambiguousRename is a column that disappears while one that it could have become appears in its table. Both
+// options lead to the same schema, so what follows is right after each.
 type ambiguousRename struct {
-	pair   possibleRename
-	rename []Statement
+	// from is the object that disappears and to is what the target calls the one that appears.
+	from, to string
+	// others are the pairs that could be a rename in place of this one.
+	others []string
+	// canBeSwapped is whether another rename of the plan fits crosswise with this one.
+	canBeSwapped bool
+	rename       []Statement
 	// changesValues is whether the renamed column also gets a type that does not hold every value.
 	changesValues bool
 	// keepsDefault is whether the created column does not get the default of the target.
@@ -196,46 +195,56 @@ type ambiguousRename struct {
 	notPlanned    error
 }
 
-func (a ambiguousRename) object() string { return a.pair.from() }
+func (a ambiguousRename) object() string { return a.from }
 
 func (a ambiguousRename) reason() string {
-	return fmt.Sprintf("it is gone from the target and %s is new there. A rename keeps the data; a drop and a create lose it", a.pair.to())
+	return fmt.Sprintf("it is gone from the target and %s is new there. A rename keeps the data; a drop and a create lose it", a.to)
 }
 
 func (a ambiguousRename) options() []StopOption {
-	rename := StopOption{Name: a.pair.optionName(), Comment: changesValuesComment(a.changesValues), Statements: a.rename}
+	rename := StopOption{Name: optionRename, Statements: a.rename}
+	var comments []string
+	if a.changesValues {
+		comments = append(comments, "The type changes as well: write the expression that gives each row its new value. The values can change.")
+	}
+	others := a.aboutOthers()
+	comments = append(comments, others...)
 	if a.notPlanned != nil {
-		rename.Comment = strings.TrimSpace(rename.Comment + " " + notPlannedComment(a.notPlanned))
+		comments = append(comments, fmt.Sprintf("The plan has no option to drop and create it: %s", strings.ReplaceAll(a.notPlanned.Error(), "\n", " ")))
+		rename.Comment = strings.Join(comments, " ")
 		return []StopOption{rename}
 	}
-	loss := fmt.Sprintf("Loses the data of %s.", a.object())
+	rename.Comment = strings.Join(comments, " ")
+	loss := fmt.Sprintf("Loses the data of %s.", a.from)
 	if a.keepsDefault {
 		loss += " The rows that exist get the old default or none, because the new one needs something that the plan has only later."
 	}
-	return []StopOption{rename, {Name: optionDropAndCreate, Comment: loss, Statements: a.dropAndCreate}}
+	return []StopOption{rename, {
+		Name:       optionDropAndCreate,
+		Comment:    strings.Join(append([]string{loss}, others...), " "),
+		Statements: a.dropAndCreate,
+	}}
 }
 
-// changesValuesComment says what a person writes in an option that renames a column and changes its type.
-func changesValuesComment(changesValues bool) string {
-	if !changesValues {
-		return ""
+// aboutOthers says what else the objects could have become. The pair is only the most similar one.
+func (a ambiguousRename) aboutOthers() []string {
+	if len(a.others) == 0 {
+		return nil
 	}
-	return "The type changes as well: write the expression that gives each row its new value. The values can change."
+	comments := []string{fmt.Sprintf("The plan has no option for the other pairs that could be a rename: %s.", strings.Join(a.others, ", "))}
+	if a.canBeSwapped {
+		comments = append(comments, "If one of those is the true one, keeping rename in both stops swaps the values, "+
+			"and no check of the schema sees it.")
+	}
+	return comments
 }
 
-func notPlannedComment(notPlanned error) string {
-	return fmt.Sprintf("The plan has no option to drop and create it: %s", strings.ReplaceAll(notPlanned.Error(), "\n", " "))
-}
-
-// vanishedObject is a table that disappears while new ones that it could have become appear, or a column of a table
-// that stays while new columns of the table that it, or another column that disappears, could have become appear.
-// Renaming it moves everything that points at it, so each option carries the rest of the plan from the schema that
-// it leaves.
-type vanishedObject struct {
-	// vanished is the object of the stop, as possibleRename.from names it.
-	vanished string
+// vanishedTable is a table that disappears while new ones that it could have become appear. Renaming it moves
+// everything that points at it, so each option carries the rest of the plan from the schema that it leaves.
+type vanishedTable struct {
+	table schema.SchemaQualifiedName
 	// renames are the options to rename it or to move it, the most similar candidate first.
-	renames []renameOption
+	renames []tableRename
 	// refused are the candidates that have no option, with the reason.
 	refused []*refusedRename
 	// dropAndCreate is nil when the planner cannot plan it, for the reason notPlanned.
@@ -243,17 +252,15 @@ type vanishedObject struct {
 	notPlanned    error
 }
 
-// renameOption is the option that renames a table or a column to one candidate: the rename and the rest of the plan.
-type renameOption struct {
+// tableRename is the option that renames a table to one candidate: the rename and the rest of the plan.
+type tableRename struct {
 	pair       possibleRename
 	statements []Statement
-	// changesValues is whether the renamed column also gets a type that does not hold every value.
-	changesValues bool
 }
 
-func (v vanishedObject) object() string { return v.vanished }
+func (v vanishedTable) object() string { return tableObject(v.table) }
 
-func (v vanishedObject) reason() string {
+func (v vanishedTable) reason() string {
 	var candidates []string
 	keeps := "A rename"
 	for _, r := range v.renames {
@@ -269,18 +276,17 @@ func (v vanishedObject) reason() string {
 		"a drop and a create lose it", strings.Join(candidates, ", "))
 }
 
-func (v vanishedObject) options() []StopOption {
+func (v vanishedTable) options() []StopOption {
 	var notPlanned, refused string
 	if v.notPlanned != nil {
-		notPlanned = notPlannedComment(v.notPlanned)
+		notPlanned = fmt.Sprintf("The plan has no option to drop and create it: %s", strings.ReplaceAll(v.notPlanned.Error(), "\n", " "))
 	}
 	for _, r := range v.refused {
 		refused += r.comment()
 	}
 	var options []StopOption
 	for _, r := range v.renames {
-		comment := strings.TrimSpace(changesValuesComment(r.changesValues) + " " + notPlanned)
-		options = append(options, StopOption{Name: r.pair.optionName(), Comment: comment, Statements: r.statements})
+		options = append(options, StopOption{Name: r.pair.tableOptionName(), Comment: notPlanned, Statements: r.statements})
 	}
 	if v.notPlanned != nil {
 		options[0].Comment = strings.TrimSpace(options[0].Comment + refused)
