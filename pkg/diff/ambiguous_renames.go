@@ -113,8 +113,75 @@ func (r refusedRenames) comment(statements []Statement) {
 // generateStatementsWithRenames returns the statements of a plan. A pair whose rename fails has no option to be
 // renamed.
 func generateStatementsWithRenames(ctx context.Context, current, target schema.Schema, options *planOptions) ([]Statement, error) {
+	group, err := findPossibleRenames(current, target, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if group.isOfTables() && countPaths(group.pairs, maxTableRenamePaths+1) > maxTableRenamePaths {
+		return nil, &tooManyTableRenamePathsError{pairs: group.pairs}
+	}
 	planner := renamePlanner{current: current, target: target, options: options}
 	return planner.plan(ctx, nil, current, nil, nil)
+}
+
+// maxTableRenamePaths is the most paths through the stops of vanished tables that a plan validates. Each path is
+// validated in a temporary database of its own, and their number grows faster than exponentially with the tables.
+const maxTableRenamePaths = 64
+
+// countPaths counts the paths through the stops of the vanished tables of the pairs: each table is renamed to a
+// candidate that no other one took, or dropped. It stops counting past atMost.
+func countPaths(pairs []possibleRename, atMost int) int {
+	var vanished []schema.SchemaQualifiedName
+	for _, pair := range pairs {
+		if !slices.Contains(vanished, pair.table) {
+			vanished = append(vanished, pair.table)
+		}
+	}
+	taken := make(map[schema.SchemaQualifiedName]bool)
+	var count func(i int) int
+	count = func(i int) int {
+		if i == len(vanished) {
+			return 1
+		}
+		paths := count(i + 1)
+		for _, pair := range pairs {
+			if paths >= atMost {
+				break
+			}
+			if pair.table != vanished[i] || taken[pair.newTable] {
+				continue
+			}
+			taken[pair.newTable] = true
+			paths += count(i + 1)
+			taken[pair.newTable] = false
+		}
+		return min(paths, atMost)
+	}
+	return count(0)
+}
+
+// tooManyTableRenamePathsError refuses a plan whose stops of vanished tables have more paths than
+// maxTableRenamePaths.
+type tooManyTableRenamePathsError struct {
+	pairs []possibleRename
+}
+
+func (e *tooManyTableRenamePathsError) Error() string {
+	candidates := make(map[string][]string)
+	var vanished []string
+	for _, pair := range e.pairs {
+		if _, ok := candidates[pair.from()]; !ok {
+			vanished = append(vanished, pair.from())
+		}
+		candidates[pair.from()] = append(candidates[pair.from()], pair.to())
+	}
+	var each []string
+	for _, from := range vanished {
+		each = append(each, fmt.Sprintf("%s could have become %s", from, strings.Join(candidates[from], " or ")))
+	}
+	return fmt.Sprintf("the stops of the tables that disappear would have more than %d paths, and each path is validated "+
+		"in a temporary database of its own: %s. Land some of these renames in a change of their own, so that fewer "+
+		"tables disappear in one change", maxTableRenamePaths, strings.Join(each, "; "))
 }
 
 // renamePlanner plans from the current schema to the target with a stop for each rename that could be.

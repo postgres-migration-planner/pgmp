@@ -97,6 +97,12 @@ Candidate — a new table that a table which disappears could have become: one o
 - The stop of another table that disappears MUST be inside each option of the first, with the candidates that the
   option leaves free.
 - `drop-and-create` MUST drop the table without a stop of its own for the drop.
+- The planner MUST refuse a plan whose stops of tables would have more paths than `maxTableRenamePaths`
+  (`pkg/diff/ambiguous_renames.go`), before it validates any of them.
+  Reason: each path is validated in a temporary database of its own, and their number grows faster than
+  exponentially with the tables that disappear.
+- The refusal MUST name each table that disappears with its candidates, and say to land some of the renames in a
+  change of their own.
 - A renamed table MUST be compared with the target again, so that a column that was renamed in it has a stop of its
   own.
 - A column that disappears while one appears in its table MUST be a stop with the options `rename` and
